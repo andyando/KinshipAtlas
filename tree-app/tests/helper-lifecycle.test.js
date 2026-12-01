@@ -46,11 +46,14 @@ using System.Net;
 using System.Reflection;
 class MediaListHost {
   static void Main(string[] args) {
+    System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(KinshipAtlasLauncher).TypeHandle);
+    if (ServicePointManager.ServerCertificateValidationCallback != null)
+      throw new Exception("The launcher must not override HTTPS certificate validation.");
     var listener = new HttpListener();
     listener.Prefixes.Add("http://127.0.0.1:" + args[0] + "/");
     listener.Start();
     Console.WriteLine("READY");
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 6; i++)
       typeof(KinshipAtlasLauncher).GetMethod("Handle", BindingFlags.Static | BindingFlags.NonPublic)
         .Invoke(null, new object[] { listener.GetContext(), args[1], args[1] });
     listener.Close();
@@ -69,7 +72,10 @@ class MediaListHost {
       const port = reservation.address().port;
       await new Promise((resolve) => reservation.close(resolve));
       const [executable, args] = command(port);
-      const child = spawn(executable, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(executable, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, KINSHIP_DPLA_API_KEY: '', KINSHIP_EUROPEANA_API_KEY: '  ' }
+      });
       try {
         await new Promise((resolve, reject) => {
           let output = '';
@@ -83,6 +89,13 @@ class MediaListHost {
 
         });
         const base = `http://127.0.0.1:${port}`;
+        if (name === 'launcher') {
+          for (const [provider, variable] of [['dpla', 'KINSHIP_DPLA_API_KEY'], ['europeana', 'KINSHIP_EUROPEANA_API_KEY']]) {
+            const response = await fetch(`${base}/api/public-records/${provider}?q=Example`);
+            assert.equal(response.status, 503, 'missing credentials must fail locally before contacting a provider');
+            assert.match((await response.json()).error, new RegExp(variable));
+          }
+        }
         const listed = await fetch(`${base}/api/media-files`);
         assert.equal(listed.status, 200);
         const { files } = await listed.json();

@@ -1,6 +1,10 @@
 # Backlog: app.js Modular Refactor (PRD)
 Status as of 2026-11-15. All items start as TODO.
 
+Historical note: the tracked backup directories referenced below were removed
+during the privacy cleanup. They are not current rollback instructions; use
+[the current rollback guide](ROLLBACK.md).
+
 ## Phase 1 — Safety and Backup
 - [x] B1.1 Verify existing backup `backups/2026-11-15-1234/` covers all files that may be modified (app.js, index.html, styles.css, map.js, public-records.js, version.js, run-tests.ps1, tests/, launcher scripts, icon) — no backup is ever overwritten. — DONE (contents verified against live directory; MANIFEST.md written)
 - [x] B1.2 Record backup inventory + integrity instructions in `backups/2026-11-15-1234/MANIFEST.md`. — DONE

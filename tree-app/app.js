@@ -16480,7 +16480,7 @@ window.KinshipAttachmentPreview = {
 // ---------------------------------------------------------------------------
 // When a media folder is scanned, files that no GEDCOM record names are listed
 // in the Media Library with no person link. Many of them plainly belong to
-// someone: "AExample13 PExample14 ExampleFamily3.txt", "AExample6 ExampleFamily1 [I455] - biography.docx".
+// someone: "Alex Example.txt", "Robin Example [I1] - biography.docx".
 //
 // This module scores each unlinked file against the people in the tree and
 // returns the best few suggestions. It is a suggestion only: nothing is linked
@@ -16493,7 +16493,7 @@ window.KinshipAttachmentPreview = {
 
 let smartMatchNameIndexCache = null;
 
-// Lower-case, accent-folded words: "AExample13 PExample14 ExampleFamily3.txt" -> ['AExample13','PExample14','ExampleFamily3'].
+// Filename tokens are lower-case, accent-folded words.
 function smartMatchWords(text) {
   return String(text || '')
     .normalize('NFD')
@@ -17064,7 +17064,7 @@ loadFavourites();
 //     family: 'gedcom',             // 'gedcom' | 'research'
 //     entityId: 'I123/photo.jpg',   // the thing that changed
 //     entityType: 'media',          // media | person | event | source | task | ...
-//     title: 'Portrait of SExample11',  // what to show in the list
+//     title: 'Portrait of Alex Example',  // what to show in the list
 //     personId: 'I123',             // optional
 //     sourceId: 'S12',              // optional
 //     thumbnail: 'photo.jpg',       // optional media path
@@ -17866,7 +17866,7 @@ function researchCountryForFacts(facts) {
 // Two per-person records that are NOT facts:
 //
 //   Journal     - work already done ("checked FamilySearch, nothing found")
-//   Hypotheses  - theories not yet proven ("SExample11 may be Johann's son", 60%)
+//   Hypotheses  - theories not yet proven ("Alex may be Robin's child", 60%)
 //
 // Tasks stay in the Research Centre record (future work). These two live in their
 // own store so the journal can grow without bloating the research record, and so a

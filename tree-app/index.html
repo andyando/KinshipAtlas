@@ -692,7 +692,7 @@
             <h4>Organise media files</h4>
             <p><strong>Settings &gt; Tree Management &gt; Organise media files</strong> tidies the media folder against the open GEDCOM. Choose <strong>Check media folder</strong> to see the plan first, then <strong>Organise media files</strong> to carry it out:</p>
             <ul>
-              <li>Every image or PDF linked to a person is moved into that person's own folder, named like <code>AExample6 ExampleFamily1 (1864-unknown) [I455]</code>. A missing folder is created.</li>
+              <li>Every image or PDF linked to a person is moved into that person's own folder, named like <code>Alex Example (1850-1920) [I1]</code>. A missing folder is created.</li>
               <li>Existing person folders keep their on-disk spelling. If two spellings share a person ID, the uniquely most-linked folder is preferred; ties are left in place for review, not resolved by inventing a folder name. Equal names or file sizes do not prove that two images are duplicates: separate files are kept without overwriting, and moved-file links follow their exact folder paths.</li>
               <li>When one file is linked to several people, a copy is made for each of them, so no file is shared between folders.</li>
               <li>Card images stay with the people who use them, and the GEDCOM's file paths are updated to the new places when the tree is next saved.</li>
@@ -976,7 +976,7 @@
       <input id="hypothesisId" type="hidden">
       <input id="hypothesisPerson" type="hidden">
       <div class="new-gedcom-fields">
-        <label class="new-gedcom-field life-event-wide" for="hypothesisName">Title<input id="hypothesisName" type="text" maxlength="200" placeholder="e.g. SExample11 may be Johann's son" autocomplete="off"></label>
+        <label class="new-gedcom-field life-event-wide" for="hypothesisName">Title<input id="hypothesisName" type="text" maxlength="200" placeholder="e.g. Alex may be Robin's child" autocomplete="off"></label>
         <label class="new-gedcom-field life-event-wide" for="hypothesisDescription">Description<textarea id="hypothesisDescription" rows="4" maxlength="8000"></textarea></label>
         <label class="new-gedcom-field" for="hypothesisConfidence">Confidence %<input id="hypothesisConfidence" type="number" min="0" max="100" step="5" value="50"></label>
         <label class="new-gedcom-field" for="hypothesisStatus">Status<select id="hypothesisStatus"></select></label>

@@ -7,6 +7,15 @@
 window.KINSHIP_VERSION = {
   releases: [
     {
+      version: '1.29.1',
+      date: '2026-12-01',
+      changes: [
+        'Replaced identifying examples with fictional fixtures and removed obsolete snapshots, manual QA files and screenshots from the public source.',
+        'Public-records API credentials are no longer embedded in the Windows launcher. DPLA and Europeana require locally configured environment variables; HTTPS certificate validation is enabled.',
+        'The Windows launcher is now built from source for releases rather than stored in Git. Installers continue to preserve existing family files and selections.'
+      ]
+    },
+    {
       version: '1.29.0',
       date: '2026-12-01',
       changes: [

@@ -65,10 +65,6 @@ test('provider registry exposes all six services with required endpoints', () =>
   const ids = api.PROVIDERS.map((entry) => entry.id);
   assert.equal(ids.slice().sort().join(','), 'dpla,europeana,findAGrave,internetArchive,openArchives,wikitree');
   assert.equal(api.PROVIDER_CONFIG.wikitree.appId, 'KinshipAtlas', 'WikiTree appId');
-  // Europeana and DPLA keys must NOT exist in frontend source: held only in
-  // the Kinship Atlas backend (launcher/KinshipAtlas.cs).
-  assert.ok(!providerSrc.includes('REMOVED_PROVIDER_CREDENTIAL'), 'Europeana key absent from frontend');
-  assert.ok(!providerSrc.includes('REMOVED_PROVIDER_CREDENTIAL'), 'DPLA key absent from frontend');
   assert.equal(api.PROVIDER_CONFIG.internetArchive.searchEndpoint, 'https://archive.org/advancedsearch.php');
 });
 

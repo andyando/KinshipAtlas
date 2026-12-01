@@ -1873,25 +1873,32 @@ static class KinshipAtlasLauncher
     static KinshipAtlasLauncher()
     {
         try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768; } catch { }
-        try { ServicePointManager.ServerCertificateValidationCallback = delegate { return true; }; } catch { }
     }
-
-    const string EuropeanaKey = "REMOVED_PROVIDER_CREDENTIAL";
-    const string DplaKey = "REMOVED_PROVIDER_CREDENTIAL";
 
     static void HandlePublicRecords(HttpListenerContext ctx, string provider)
     {
         string query = (ctx.Request.QueryString["q"] ?? "").Trim();
         string birthYear = (ctx.Request.QueryString["birthYear"] ?? "").Trim();
         if (query.Length == 0 || query.Length > 200) { SendJson(ctx, 400, "{\"error\":\"Missing query.\"}"); return; }
+        string credential = null;
+        if (provider == "dpla" || provider == "europeana")
+        {
+            string variable = provider == "dpla" ? "KINSHIP_DPLA_API_KEY" : "KINSHIP_EUROPEANA_API_KEY";
+            credential = Environment.GetEnvironmentVariable(variable);
+            if (String.IsNullOrEmpty(credential) || credential.Trim().Length == 0)
+            {
+                SendJson(ctx, 503, "{\"error\":\"Provider is not configured. Set " + variable + " and restart Kinship Atlas.\"}");
+                return;
+            }
+        }
         string url;
         switch (provider)
         {
             case "dpla":
-                url = "https://api.dp.la/v2/items?q=" + Uri.EscapeDataString(query) + "&api_key=" + DplaKey + "&page_size=20";
+                url = "https://api.dp.la/v2/items?q=" + Uri.EscapeDataString(query) + "&api_key=" + Uri.EscapeDataString(credential) + "&page_size=20";
                 break;
             case "europeana":
-                url = "https://api.europeana.eu/record/v2/search.json?wskey=" + EuropeanaKey + "&query=" + Uri.EscapeDataString(query) + "&rows=20";
+                url = "https://api.europeana.eu/record/v2/search.json?wskey=" + Uri.EscapeDataString(credential) + "&query=" + Uri.EscapeDataString(query) + "&rows=20";
                 break;
             case "wikitree":
                 url = "https://api.wikitree.com/api.php?action=searchPerson&appId=KinshipAtlas" +

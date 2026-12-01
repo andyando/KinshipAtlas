@@ -4,7 +4,7 @@
 // Two per-person records that are NOT facts:
 //
 //   Journal     - work already done ("checked FamilySearch, nothing found")
-//   Hypotheses  - theories not yet proven ("SExample11 may be Johann's son", 60%)
+//   Hypotheses  - theories not yet proven ("Alex may be Robin's child", 60%)
 //
 // Tasks stay in the Research Centre record (future work). These two live in their
 // own store so the journal can grow without bloating the research record, and so a

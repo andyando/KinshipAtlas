@@ -1,38 +1,18 @@
-# Rollback Plan — app.js modularisation refactor
+# Rolling back application changes
 
-## Backup location
-`g:\Git\Kinship_Experimental\backups\2026-11-15-1234\`
+The old tracked rollback snapshots were removed during the privacy cleanup.
+Do not restore pre-cleanup history or snapshots into the public repository.
 
-Contains copies of:
-- `app.js`, `styles.css`, `index.html`, `map.js`, `public-records.js`, `version.js`
-- `tests/run-tests.ps1`, `tests/`
-- Launcher build files (`KinshipAtlas.cs`, `build-launcher.ps1`, `make-icon.ps1`, `kinship-atlas.ico`)
+Use a reviewed, privacy-clean release or a distinct local Git-ignored backup
+when recovering application code. Preserve GEDCOMs, media, research notes and
+local selections; restoring application code must not replace family files.
 
-Inventory and integrity instructions: see `backups/2026-11-15-1234/MANIFEST.md`.
-Rule: this backup directory is never overwritten — any new backup pass creates a fresh timestamped folder.
+After restoring canonical modules, regenerate `app.js` and validate:
 
-## Files that the refactor may modify
-- `tree-app/app.js` (functions moved out)
-- `tree-app/index.html` (new `<script>` tags for extracted modules)
-- New files under `tree-app/src/modules/`
+```powershell
+node .\tree-app\tools\build-app.js
+.\tree-app\launcher\build-launcher.ps1
+node --test .\tree-app\tests\*.test.js
+```
 
-## Restoration procedure
-If any regression is detected after an extraction step:
-
-1. Stop all further edits.
-2. Restore files from backup:
-   ```powershell
-   Copy-Item 'g:\Git\Kinship_Experimental\backups\2026-11-15-1234\app.js' 'g:\Git\Kinship_Experimental\tree-app\app.js' -Force
-   Copy-Item 'g:\Git\Kinship_Experimental\backups\2026-11-15-1234\index.html' 'g:\Git\Kinship_Experimental\tree-app\index.html' -Force
-   # repeat for any other modified file
-   ```
-   Optional: delete `tree-app\src\modules\` to return fully to pre-refactor state.
-3. Verify checksums match backup hashes (`Get-FileHash`).
-4. Re-run validation (below).
-
-## Validation procedure after rollback
-1. `powershell -NoProfile -ExecutionPolicy Bypass -File tree-app\tests\run-tests.ps1`
-   — expect: 130 passing, 0 failing (baseline recorded 2026-11-15).
-2. Browser smoke test: load the app via the launcher (`Kinship Atlas.exe`, port 8765)
-   or any static server, load the GEDCOM, select a person, switch views
-   (graph / pedigree / map / media / reports), and confirm no console errors.
+Use only fictional records for browser smoke tests and screenshots.

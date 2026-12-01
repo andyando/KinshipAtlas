@@ -19,7 +19,7 @@
 //     family: 'gedcom',             // 'gedcom' | 'research'
 //     entityId: 'I123/photo.jpg',   // the thing that changed
 //     entityType: 'media',          // media | person | event | source | task | ...
-//     title: 'Portrait of SExample11',  // what to show in the list
+//     title: 'Portrait of Alex Example',  // what to show in the list
 //     personId: 'I123',             // optional
 //     sourceId: 'S12',              // optional
 //     thumbnail: 'photo.jpg',       // optional media path

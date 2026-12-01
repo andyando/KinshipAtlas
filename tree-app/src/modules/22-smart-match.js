@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 // When a media folder is scanned, files that no GEDCOM record names are listed
 // in the Media Library with no person link. Many of them plainly belong to
-// someone: "AExample13 PExample14 ExampleFamily3.txt", "AExample6 ExampleFamily1 [I455] - biography.docx".
+// someone: "Alex Example.txt", "Robin Example [I1] - biography.docx".
 //
 // This module scores each unlinked file against the people in the tree and
 // returns the best few suggestions. It is a suggestion only: nothing is linked
@@ -16,7 +16,7 @@
 
 let smartMatchNameIndexCache = null;
 
-// Lower-case, accent-folded words: "AExample13 PExample14 ExampleFamily3.txt" -> ['AExample13','PExample14','ExampleFamily3'].
+// Filename tokens are lower-case, accent-folded words.
 function smartMatchWords(text) {
   return String(text || '')
     .normalize('NFD')
