@@ -1,6 +1,33 @@
 {
   "eol": "lf",
-  "totalLines": 15902,
+  "totalLines": 22085,
+  "orderRulesComment": "Order matters: app.js is assembled in this sequence. build-app.js refuses to build when a rule below is broken, and refuses to build at all when a module file exists that is not listed here. Add new modules explicitly, in the right place.",
+  "orderRules": [
+    {
+      "file": "00-header.js",
+      "position": "first",
+      "reason": "It opens the single IIFE that every other module runs inside"
+    },
+    {
+      "file": "18-historical-gazetteer.js",
+      "position": "last",
+      "reason": "It closes the IIFE with })(); so nothing may load after it"
+    },
+    {
+      "file": "23-research-core.js",
+      "before": [
+        "24-research-centre.js"
+      ],
+      "reason": "Module 24 calls the score and opportunity helpers module 23 defines"
+    },
+    {
+      "file": "25-media-classification.js",
+      "before": [
+        "26-media-classification-tool.js"
+      ],
+      "reason": "The tool module uses the rule helpers module 25 defines"
+    }
+  ],
   "modules": [
     {
       "file": "00-header.js",
@@ -26,156 +53,205 @@
     {
       "file": "02-dom.js",
       "from": 208,
-      "to": 280,
-      "lines": 73,
+      "to": 279,
+      "lines": 72,
       "name": "Cached DOM elements"
     },
     {
       "file": "03-gedcom-primitives.js",
-      "from": 281,
-      "to": 420,
+      "from": 280,
+      "to": 419,
       "lines": 140,
       "name": "GEDCOM primitives (parsing, serialising, record helpers)"
     },
     {
       "file": "04-session.js",
-      "from": 421,
-      "to": 502,
+      "from": 420,
+      "to": 501,
       "lines": 82,
       "name": "Session persistence (IndexedDB)"
     },
     {
       "file": "05-gedcom-parse.js",
-      "from": 503,
-      "to": 707,
-      "lines": 205,
+      "from": 502,
+      "to": 721,
+      "lines": 220,
       "name": "GEDCOM parsing"
     },
     {
       "file": "06-kinship.js",
-      "from": 708,
-      "to": 963,
+      "from": 722,
+      "to": 977,
       "lines": 256,
       "name": "Kinship graph and relationship terms"
     },
     {
       "file": "07-public-records.js",
-      "from": 964,
-      "to": 1207,
-      "lines": 244,
+      "from": 978,
+      "to": 1039,
+      "lines": 62,
       "name": "Search Public Records (multi-provider external lookups)"
     },
     {
       "file": "08-media.js",
-      "from": 1208,
-      "to": 1569,
-      "lines": 362,
+      "from": 1040,
+      "to": 1413,
+      "lines": 374,
       "name": "Media handling (index, storage, resolution)"
     },
     {
       "file": "09-selections.js",
-      "from": 1570,
-      "to": 2426,
-      "lines": 857,
+      "from": 1414,
+      "to": 2299,
+      "lines": 886,
       "name": "Selections and per-tree storage keys"
     },
     {
       "file": "10-rendering.js",
-      "from": 2427,
-      "to": 6761,
-      "lines": 4335,
+      "from": 2300,
+      "to": 7339,
+      "lines": 5040,
       "name": "Rendering (tree, roster, details, media library, reports)"
     },
     {
       "file": "11-editors.js",
-      "from": 6762,
-      "to": 7892,
-      "lines": 1131,
+      "from": 7340,
+      "to": 8967,
+      "lines": 1628,
       "name": "Editors and dialogs (person, life events, relationships, deletion)"
     },
     {
       "file": "12-directory.js",
-      "from": 7893,
-      "to": 8832,
+      "from": 8968,
+      "to": 9907,
       "lines": 940,
       "name": "Directory, duplicate finder and birth-country suggestions"
     },
     {
       "file": "13-import.js",
-      "from": 8833,
-      "to": 11227,
-      "lines": 2395,
+      "from": 9908,
+      "to": 12373,
+      "lines": 2466,
       "name": "GEDCOM import, merging and saving"
     },
     {
       "file": "14-map-print.js",
-      "from": 11228,
-      "to": 12124,
-      "lines": 897,
+      "from": 12374,
+      "to": 13278,
+      "lines": 905,
       "name": "Map, print, defaults, about/help and startup wiring"
     },
     {
       "file": "15-media-organise.js",
-      "from": 12125,
-      "to": 12854,
+      "from": 13279,
+      "to": 14008,
       "lines": 730,
       "name": "Media folder organisation (person folders, archive, GEDCOM rewrite)"
     },
     {
       "file": "16-duplicate-media.js",
-      "from": 12855,
-      "to": 13406,
+      "from": 14009,
+      "to": 14560,
       "lines": 552,
       "name": "Duplicate media files (exact copies, archive or delete)"
     },
     {
       "file": "17-orphan-records.js",
-      "from": 13407,
-      "to": 13664,
+      "from": 14561,
+      "to": 14818,
       "lines": 258,
       "name": "Orphan records (people with no family links)"
     },
     {
       "file": "19-tree-maintenance.js",
-      "from": 13665,
-      "to": 14232,
-      "lines": 568,
+      "from": 14819,
+      "to": 15419,
+      "lines": 601,
       "name": "Tree Maintenance (dashboard: data quality, media, repair, optimisation, statistics)"
     },
     {
       "file": "20-media-validation.js",
-      "from": 14233,
-      "to": 14610,
+      "from": 15420,
+      "to": 15797,
       "lines": 378,
       "name": "Media validation (missing files, invalid paths, broken links)"
     },
     {
       "file": "21-attachment-preview.js",
-      "from": 14611,
-      "to": 14838,
+      "from": 15798,
+      "to": 16025,
       "lines": 228,
       "name": "Attachment preview (text, safe HTML, external documents)"
     },
     {
       "file": "22-smart-match.js",
-      "from": 14839,
-      "to": 14965,
-      "lines": 127,
+      "from": 16026,
+      "to": 16154,
+      "lines": 129,
       "name": "Smart file matching (suggest a person for an unlinked file)"
     },
     {
       "file": "22-favourites.js",
-      "from": 14966,
-      "to": 15403,
-      "lines": 438,
+      "from": 16155,
+      "to": 16593,
+      "lines": 439,
       "name": "Favourites (bookmarked people and the Favourites page)"
     },
     {
+      "file": "22b-activity.js",
+      "name": "Recent GEDCOM activity (bounded change log for the Welcome dashboard)",
+      "from": 16594,
+      "to": 16831,
+      "lines": 238
+    },
+    {
+      "file": "23-research-core.js",
+      "from": 16832,
+      "to": 17410,
+      "lines": 579,
+      "name": "Research Centre core (research/queue scores, opportunities, source URL rules)"
+    },
+    {
+      "file": "23b-research-journal.js",
+      "name": "Research journal and hypotheses (per-person notes and theories, persisted per GEDCOM)",
+      "from": 17411,
+      "to": 17649,
+      "lines": 239
+    },
+    {
+      "file": "24-research-centre.js",
+      "from": 17650,
+      "to": 20524,
+      "lines": 2875,
+      "name": "Research Centre page (dashboard, opportunities, backlog, board, sources, workspace)"
+    },
+    {
+      "file": "25-media-classification.js",
+      "from": 20525,
+      "to": 20702,
+      "lines": 178,
+      "name": "25-media-classification.js"
+    },
+    {
+      "file": "26-media-classification-tool.js",
+      "from": 20703,
+      "to": 21116,
+      "lines": 414,
+      "name": "26-media-classification-tool.js"
+    },
+    {
+      "file": "27-administration.js",
+      "from": 21117,
+      "to": 21586,
+      "lines": 470,
+      "name": "27-administration.js"
+    },
+    {
       "file": "18-historical-gazetteer.js",
-      "from": 15404,
-      "to": 15902,
+      "from": 21587,
+      "to": 22085,
       "lines": 499,
-      "name": "Historical gazetteer (offline historic place resolution + admin tools)"
+      "name": "Historical gazetteer (offline historic place resolution, UI and admin tools; closes the app IIFE)"
     }
   ]
 }

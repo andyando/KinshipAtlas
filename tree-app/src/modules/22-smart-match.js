@@ -112,6 +112,8 @@ function linkAttachmentToPerson(personId, relativePath) {
     state.additionalMedia.set(personId, additional);
     saveAdditionalMedia();
   }
+  // Linking an existing file from the media library is an addition too.
+  if (typeof activityMedia === 'function') activityMedia(relativePath, { personId });
   state.mediaLibraryCache = null;
   state.mediaLibraryCacheKey = '';
   if (state.treeMaintenanceMode) renderTreeMaintenance();

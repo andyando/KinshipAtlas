@@ -1103,6 +1103,8 @@
   }
 
   function ensureCreateGedcomWelcomeAction() {
+    // The static welcome markup already has the actions row and the Create
+    // button, so only the inline welcome has to be upgraded here.
     const welcomeButton = elements.canvas.querySelector('.welcome-button');
     if (!welcomeButton || elements.canvas.querySelector('[data-create-gedcom]')) return;
     const actions = document.createElement('div');
@@ -1114,6 +1116,25 @@
     orLabel.className = 'welcome-or';
     orLabel.textContent = 'or';
     actions.append(welcomeButton, orLabel, createButton);
+  }
+
+  // The welcome screen offers the Research Centre when a tree is open, so the
+  // research plan is one click away from the first screen the app shows. With no
+  // tree the button is still shown, and says what it needs.
+  function ensureResearchWelcomeAction() {
+    const welcome = elements.canvas.querySelector('.welcome-state');
+    if (!welcome || welcome.querySelector('[data-open-research-centre]')) return;
+    const button = makeButton('', 'button button-secondary welcome-research');
+    button.dataset.openResearchCentre = 'true';
+    setButtonContent(button, 'research', 'Go to Research Centre');
+    button.title = state.people.size
+      ? 'Open the Research Centre for this tree'
+      : 'Open the Research Centre once a GEDCOM is open';
+    // Sit beside the other welcome actions when they exist, otherwise below the
+    // note, so the button never lands inside the action row's grid of buttons.
+    const note = welcome.querySelector('.welcome-note');
+    if (note) note.before(button);
+    else welcome.append(button);
   }
 
   async function loadGedcomFile(file, { source = 'file', handle = null } = {}) {
@@ -1303,6 +1324,9 @@
     promptForMediaFolder();
   });
   ensureCreateGedcomWelcomeAction();
+  // The first welcome screen (before any tree is opened) offers the Research
+  // Centre too, beside the note explaining what opening a GEDCOM does.
+  ensureResearchWelcomeAction();
 
   function showNewGedcomNotice() {
     const notice = document.querySelector('#newGedcomNotice');
@@ -1403,11 +1427,14 @@
   });
 
   elements.clear.addEventListener('click', () => {
+    setTreeWelcomeMode(false);
     if (state.mediaLibraryMode) setMediaLibraryMode(false);
     if (state.mapMode) setMapMode(false);
     if (state.reportsMode) setReportsMode(false);
     if (state.treeMaintenanceMode) setTreeMaintenanceMode(false);
     if (favouritesModeIsOn()) setFavouritesMode(false);
+    if (researchCentreModeIsOn()) setResearchCentreMode(false);
+    setAdministrationMode(false);
     elements.mapViewButton.disabled = true;
     elements.reportsButton.disabled = true;
     elements.mediaLibraryButton.disabled = true;
@@ -1444,6 +1471,7 @@
     elements.canvas.innerHTML = '<div class="welcome-state"><div class="welcome-art" aria-hidden="true"><span class="orbit orbit-a"></span><span class="orbit orbit-b"></span><span class="welcome-node node-a"></span><span class="welcome-node node-b"></span><span class="welcome-node node-c"></span><span class="welcome-node node-d"></span><span class="welcome-node node-e"></span><span class="welcome-stem stem-a"></span><span class="welcome-stem stem-b"></span><span class="welcome-stem stem-c"></span><span class="welcome-stem stem-d"></span></div><div class="eyebrow">YOUR ARCHIVE, CONNECTED</div><h2>Start with a person.</h2><p>Choose a local GEDCOM file to open its family relationships in this tab.</p><label class="button button-primary welcome-button" for="gedcomInput"><span class="button-plus" aria-hidden="true">+</span> Open GEDCOM</label><span class="welcome-note">Your file is read locally and never uploaded. Saved edits are written back to the file on this device.</span></div>';
     ensureCreateGedcomWelcomeAction();
     ensureDefaultWelcomeAction();
+    ensureResearchWelcomeAction();
     elements.title.textContent = 'A family, in context.'; elements.subtitle.textContent = 'Open a GEDCOM to explore recorded relationships.';
     elements.graphSummary.textContent = 'NO TREE LOADED'; elements.generationLabel.textContent = 'FIVE GENERATIONS';
     state.zoom = 1; elements.canvas.style.zoom = '1'; elements.zoomLabel.textContent = '100%';
@@ -1465,9 +1493,13 @@
   }
   document.querySelector('#viewSwitch').addEventListener('change', (event) => {
     const mode = event.target.value;
+    setTreeWelcomeMode(false);
     // Leaving the Favourites page is what restores the app shell, so it comes
-    // first whatever the chosen view is.
+    // first whatever the chosen view is. The Research Centre owns the shell the
+    // same way, so it stands down too.
     if (favouritesModeIsOn()) setFavouritesMode(false);
+    if (researchCentreModeIsOn()) setResearchCentreMode(false);
+    setAdministrationMode(false);
     if (mode === 'tree') {
       if (state.pedigreeMode) setPedigreeMode(false);
       if (state.mediaLibraryMode) setMediaLibraryMode(false);
@@ -1499,6 +1531,12 @@
       if (state.reportsMode) setReportsMode(false);
       if (state.mediaLibraryMode) setMediaLibraryMode(false);
       setFavouritesMode(true);
+    } else if (mode === 'research') {
+      if (state.mapMode) setMapMode(false);
+      if (state.pedigreeMode) setPedigreeMode(false);
+      if (state.reportsMode) setReportsMode(false);
+      if (state.mediaLibraryMode) setMediaLibraryMode(false);
+      setResearchCentreMode(true);
     }
   });
   elements.mapViewButton.addEventListener('click', () => {
@@ -1754,8 +1792,9 @@
   } catch { }
 
   // Tree Maintenance opens through its own delegated handler in module 19, which
-  // closes the menu itself; a second listener here would close it twice.
-  document.querySelector('#gazetteerTopMenuButton').addEventListener('click', () => setSettingsOpen(false));
+  // closes the menu itself; a second listener here would close it twice. The
+  // Historic City Names List moved under Settings > Administration, so its
+  // menu entry (and the listener this line used to add) is gone.
 
   document.querySelector('#duplicateRelationSelectAll').addEventListener('change', (event) => {
     const checked = event.target.checked;
@@ -1868,6 +1907,33 @@
   });
   document.querySelector('#mediaLibraryScanButton').addEventListener('click', () => { scanMediaFaces(); });
   document.querySelector('#mediaLibraryProfileReviewButton').addEventListener('click', openProfileImageReview);
+  // Media classification review: approve all, approve the ticked rows, or undo.
+  document.querySelector('#mediaClassificationApplyAll')?.addEventListener('click', () => mediaClassificationApprove(false));
+  document.querySelector('#mediaClassificationApplySelected')?.addEventListener('click', () => mediaClassificationApprove(true));
+  document.querySelector('#mediaClassificationUndo')?.addEventListener('click', () => mediaClassificationRequestUndo());
+  document.querySelector('#mediaClassificationContent')?.addEventListener('change', (event) => {
+    const box = event.target.closest?.('[data-media-classification-select]');
+    if (box) {
+      const path = box.dataset.mediaClassificationSelect;
+      if (box.checked) mediaClassificationReview.selected.add(path);
+      else mediaClassificationReview.selected.delete(path);
+      renderMediaClassificationDialog();
+      return;
+    }
+    // Changing the target classification on a row keeps its checkbox as it was.
+    if (event.target.closest?.('[data-media-classification-target]')) renderMediaClassificationDialog();
+  });
+  // A source name cell expands on click (and on Enter/Space) to show its full text.
+  document.querySelector('#mediaClassificationContent')?.addEventListener('click', (event) => {
+    const cell = event.target.closest?.('[data-media-classification-source]');
+    if (cell) mediaClassificationToggleSource(cell.dataset.mediaClassificationSource);
+  });
+  document.querySelector('#mediaClassificationContent')?.addEventListener('keydown', (event) => {
+    const cell = event.target.closest?.('[data-media-classification-source]');
+    if (!cell || (event.key !== 'Enter' && event.key !== ' ')) return;
+    event.preventDefault();
+    mediaClassificationToggleSource(cell.dataset.mediaClassificationSource);
+  });
   // Card and table are two views of the same filtered, sorted page of files.
   const viewStyleKey = 'kinship-atlas:media-library-view:v1';
   try { if (localStorage.getItem(viewStyleKey) === 'table') state.mediaLibraryView = 'table'; } catch { }
@@ -1944,6 +2010,10 @@
     if (event.target.closest('button[data-create-gedcom]')) {
       showNewGedcomNotice();
       elements.newGedcomDialog.showModal();
+      return;
+    }
+    if (event.target.closest('button[data-open-research-centre]')) {
+      setResearchCentreMode(true);
       return;
     }
     const shiftButton = event.target.closest('button[data-tree-shift]');
@@ -2027,13 +2097,6 @@
       state.pendingUploadPersonId = addButton.dataset.addMediaFor;
       elements.mediaUploadInput.accept = 'image/*,.pdf,application/pdf';
       elements.mediaUploadInput.click();
-      return;
-    }
-    const researchButton = event.target.closest('button[data-public-records-search]');
-    if (researchButton) {
-      const person = state.people.get(researchButton.dataset.publicRecordsSearch);
-      if (!person) return;
-      openPublicRecordsDialog(person);
       return;
     }
     const primaryButton = event.target.closest('button[data-primary-media]');
@@ -2127,10 +2190,28 @@
     state.pendingPersonSummaryId = null;
   });
   const lifeEvent = lifeEventFields();
+  // Confirm inside the loss preview: record the answer on the dialog and close it.
+  // One close listener in confirmLifeEventTypeChange resolves the save from it.
+  lifeEvent.typeChangeConfirm?.addEventListener('click', () => {
+    const dialog = lifeEvent.typeChangeDialog;
+    if (!dialog) return;
+    dialog.returnValue = 'continue';
+    dialog.close();
+  });
+  lifeEvent.notable?.addEventListener('click', () => {
+    syncLifeEventNotable(!lifeEventNotableOn());
+  });
   lifeEvent.type.addEventListener('change', () => {
     const config = lifeEventTypes.find((entry) => entry.key === lifeEvent.type.value) || lifeEventTypes[0];
-    state.pendingLifeEvent.config = config;
+    const pending = state.pendingLifeEvent;
+    if (pending) {
+      // A new selection invalidates an earlier confirmation: the summary is shown
+      // again for the type the user actually settles on.
+      pending.typeChangeConfirmed = false;
+      pending.config = config;
+    }
     applyLifeEventConfig(config);
+    syncLifeEventTypeChangeNote();
   });
   lifeEvent.spouse.addEventListener('change', syncNewSpouseFields);
   lifeEvent.date.addEventListener('input', () => { lifeEvent.picker.value = datePickerValue(lifeEvent.date.value); });
@@ -2139,8 +2220,16 @@
   });
   document.querySelector('#lifeEventForm').addEventListener('submit', (event) => {
     event.preventDefault();
+    // Re-entry guard: Confirm / Continue inside the loss-preview dialog must not
+    // implicitly submit the editor form (implicit submission fires from the
+    // first submit button, which is Save). Only an explicit save gets here.
+    if (event.submitter && event.submitter.id !== 'lifeEventSave') return;
     submitLifeEvent();
   });
+  // Guarded: the dialogs only exist in builds that ship the journal markup, and a
+  // missing element must never abort startup.
+  document.querySelector('#journalEntryDialog form')?.addEventListener('submit', saveJournalEntryFromForm);
+  document.querySelector('#hypothesisDialog form')?.addEventListener('submit', saveHypothesisFromForm);
   lifeEvent.mediaAdd.addEventListener('click', () => lifeEvent.mediaInput.click());
   document.querySelector('#lifeEventLinkMedia').addEventListener('click', () => {
     const pending = state.pendingLifeEvent;
@@ -2355,24 +2444,6 @@
   });
   document.querySelector('#relationshipDialog').addEventListener('close', () => {
     state.pendingRelationship = null;
-  });
-  elements.researchDialog.addEventListener('close', () => {
-    state.pendingResearchPersonId = null;
-  });
-  // ESC is native to <dialog>; also wire the explicit close button and focus
-  // the Search All button each time the dialog opens.
-  document.querySelector('.public-records-close')?.addEventListener('click', () => {
-    elements.researchDialog.close();
-  });
-  document.querySelector('#searchAllPublicRecords')?.addEventListener('click', () => {
-    searchAllProviders();
-  });
-  document.querySelector('#publicRecordsProviders')?.addEventListener('click', (event) => {
-    const button = event.target.closest('button[data-provider-search]');
-    if (button) searchOneProvider(button.dataset.providerSearch);
-  });
-  elements.researchDialog.addEventListener('open', () => {
-    document.querySelector('#searchAllPublicRecords')?.focus();
   });
   elements.back.addEventListener('click', () => {
     if (state.historyIndex > 0) { state.historyIndex -= 1; state.selectedId = state.history[state.historyIndex]; render(); }

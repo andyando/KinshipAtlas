@@ -12,14 +12,15 @@ const core = require('./media-organise.js');
 
 // Every image or PDF under the media folder, as { relativePath, size }, plus
 // the top-level subfolders it holds.
-function listMediaFiles(mediaDir) {
+function listMediaFiles(mediaDir, { strict = false } = {}) {
   const files = [];
   const folders = new Set();
   const walk = (directory, prefix) => {
     let entries;
     try {
       entries = fs.readdirSync(directory, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       return;
     }
     for (const entry of entries) {
@@ -31,7 +32,7 @@ function listMediaFiles(mediaDir) {
       }
       if (!core.isMediaFile(entry.name)) continue;
       let size = 0;
-      try { size = fs.statSync(path.join(directory, entry.name)).size; } catch { size = 0; }
+      try { size = fs.statSync(path.join(directory, entry.name)).size; } catch (error) { if (strict) throw error; size = 0; }
       files.push({ relativePath, size });
     }
   };

@@ -16,6 +16,7 @@
   <script src="map.js" defer></script>
   <script src="public-records.js" defer></script>
   <script src="face-scan.js" defer></script>
+  <script src="data/research-sources.js" defer></script>
   <script src="helpers/media-organise.js" defer></script>
   <script src="app.js" defer></script>
 </head>
@@ -35,6 +36,7 @@
           <option value="reports">Reports</option>
           <option value="media">Media</option>
           <option value="favourites">Favourites</option>
+          <option value="research">Research Centre</option>
         </select>
       </label>
       <button id="mapViewButton" class="button button-quiet" type="button" aria-pressed="false" disabled hidden>Map View</button>
@@ -61,12 +63,17 @@
             Open GEDCOM
             <input id="gedcomInput" type="file" accept=".ged,.gedcom,text/plain">
           </label>
+          <button id="administrationMenuButton" class="menu-item" type="button" role="menuitem" disabled title="Open administration: keyword classification rules, historic city names and the media folder">
+            <svg class="button-icon menu-item-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6z"/><path d="M9.5 12l1.8 1.8L15 10"/></svg>
+            Administration
+          </button>
           <button id="treeMaintenanceMenuButton" class="menu-item" type="button" role="menuitem" disabled title="Open the tree maintenance dashboard: data quality, media, repair, optimisation and statistics">
             <svg class="button-icon menu-item-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 21h18"/><path d="M7 21v-5M12 21v-9M17 21v-3"/><path d="M14.5 6.5l3 3M17.5 6.5l-3 3"/></svg>
             Tree Maintenance
           </button>
-          <button id="gazetteerTopMenuButton" class="menu-item" type="button" role="menuitem" title="Search, add, edit and import/export historic-to-modern place name translations">Historic City Names List</button>
-          <label class="menu-item menu-select-item" for="mapProviderTopSelect">Select Map Provider
+          <label class="menu-item menu-select-item" for="mapProviderTopSelect">
+            <svg class="button-icon menu-item-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 21s-6.5-5.6-8.4-9.6A5.9 5.9 0 0 1 12 4.4a5.9 5.9 0 0 1 8.4 7c-1.9 4-8.4 9.6-8.4 9.6z"/><circle cx="12" cy="10" r="2.4"/></svg>
+            Select Map Provider
             <select id="mapProviderTopSelect" aria-label="Which map website place links open">
               <option value="google">Google Maps</option>
               <option value="osm">OpenStreetMap</option>
@@ -75,8 +82,9 @@
             </select>
           </label>
           <button id="importGedcomButton" class="menu-item" type="button" role="menuitem" disabled title="Add new people related to this tree from another GEDCOM file">Import new GEDCOM records</button>
-          <button id="mediaButton" class="menu-item media-button" type="button" role="menuitem" disabled>Select Media Folder</button>
+          <button id="mediaButton" class="menu-item media-button" type="button" role="menuitem" disabled hidden>Select Media Folder</button>
           <input id="importGedcomInput" type="file" accept=".ged,.gedcom,text/plain" hidden>
+          <input id="administrationRuleImport" type="file" accept=".json,application/json" hidden>
           <input id="mediaInput" type="file" webkitdirectory directory multiple>
           <input id="mediaUploadInput" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp,image/tiff,.pdf,.txt,.doc,.docx,.rtf,.html,.htm" multiple>
           <button id="mediaLibraryMenuButton" class="menu-item" type="button" role="menuitem" disabled>Media library</button>
@@ -244,6 +252,20 @@
         </div>
       </div>
       <footer class="graph-footer"><span id="graphSummary">NO TREE LOADED</span><span class="graph-footer-right">SELECT A PERSON TO RECENTER</span></footer>
+      <section id="administrationView" class="administration-view" aria-labelledby="administrationTitle" hidden>
+        <div class="maintenance-heading">
+          <div>
+            <div class="eyebrow">ADMINISTRATION <span class="eyebrow-rule"></span><span id="administrationFileName"></span></div>
+            <h1 id="administrationTitle">Administration</h1>
+            <p id="administrationSubtitle">Configuration for the app rather than the tree: classification rules, place names and the media folder.</p>
+          </div>
+          <button id="administrationBackButton" class="button button-secondary" type="button">Back to tree</button>
+        </div>
+        <div class="administration-layout">
+          <nav id="administrationNav" class="administration-nav" aria-label="Administration sections"></nav>
+          <div id="administrationContent" class="administration-content"></div>
+        </div>
+      </section>
       <section id="treeMaintenanceView" class="tree-maintenance-view" aria-labelledby="treeMaintenanceTitle" hidden>
         <div class="maintenance-heading">
           <div>
@@ -260,6 +282,13 @@
               <span id="maintenanceOverviewStatus" class="maintenance-overview-status"></span>
             </div>
             <dl class="maintenance-overview-grid" id="maintenanceOverviewGrid"></dl>
+          </section>
+          <section class="maintenance-section" aria-labelledby="maintenanceOptimiseTitle">
+            <div class="maintenance-section-heading">
+              <h2 id="maintenanceOptimiseTitle">Optimisation</h2>
+              <p>Improve data quality and consistency in a single pass.</p>
+            </div>
+            <div class="maintenance-cards maintenance-cards-single" id="maintenanceOptimiseCards"></div>
           </section>
           <section class="maintenance-section" aria-labelledby="maintenanceDataQualityTitle">
             <div class="maintenance-section-heading">
@@ -281,13 +310,6 @@
               <p>Structural corrections.</p>
             </div>
             <div class="maintenance-cards" id="maintenanceRepairCards"></div>
-          </section>
-          <section class="maintenance-section" aria-labelledby="maintenanceOptimiseTitle">
-            <div class="maintenance-section-heading">
-              <h2 id="maintenanceOptimiseTitle">Optimisation</h2>
-              <p>Improve data quality and consistency in a single pass.</p>
-            </div>
-            <div class="maintenance-cards maintenance-cards-single" id="maintenanceOptimiseCards"></div>
           </section>
           <section class="maintenance-section" aria-labelledby="maintenanceStatsTitle">
             <div class="maintenance-section-heading">
@@ -408,6 +430,21 @@
     </div>
     <div id="favouritesContent" class="favourites-content"></div>
   </section>
+  <section id="researchCentreView" class="research-centre-view" aria-labelledby="researchCentreTitle" hidden>
+    <!-- KINSHIP_ATLAS_MARKERS: research centre page anchor. Content is rendered by
+         23-research-centre.js, which finds this element by id, so the page still
+         appears in a build that predates its markup. -->
+    <div class="research-centre-heading">
+      <div>
+        <div class="eyebrow">RESEARCH CENTRE <span class="eyebrow-rule"></span><span id="researchCentreFileName"></span></div>
+        <h1 id="researchCentreTitle">Research Centre</h1>
+        <p id="researchCentreSubtitle">Find what is missing, choose what to research next, and keep the work in one place.</p>
+      </div>
+      <button id="researchCentreBackButton" class="button button-secondary" type="button">Back to tree</button>
+    </div>
+    <nav id="researchCentreTabs" class="research-tabs" role="tablist" aria-label="Research Centre sections"></nav>
+    <div id="researchCentreContent" class="research-centre-content"></div>
+  </section>
   <section id="reportsView" class="reports-view" aria-labelledby="reportsTitle" hidden>
     <div class="reports-heading">
       <div>
@@ -456,7 +493,7 @@
       <div class="about-content">
         <p id="aboutVersion" class="about-version"></p>
         <p>A local family archive for exploring GEDCOM relationships, places, and media. Your tree and media stay on this device.</p>
-        <p><strong>Search Public Records</strong> lets you search external genealogy, archival, library, museum and public-record collections directly from a person's profile — Open Archives, WikiTree, Europeana, Digital Public Library of America, Internet Archive and Find A Grave. Search every source at once, or one service at a time; each match links to the original record so it can be verified and cited.</p>
+        <p><strong>Research Centre</strong> turns the open tree into a research plan: it groups what is missing, scores every profile for completeness and for how soon it should be researched, recommends archives and websites by country and record type, and builds pre-filled search links. Every service the person record used to search from its own panel — Open Archives, WikiTree, Europeana, Digital Public Library of America, Internet Archive and Find A Grave — is now part of that source library, alongside FamilySearch, Trove, the Australian state registries, GRO, FreeBMD and many more.</p>
         <h3 class="about-history-title">Version history</h3>
         <div id="aboutHistory" class="about-history"></div>
       </div>
@@ -471,10 +508,11 @@
           <button type="button" data-help-nav="gedcom">Opening &amp; importing GEDCOM files</button>
           <button type="button" data-help-nav="exploring">Exploring the family tree</button>
           <button type="button" data-help-nav="editing">Editing people &amp; saving</button>
-          <button type="button" data-help-nav="public-records">Search Public Records</button>
+          <button type="button" data-help-nav="public-records">Research Centre</button>
           <button type="button" data-help-nav="media">Photos, documents &amp; media</button>
           <button type="button" data-help-nav="maps-reports">Map View, Reports &amp; data checks</button>
           <button type="button" data-help-nav="defaults">Defaults &amp; home person</button>
+          <button type="button" data-help-nav="administration">Administration</button>
         </nav>
         <div id="helpBody" class="help-body" tabindex="-1">
           <article class="help-article" data-help-article="getting-started" hidden>
@@ -496,7 +534,7 @@
               <li><strong>Right:</strong> the person record, with actions for editing, printing and media. Recognized countries from the recorded birth and death places appear beside the hero image; the death country is omitted when it matches the birth country. Missing or unrecognized countries are not guessed.</li>
             </ul>
             <h4>Privacy</h4>
-            <p>Nothing leaves this device unless you choose a feature that says so: <strong>Search Public Records</strong> (in a person record) sends the person's name and years to the public record services you pick, and <strong>Suggest countries with GeoNames</strong> (in the birth country list) asks GeoNames for country suggestions. Search Public Records runs your query directly in your browser against each service and does not pass your tree through Kinship Atlas servers.</p>
+            <p>Nothing leaves this device unless you choose a feature that says so: the <strong>research links</strong> in a person's Research Centre workspace open the archive or website you pick with the person's name and years in the address, and <strong>Suggest countries with GeoNames</strong> (in the birth country list) asks GeoNames for country suggestions. Research links run your query directly in your browser against the service you choose and do not pass your tree through Kinship Atlas servers.</p>
           </article>
           <article class="help-article" data-help-article="gedcom" hidden>
             <h3>Opening &amp; importing GEDCOM files</h3>
@@ -553,7 +591,9 @@
               <li><strong>Map View</strong> plots people using places recorded in the GEDCOM. Click a pin to open that person.</li>
               <li><strong>Pedigree View</strong> shows the selected person and up to four generations of recorded ancestors. Click an ancestor to follow that line; use the zoom buttons to resize the chart or the printer button to print it on A4.</li>
               <li><strong>Reports</strong> shows tree statistics and occupation summaries; <strong>Media</strong> opens the library of attached files.</li>
+              <li><strong>Research Centre</strong> keeps its heading and section tabs visible while the content below scrolls. Open <strong>Notable Events</strong> for marked life events, or <strong>Statistics</strong> for tree-wide research statistics (not shown on the Dashboard).</li>
             </ul>
+            <p>Click the Kinship Atlas name or logo in the top bar to return to Welcome from any view. Your selected person and navigation history are kept. Welcome hides the map heading and person record; choose a person or a view to restore them.</p>
             <h4>The directory</h4>
             <ul>
               <li>Type in <strong>Find a person</strong> (shortcut <kbd>/</kbd>) to search by name.</li>
@@ -582,7 +622,7 @@
               <li><strong>✎ next to a relative:</strong> edit the relationship (for example, parent role or marriage details) or delete it.</li>
               <li><strong>Set as primary person:</strong> adds the <strong>Home Person</strong> button and shows how others are related to this person.</li>
               <li><strong>Print record:</strong> prints the record on A4, without attached media.</li>
-              <li><strong>Search Public Records:</strong> opens a panel that searches Open Archives, WikiTree, Europeana, Digital Public Library of America, Internet Archive and Find A Grave for this person. Search one service or all of them at once; each result links to the original record.</li>
+              <li><strong>Add To Research Backlog:</strong> adds this person to the Research Centre backlog and opens their workspace, where their tasks, notes, recommended sources and pre-filled research links are kept.</li>
               <li><strong>Delete person:</strong> removes the person and all links to them from the GEDCOM.</li>
             </ul>
             <h4>Dates</h4>
@@ -596,26 +636,17 @@
             </ul>
           </article>
           <article class="help-article" data-help-article="public-records" hidden>
-            <h3>Search Public Records</h3>
-            <p>Click <strong>Search Public Records</strong> in a person record to open a panel that queries external collections for that person. The dialog shows the person's full name and birth and death years; every service searches for those details.</p>
-            <h4>Supported services</h4>
+            <h3>Research Centre</h3>
+            <p>The <strong>Research Centre</strong>, in the View dropdown, finds what is missing from your tree and recommends where to look for it. Opening it shows grouped counts only; people are listed once you choose a category, search, or open the backlog.</p>
+            <h4>What it shows</h4>
             <ul>
-              <li><strong>Open Archives</strong> — Dutch civil registration and church books.</li>
-              <li><strong>WikiTree</strong> — community-sourced shared family tree.</li>
-              <li><strong>Europeana</strong> — European cultural heritage collections.</li>
-              <li><strong>Digital Public Library of America</strong> — US archives, libraries and museums.</li>
-              <li><strong>Internet Archive</strong> — books, periodicals and archived records.</li>
-              <li><strong>Find A Grave</strong> — headstone and burial records.</li>
+              <li><strong>Research Opportunities</strong> — grouped counts of missing birth and death events and places, marriages, parents, children, sources, media, profile images, occupations, biographies, residence, burial, immigration, naturalisation, census, military, probate and obituaries. Click a category to see the people it affects.</li>
+              <li><strong>Research Score</strong> — 0 to 100, how complete a profile is. It appears as a coloured ring on the person record, the backlog cards and the workspace. Click the ring on a person record to open their research workspace.</li>
+              <li><strong>Research Queue Score</strong> — 0 to 100, how urgently that person should be researched, with a recommendation such as <strong>Research Immediately</strong>. <strong>What should I research next?</strong> lists the highest scores.</li>
+              <li><strong>Research Backlog</strong> — only the people you add with <strong>Add To Research Backlog</strong> on their person record. Adding captures the date and both scores; the Research Board then tracks them as a person-based kanban.</li>
             </ul>
-            <h4>How to search</h4>
-            <ul>
-              <li><strong>Search All Sources</strong> runs every service at once. Each service updates independently as it finishes, so a fast response is never held up by a slow one.</li>
-              <li>To search a single service, use its own <strong>Search</strong> button. You can run several individually without re-opening the dialog.</li>
-              <li>Status is shown per service: <strong>Ready</strong>, <strong>Searching…</strong> with a spinner, <strong>Results found</strong> with a count, <strong>No matching results found.</strong> when a service answered successfully but had nothing, and an error message when the service could not be reached.</li>
-              <li>Each match shows the record title, the service it came from, a short description and a <strong>View Source</strong> link that opens the original record in a new browser tab without leaving Kinship Atlas.</li>
-              <li>Find A Grave has no public search API, so its card always shows one entry that opens that service's own search page with the name and years already filled in.</li>
-              <li>An empty result is not an error: it only means that service has nothing matching this person. Failures do happen from time to time when a service is busy or unreachable; try that service again later.</li>
-            </ul>
+            <h4>Where records are searched</h4>
+            <p>Every source the person record used to search from its own panel — Open Archives, WikiTree, Europeana, Digital Public Library of America, Internet Archive and Find A Grave — is in the Research Centre source library, along with FamilySearch, Ancestry, Trove, the Australian state registries, GRO, FreeBMD, Findmypast, ScotlandsPeople, IrishGenealogy, Archion, Matricula, Geneteka, NARA, Library and Archives Canada, Geneanet, WieWasWie and others. Recommended sources and pre-filled search links for a person appear in their workspace, and the <strong>Sources</strong> tab lets you disable, re-prioritise or add your own without changing any code.</p>
           </article>
           <article class="help-article" data-help-article="media" hidden>
             <h3>Photos, documents &amp; media</h3>
@@ -639,6 +670,7 @@
             <p><strong>Review profile card images</strong> finds people with attached Portrait-classified media whose current card image is not a Portrait, and suggests the first attached portrait. Select any combination or use Select all / Deselect all, then update the chosen profile cards.</p>
             <h4>Find faces</h4>
             <p>Use the search and type filters first, then choose <strong>Scan faces</strong>. Kinship Atlas scans matching image files across all pages, entirely on this device, and shows progress while it works. When the scan finishes, the <strong>Faces detected</strong> screen lists only images that contain a face <em>and</em> are not already classified as Portrait. Tick the ones to relabel (or Select all), then choose <strong>Apply Portrait</strong> at the foot of the screen. If every face-bearing image is already Portrait, a message says there is nothing to update. Scanning does not change any classifications by itself.</p>
+            <p><strong>Settings &gt; Tree Maintenance &gt; Media Maintenance</strong> also offers <strong>Scan faces</strong> and <strong>Update profile images</strong>. The Maintenance scan ignores library filters and checks the whole linked media folder, including subfolders, archive files and unlinked images. Both tools let you review and choose changes before applying them. With a local helper, restart the updated helper before running a whole-folder scan.</p>
             <h4>Organise media files</h4>
             <p><strong>Settings &gt; Tree Management &gt; Organise media files</strong> tidies the media folder against the open GEDCOM. Choose <strong>Check media folder</strong> to see the plan first, then <strong>Organise media files</strong> to carry it out:</p>
             <ul>
@@ -698,7 +730,7 @@
               <li><strong>Open GEDCOM</strong> opens a tree; <strong>Tree Management &gt; Import new GEDCOM records</strong> previews related people to add from another file.</li>
               <li><strong>Tree Management</strong> groups the tree tools: import, media folder, organise media, duplicate images, orphan records, birth countries, duplicate people, duplicate relationships and Update defaults.</li>
               <li><strong>Select Media Folder</strong> links a folder for GEDCOM media; <strong>Media library</strong> reviews and manages attached files.</li>
-              <li><strong>Historical Gazetteer</strong> opens an offline reference of historic place names (1700-1970) — Prussian, Austro-Hungarian, Russian and British-isles spellings mapped to modern locations. Test-resolve a place, add your own aliases or towns, edit coordinates, and import/export the tables as JSON.</li>
+              <li><strong>Administration</strong> (Settings &gt; Administration) holds the keyword classification rules, the <strong>Historic City Names List</strong> — an offline reference of historic place names (1700-1970), Prussian, Austro-Hungarian, Russian and British-isles spellings mapped to modern locations, where you can test-resolve a place, add your own aliases or towns, edit coordinates and import/export the tables — and <strong>Change Media Folder</strong>.</li>
               <li><strong>People without a birth country</strong> helps find and correct places; <strong>Find duplicate people</strong> lists possible duplicate records to review; <strong>Remove duplicate relationships</strong> lets you select repeated links to the same parent or spouse for removal. Deleting a duplicate link keeps the original connection.</li>
               <li><strong>Theme</strong> offers five colour themes, each with its own title typeface.</li>
               <li><strong>Check for application updates</strong> checks for a newer published release. <strong>Start Again</strong> closes the current tree so you can open another one; unsaved edits are discarded. <strong>Exit Kinship Atlas</strong> saves preferences and stops the local helper, asking first if there are unsaved GEDCOM changes.</li>
@@ -707,6 +739,21 @@
             <p><strong>Settings &gt; Exit Kinship Atlas</strong> saves your preferences and stops the local helper. If there are unsaved GEDCOM changes, you are asked before exiting.</p>
             <h4>Updating the application</h4>
             <p><strong>Settings &gt; Check for application updates</strong> checks published stable GitHub releases without writing local files. Download the Windows setup executable, its Sigstore bundle and SHA256SUMS from the release page. Follow the verification instructions in the README, save your GEDCOM and exit the app and helper, then run setup and select the folder containing index.html. Setup replaces only packaged application files, including the launcher; it does not delete files or include your GEDCOM, media or preferences. Keep personal media outside application asset folders such as flags and data. Sigstore is not Windows Authenticode signing and does not guarantee antivirus acceptance.</p>
+          </article>
+          <article class="help-article" data-help-article="administration" hidden>
+            <h3>Administration</h3>
+            <p><strong>Settings &gt; Administration</strong> holds the settings that describe how the app works rather than what is in the tree.</p>
+            <h4>Keyword Classification Rules</h4>
+            <p>Each rule maps a keyword or phrase to a media classification. <strong>Tree Maintenance &gt; Find Media/Attachment Classifications</strong> reads the titles and text of the sources recorded against each attachment and proposes the best rule's classification. When several rules match, the highest priority wins, and the longer keyword breaks a tie.</p>
+            <ul>
+              <li><strong>Add rule</strong>, <strong>Edit</strong> and <strong>Delete</strong> change the dictionary; <strong>Enabled</strong> turns a rule off without deleting it.</li>
+              <li><strong>Import rules</strong> reads a JSON file of rules and reports any entry it could not use; <strong>Export rules</strong> writes the full set for backup or sharing.</li>
+              <li>A rule can only target a classification the Media Library already knows.</li>
+            </ul>
+            <h4>Historic City Names List</h4>
+            <p>Search, add, edit, test-resolve and import or export the historic-to-modern place name translations used by every place link and map pin. This used to be a Settings entry of its own.</p>
+            <h4>Change Media Folder</h4>
+            <p>Choose the folder that holds this tree's photos and documents. This replaces the old Settings <strong>Select Media Folder</strong> entry.</p>
           </article>
         </div>
       </div>
@@ -773,25 +820,23 @@
       </div>
     </section>
   </dialog>
-  <dialog id="researchDialog" class="app-dialog public-records-dialog" aria-labelledby="researchDialogTitle" aria-describedby="researchDialogSubtitle">
-    <section class="dialog-panel public-records-panel">
-      <header class="public-records-head">
+  <dialog id="mediaClassificationDialog" class="app-dialog media-classification-dialog" aria-labelledby="mediaClassificationTitle">
+    <section class="dialog-panel media-classification-panel">
+      <header class="media-classification-head">
         <div>
-          <h2 id="researchDialogTitle">Search Public Records</h2>
-          <p id="researchDialogSubtitle" class="public-records-subtitle">Search genealogy, archive, museum, and historical collections</p>
+          <h2 id="mediaClassificationTitle">Find Media/Attachment Classifications</h2>
+          <p id="mediaClassificationSummary" class="media-classification-summary"></p>
         </div>
-        <button type="button" class="icon-button public-records-close" data-close-dialog="researchDialog" aria-label="Close Search Public Records">✕</button>
+        <button type="button" class="icon-button" data-close-dialog="mediaClassificationDialog" aria-label="Close Find Media Classifications">✕</button>
       </header>
-      <div class="public-records-person">
-        <div id="publicRecordsPersonName" class="public-records-name"></div>
-        <div id="publicRecordsPersonDates" class="public-records-dates"></div>
+      <p class="media-classification-hint">Each suggestion comes from the sources recorded against the events that use the file. Untick anything you disagree with, change a suggested classification if needed, then approve.</p>
+      <div id="mediaClassificationContent" class="media-classification-content"></div>
+      <div class="dialog-actions media-classification-actions">
+        <button id="mediaClassificationApplyAll" class="dialog-button dialog-button-primary" type="button">Update All Matches</button>
+        <button id="mediaClassificationApplySelected" class="dialog-button dialog-button-primary" type="button">Update Selected Matches</button>
+        <button id="mediaClassificationUndo" class="dialog-button" type="button" disabled>Undo Last Update</button>
+        <button class="dialog-button dialog-button-quiet" type="button" data-close-dialog="mediaClassificationDialog">Close</button>
       </div>
-      <div class="public-records-actions">
-        <button id="searchAllPublicRecords" class="dialog-button dialog-button-primary" type="button">Search All Sources</button>
-        <span class="public-record-search-indicator" aria-live="polite"></span>
-        <span class="public-records-actions-hint">Each service searches independently and in parallel.</span>
-      </div>
-      <div id="publicRecordsProviders" class="public-records-providers"></div>
     </section>
   </dialog>
   <dialog id="newGedcomDialog" class="app-dialog" aria-labelledby="newGedcomTitle">
@@ -831,9 +876,16 @@
   <dialog id="lifeEventDialog" class="app-dialog" aria-labelledby="lifeEventTitle">
     <form id="lifeEventForm" class="dialog-panel new-gedcom-panel">
       <h2 id="lifeEventTitle">Add life event</h2>
+      <button id="lifeEventNotable" class="life-event-notable-toggle" type="button" aria-pressed="false" title="Featured in Research Centre → Notable Events">
+        <span class="life-event-notable-star" aria-hidden="true">☆</span>
+        <span class="life-event-notable-label">Mark as Notable</span>
+      </button>
+      <p id="lifeEventNotableHint" class="life-event-notable-hint">Featured in Research Centre → Notable Events</p>
       <p id="lifeEventIntro">Choose the kind of event, then enter a GEDCOM date such as ABT 1883, or use the calendar for an exact date.</p>
       <div class="new-gedcom-fields">
         <label class="new-gedcom-field" for="lifeEventType">Event type<select id="lifeEventType"></select></label>
+        <p id="lifeEventTypeHint" class="life-event-type-hint" hidden></p>
+        <p id="lifeEventTypeChange" class="life-event-type-change" role="status" hidden></p>
         <label id="lifeEventCustomTypeField" class="new-gedcom-field" for="lifeEventCustomType" hidden>Event name<input id="lifeEventCustomType" type="text" maxlength="90" placeholder="e.g. Census, Probate" autocomplete="off"></label>
         <label id="lifeEventSpouseField" class="new-gedcom-field life-event-wide" for="lifeEventSpouse" hidden>Spouse<select id="lifeEventSpouse"></select></label>
         <label id="lifeEventNewSpouseGivenField" class="new-gedcom-field" for="lifeEventNewSpouseGiven" hidden>New spouse given name(s)<input id="lifeEventNewSpouseGiven" type="text" maxlength="120" autocomplete="off"></label>
@@ -842,6 +894,11 @@
         <label class="new-gedcom-field" for="lifeEventPlace">Place<input id="lifeEventPlace" type="text" maxlength="200" autocomplete="off"></label>
         <label id="lifeEventMarriageTypeField" class="new-gedcom-field life-event-wide" for="lifeEventMarriageType" hidden>Marriage type<input id="lifeEventMarriageType" type="text" maxlength="60" list="lifeEventMarriageTypes" placeholder="e.g. Religious, Civil" autocomplete="off"><datalist id="lifeEventMarriageTypes"><option value="Religious"><option value="Civil"><option value="Common law"><option value="Registered partnership"><option value="Same-sex marriage"></datalist></label>
         <label id="lifeEventDescriptionField" class="new-gedcom-field life-event-wide" for="lifeEventDescription"><span id="lifeEventDescriptionLabel">Notes</span><input id="lifeEventDescription" type="text" maxlength="250" autocomplete="off"></label>
+        <label id="lifeEventLongTextField" class="new-gedcom-field life-event-wide" for="lifeEventLongText" hidden><span id="lifeEventLongTextLabel">Biography</span><textarea id="lifeEventLongText" rows="12" maxlength="20000" placeholder="Write the life story, a transcription, a research summary or family notes. Long text is saved as a GEDCOM NOTE with continuation lines."></textarea></label>
+        <label id="lifeEventTitleField" class="new-gedcom-field" for="lifeEventTitleText" hidden><span id="lifeEventTitleLabel">Title</span><input id="lifeEventTitleText" type="text" maxlength="120" autocomplete="off"></label>
+        <div class="new-gedcom-field life-event-wide life-event-notable">
+          <p id="lifeEventNotableHint" class="life-event-notable-hint">This event will be displayed in the Research Centre Notable Events tab.</p>
+        </div>
                 <div id="lifeEventSourceField" class="life-event-sources life-event-wide">
                   <div class="life-event-media-head">
                     <span id="lifeEventSourceHeading">Sources</span>
@@ -864,11 +921,63 @@
               </div>
       <p id="lifeEventError" class="form-error" role="alert" hidden></p>
       <div class="dialog-actions">
-        <button class="dialog-button dialog-button-primary" type="submit">Save to GEDCOM</button>
+        <button id="lifeEventSave" class="dialog-button dialog-button-primary" type="submit">Save to GEDCOM</button>
         <button id="lifeEventDelete" class="dialog-button" type="button" hidden>Delete event</button>
         <button class="dialog-button dialog-button-quiet" type="button" data-close-dialog="lifeEventDialog">Cancel</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="journalEntryDialog" class="app-dialog" aria-labelledby="journalEntryTitle">
+    <form class="dialog-panel new-gedcom-panel">
+      <h2 id="journalEntryTitle">Add journal entry</h2>
+      <p>Journal entries record work already done. They are saved with this tree, not in the GEDCOM file.</p>
+      <input id="journalEntryId" type="hidden">
+      <input id="journalEntryPerson" type="hidden">
+      <div class="new-gedcom-fields">
+        <label class="new-gedcom-field" for="journalEntryType">Entry type<select id="journalEntryType"></select></label>
+        <label class="new-gedcom-field" for="journalEntryDate">Date<input id="journalEntryDate" type="date"></label>
+        <label class="new-gedcom-field life-event-wide" for="journalEntryName">Title<input id="journalEntryName" type="text" maxlength="200" placeholder="e.g. Checked FamilySearch" autocomplete="off"></label>
+        <label class="new-gedcom-field life-event-wide" for="journalEntryNotes">Notes<textarea id="journalEntryNotes" rows="6" maxlength="8000" placeholder="What was searched, what was found, and what it means."></textarea></label>
+        <label class="new-gedcom-field life-event-wide" for="journalEntryTags">Tags (comma separated)<input id="journalEntryTags" type="text" maxlength="400" placeholder="e.g. baptism, familysearch" autocomplete="off"></label>
+      </div>
+      <p id="journalEntryError" class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="dialog-button dialog-button-primary" type="submit">Save entry</button>
+        <button class="dialog-button dialog-button-quiet" type="button" data-close-dialog="journalEntryDialog">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="hypothesisDialog" class="app-dialog" aria-labelledby="hypothesisTitle">
+    <form class="dialog-panel new-gedcom-panel">
+      <h2 id="hypothesisTitle">Add hypothesis</h2>
+      <p>A theory about this person, kept separate from the facts in the GEDCOM.</p>
+      <input id="hypothesisId" type="hidden">
+      <input id="hypothesisPerson" type="hidden">
+      <div class="new-gedcom-fields">
+        <label class="new-gedcom-field life-event-wide" for="hypothesisName">Title<input id="hypothesisName" type="text" maxlength="200" placeholder="e.g. SExample11 may be Johann's son" autocomplete="off"></label>
+        <label class="new-gedcom-field life-event-wide" for="hypothesisDescription">Description<textarea id="hypothesisDescription" rows="4" maxlength="8000"></textarea></label>
+        <label class="new-gedcom-field" for="hypothesisConfidence">Confidence %<input id="hypothesisConfidence" type="number" min="0" max="100" step="5" value="50"></label>
+        <label class="new-gedcom-field" for="hypothesisStatus">Status<select id="hypothesisStatus"></select></label>
+        <label class="new-gedcom-field life-event-wide" for="hypothesisSupporting">Supporting evidence<textarea id="hypothesisSupporting" rows="3" maxlength="4000"></textarea></label>
+        <label class="new-gedcom-field life-event-wide" for="hypothesisContradicting">Contradicting evidence<textarea id="hypothesisContradicting" rows="3" maxlength="4000"></textarea></label>
+      </div>
+      <p id="hypothesisError" class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="dialog-button dialog-button-primary" type="submit">Save hypothesis</button>
+        <button class="dialog-button dialog-button-quiet" type="button" data-close-dialog="hypothesisDialog">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="lifeEventTypeChangeDialog" class="app-dialog" aria-labelledby="lifeEventTypeChangeTitle">
+    <section class="dialog-panel">
+      <h2 id="lifeEventTypeChangeTitle">Change this event's type?</h2>
+      <p>Some fields belong only to the current event type. Review what is kept and what is removed before saving.</p>
+      <div id="lifeEventTypeChangeSummary" class="life-event-type-change-summary"></div>
+      <div class="dialog-actions">
+        <button id="lifeEventTypeChangeContinue" class="dialog-button dialog-button-primary" type="button">Continue</button>
+        <button class="dialog-button dialog-button-quiet" type="button" data-close-dialog="lifeEventTypeChangeDialog">Cancel</button>
+      </div>
+    </section>
   </dialog>
   <dialog id="eventMediaRemoveDialog" class="app-dialog" aria-labelledby="eventMediaRemoveTitle">
     <section class="dialog-panel">

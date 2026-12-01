@@ -7,6 +7,68 @@
 window.KINSHIP_VERSION = {
   releases: [
     {
+      version: '1.24.0',
+      date: '2026-12-01',
+      changes: [
+        'Added Scan faces and Update profile images to Maintenance > Media Maintenance. The Maintenance face scan covers the whole media folder, including unlinked images and subfolders, without using library filters.',
+        'Clicking the Kinship Atlas logo or name now returns to Welcome from Attached media and every other view without clearing the selected person or navigation history.',
+        'Welcome now uses the space previously occupied by the person record, and hides the relationship-map heading. Opening a person or another view restores the normal layout.'
+      ]
+    },
+    {
+      version: '1.23.1',
+      date: '2026-12-01',
+      changes: [
+        'Welcome portraits now refresh when media finishes loading, without needing to leave and return to the screen.',
+        'Fixed Research Centre navigation to Notable Events and back to Welcome using the Kinship Atlas logo or name; research statistics are shown only on the Statistics tab.',
+        'The Research Centre heading and tabs stay visible at every screen size, with only the content below scrolling and the bottom of the page kept within the window.'
+      ]
+    },
+    {
+      version: '1.23.0',
+      date: '2026-11-28',
+      changes: [
+        'People who may still be living (no death, born within 90 years) are no longer flagged for death research: death, burial, probate and obituary opportunities and tasks are suppressed, and the Research Score re-normalises to the criteria that apply instead of counting an absent death as a gap.',
+        'Naturalisation is now only suggested when the recorded birth and death countries differ, and it no longer contributes to the Research Score.',
+        'The Research Workspace no longer shows the Activity Timeline; the history is still recorded for a future view.',
+        'Suggested research tasks can be accepted individually with Add beside each one; Accept all and Clear suggestions remain.',
+        'Added the Biography life event: a title and a long, multi-paragraph story saved as a GEDCOM NOTE with continuation lines, with media and sources, and counted towards the Research Score.',
+        'Added the Award/Certificate/Honour/Medal life event for medals, honours, certificates and accreditations.',
+        'Renamed the media classifications Certificate to Award/Certificate/Honour/Medal and Petition to Election/Petition; existing records keep their stored ids and older labels migrate on load.',
+        'Added Settings > Administration, which now holds the Keyword Classification Rules, the Historic City Names List and Change Media Folder (the last two moved from Settings).',
+        'Added Tree Maintenance > Find Media/Attachment Classifications: reads the sources cited by each attachment, matches their titles and text against the keyword rules, and proposes a classification for review before anything changes, with Undo for the last batch.'
+      ]
+    },
+    {
+      version: '1.22.0',
+      date: '2026-11-28',
+      changes: [
+        'The Research Score now appears on the person record beside the GEDCOM id; clicking it opens that person in the Research Centre (their workspace, or a preview with Add to backlog for someone not yet in the backlog).',
+        'Fixed several Research Centre buttons that looked greyed out: the quiet button style is designed for the dark top bar and now only applies there, so Back to backlog, Open in tree, Remove from backlog, Add task, Delete, Disable and Remove read normally on the light page.',
+        'A task added from a missing-information gap now names the gap and the action (for example "Find Death Record - missing death events") instead of the placeholder "Research this gap"; adding one for a person outside the backlog adds them first so the task is kept.',
+        'Missing Information now sits below Research Notes and renders as a card grid that fits as many columns as the window allows, with every card showing what is missing, what record would fill it, the suggested action and an Add Task button.',
+        'The Home Person button now returns to that person in the tree from the Research Centre and Favourites, both of which otherwise keep the app shell hidden.',
+        'Added Go to Research Centre to the welcome screen, with an icon, and a home icon to Go to Home/Default Person in Tree.',
+        'Search Public Records is retired: every service it searched (Open Archives, WikiTree, Europeana, DPLA, Internet Archive and Find a Grave) is in the Research Centre source library, and the Research Centre workspace recommends them and builds the search links.',
+        'Build hardening: an unregistered module in src/modules now aborts the build with a clear message instead of being appended, and ordering rules (the historical gazetteer must stay last, and others declared in modules.json) are enforced. A manifest that would assemble an app.js that does not parse also fails the build. This also found and removed a duplicated gazetteer module that had been shipping dead code.'
+      ]
+    },
+    {
+      version: '1.21.0',
+      date: '2026-11-28',
+      changes: [
+        'Added the Research Centre, a new View destination that turns the open tree into a research plan: it shows grouped opportunities and counts only, and lists people only when you drill into a category, search or open the backlog.',
+        'Every person now has a Research Score (0-100, profile completeness) shown as a colour-banded ring, and a Research Queue Score (0-100, how soon to research them) with a recommendation such as Research Immediately.',
+        'The dashboard shows 20 opportunity categories, the backlog summary, tree-wide statistics and a What should I research next? list of the highest queue scores.',
+        'Added Add To Research Backlog / Remove From Research Backlog to every person record, beside Set as Primary Person and Add to Favourites; adding records the date and both scores and offers suggested tasks.',
+        'Added a person-based Research Board kanban (Backlog, In Progress, Waiting, Brick Wall, Completed) where one card is one person and drag-and-drop moves them.',
+        'Added a Research Workspace per person: scores, missing information, tasks, notes, brick-wall strategy, suggested sources, pre-filled research links and an activity timeline.',
+        'Added a Brick Wall view, Research Priorities (Critical, High, Medium, Low), favourites filters and Completed research.',
+        'Added a data-driven source library (data/research-sources.js) covering international, Australian, British, Irish, German, Polish, US, Canadian, French and Dutch archives, with enable/disable, priority overrides and custom sources.',
+        'Research records are saved per tree through the selections framework, keyed by person id only, so no person data is duplicated and an edit shows up everywhere immediately.'
+      ]
+    },
+    {
       version: '1.20.0',
       date: '2026-11-27',
       changes: [

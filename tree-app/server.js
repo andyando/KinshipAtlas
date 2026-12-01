@@ -447,6 +447,17 @@ const server = http.createServer((request, response) => {
   if (!isLocalRequest(request)) return send(response, 403, { error: 'Forbidden' });
   const url = new URL(request.url, `http://${request.headers.host}`);
   if (request.method === 'GET' && url.pathname === '/api/media-info') return send(response, 200, { available: true, folder: path.basename(mediaDir), mediaPath: mediaDir, mediaFolder: path.basename(mediaDir), deletePaths: true, personFolders: true, organiseMedia: true, findDuplicates: true, reveal: true });
+  if (request.method === 'GET' && url.pathname === '/api/media-files') {
+    try {
+      const files = listMediaFiles(mediaDir, { strict: true }).map(({ relativePath }) => ({
+        path: relativePath, type: types[path.extname(relativePath).toLowerCase()] || 'application/octet-stream'
+      }));
+      return send(response, 200, { files });
+    } catch (error) {
+      console.error('Media folder listing failed:', error);
+      return send(response, 500, { error: 'The media folder could not be listed.' });
+    }
+  }
   if (request.method === 'POST' && url.pathname === '/api/exit') {
     send(response, 200, { ok: true });
     setTimeout(() => {

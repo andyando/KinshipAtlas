@@ -311,6 +311,22 @@ function renderTreeMaintenance() {
 
   ui.media.replaceChildren(
     treeMaintenanceCard({
+      icon: 'scanFace',
+      title: 'Scan faces',
+      description: 'Scan every image in the media folder, including unlinked files and subfolders, regardless of Media Library filters. Review the results before applying Portrait classifications.',
+      open: (button) => scanMediaFaces({ allMedia: true, button }),
+      actionLabel: 'Scan faces',
+      enabled: mediaLinked && !state.mediaFaceScanRunning
+    }),
+    treeMaintenanceCard({
+      icon: 'media',
+      title: 'Update profile images',
+      description: 'Review people whose current profile image is not a Portrait and suggest their first attached Portrait. Choose which updates to apply.',
+      open: (button) => treeMaintenanceOpenTool(button, openProfileImageReview),
+      actionLabel: 'Update profile images',
+      enabled: hasTree && mediaLinked
+    }),
+    treeMaintenanceCard({
       icon: 'organise',
       title: 'Organise Media Files',
       description: 'Move media into the preferred folder structure, one folder per person, copy files shared by several people and archive files nobody uses.',
@@ -336,6 +352,15 @@ function renderTreeMaintenance() {
       status: treeMaintenanceValidationStatus(),
       open: (button) => treeMaintenanceOpenTool(button, openMediaValidationDialog, ['mediaValidation']),
       actionLabel: 'Scan media',
+      enabled: hasTree
+    }),
+    treeMaintenanceCard({
+      icon: 'sliders',
+      title: 'Find Media/Attachment Classifications',
+      description: 'Suggest a classification for each attachment by matching the titles and text of the sources that cite it against the keyword rules. Review and approve before anything changes.',
+      status: hasTree ? 'Matches source titles and text against the keyword rules.' : 'Open a GEDCOM to classify its attachments.',
+      open: (button) => treeMaintenanceOpenTool(button, openMediaClassificationDialog, []),
+      actionLabel: 'Open review',
       enabled: hasTree
     })
   );
@@ -509,12 +534,25 @@ const treeMaintenanceMenuButton = document.querySelector('#treeMaintenanceMenuBu
 if (treeMaintenanceMenuButton) {
   treeMaintenanceMenuButton.dataset.treeMaintenance = 'entry';
 }
+const administrationMenuButton = document.querySelector('#administrationMenuButton');
+if (administrationMenuButton) {
+  administrationMenuButton.disabled = false;
+}
 const settingsPanelElement = document.querySelector('#settingsPanel');
 if (settingsPanelElement) {
   settingsPanelElement.addEventListener('click', (event) => {
+    // Both dashboards replace the main panel, so both are opened from the same
+    // delegated handler: the menu's own close-on-click runs on a timeout, and
+    // opening here first keeps the order "close menu, then show page".
+    if (event.target.closest?.('#administrationMenuButton')) {
+      event.stopPropagation();
+      window.setTimeout(() => {
+        setSettingsOpen(false);
+        setAdministrationMode(true);
+      }, 0);
+      return;
+    }
     if (!event.target.closest?.('#treeMaintenanceMenuButton')) return;
-    // The menu's own close-on-click handler runs on a timeout; opening here
-    // first means the order is always "close menu, then show page".
     event.stopPropagation();
     window.setTimeout(openTreeMaintenanceFromMenu, 0);
   });
@@ -528,13 +566,8 @@ if (treeMaintenanceBackButton) {
 // Historic City Names List and Select Map Provider sit directly under Settings;
 // both drive exactly the state the legacy items use, so switching provider here
 // changes every place link in the app.
-const gazetteerTopMenuButton = document.querySelector('#gazetteerTopMenuButton');
-if (gazetteerTopMenuButton) {
-  gazetteerTopMenuButton.addEventListener('click', () => {
-    setSettingsOpen(false);
-    window.KinshipHistoricalGazetteer?.openDialog?.();
-  });
-}
+// Settings > Administration owns the Historic City Names List now (module 27);
+// the old menu entry and its handler were removed with the move.
 if (typeof setPreferredMapProvider === 'function' && typeof preferredMapProvider === 'function') {
   const providerSelect = document.querySelector('#mapProviderTopSelect');
   const syncProvider = () => { if (providerSelect) providerSelect.value = preferredMapProvider(); };

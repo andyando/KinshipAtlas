@@ -408,6 +408,31 @@
     if (loaded) render();
   }
 
+  async function refreshMediaFolderForScan() {
+    if (state.mediaDirectoryHandle) {
+      await indexMediaDirectory(state.mediaDirectoryHandle);
+      return;
+    }
+    if (!state.mediaHelper) return;
+    const response = await fetch('/api/media-files', { cache: 'no-store' });
+    if (!response.ok) throw new Error(`The media folder could not be listed (HTTP ${response.status}). Restart with the updated local helper.`);
+    const result = await response.json();
+    if (!Array.isArray(result.files) || result.files.some((item) => !item || typeof item.path !== 'string' || !item.path
+      || typeof item.type !== 'string' || item.path.split('/').some((part) => !part || part === '.' || part === '..'))) {
+      throw new Error('The local helper returned an invalid media folder listing.');
+    }
+    const indexed = [];
+    for (const item of result.files) {
+      const file = new File([], item.path.split('/').at(-1), { type: item.type });
+      file.kinshipUrl = `/media/${item.path.split('/').map(encodeURIComponent).join('/')}`;
+      helperMediaFiles.add(file);
+      indexed.push({ file, path: item.path });
+    }
+    pruneMediaIndex(new Map(), new WeakMap());
+    for (const item of indexed) addFileToMediaIndex(item.file, item.path);
+    state.mediaLibraryCache = null;
+  }
+
   // Shows "Media Folder" beside the page source in the top bar whenever the
   // media folder's real location is known. Clicking it opens File Explorer there.
   function syncMediaFolderLink() {
@@ -512,6 +537,10 @@
         if (replacePortrait) {
           state.primaryMedia.set(person.id, mediaPath);
           state.mediaTypes.set(mediaPath, 'portrait');
+        }
+        // One activity row per file, naming the person it belongs to.
+        if (typeof activityMedia === 'function') {
+          activityMedia(mediaPath, { personId: person.id, mediaType: replacePortrait ? 'portrait' : (state.mediaTypes.get(mediaPath) || '') });
         }
         savedCount += 1;
       } catch (error) {

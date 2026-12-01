@@ -380,6 +380,7 @@ function setFavouritesMode(on) {
   // shell's visibility, so closing them is what makes leaving Favourites
   // restore the tree cleanly.
   if (on) {
+    setTreeWelcomeMode(false);
     if (state.reportsMode) setReportsMode(false);
     if (state.mediaLibraryMode) setMediaLibraryMode(false);
     if (state.mapMode) setMapMode(false);

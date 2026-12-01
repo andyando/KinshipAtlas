@@ -43,6 +43,9 @@
     document.querySelector('#mediaLibrarySearch').value = '';
     document.querySelector('#mediaLibraryTypeFilter').value = '';
     state.fileName = fileName;
+    // The activity trail is per GEDCOM: switch to this tree's own history now that
+    // the file name is known, so the dashboard shows it without a rescan.
+    if (typeof activityLoad === 'function') activityLoad();
     loadPrimaryPerson();
     state.searchText = '';
     state.history = [];
@@ -60,6 +63,9 @@
     // A different tree may have different favourites, so the page and its count
     // are rebuilt from the saved record for this file name.
     if (typeof loadFavourites === 'function') loadFavourites();
+    // Research records belong to the tree too: the backlog is re-read for this
+    // file name and any cached scores are dropped.
+    if (typeof loadResearchCentre === 'function') loadResearchCentre();
     elements.printMapButton.disabled = false;
     elements.showSiblings.disabled = false;
     document.querySelector('#openGedcomLabel').hidden = true;
@@ -279,6 +285,7 @@
   function setFocus(personId, replaceHistory = false) {
     if (!state.people.has(personId)) return;
     state.selectedId = personId;
+    setTreeWelcomeMode(false);
     if (replaceHistory && state.historyIndex >= 0) {
       state.history[state.historyIndex] = personId;
     } else {
@@ -405,34 +412,458 @@
   }
 
   // Shown after a default tree opens: nobody is selected until the user picks someone.
+  // The welcome screen is a dashboard: it answers "what should I work on next?" from
+  // data already in memory (favourites, research scores, the activity log), so it
+  // costs one pass over people who are already loaded and never rescans the GEDCOM.
   function renderTreeWelcome() {
     elements.canvas.replaceChildren();
     const welcome = document.createElement('div');
-    welcome.className = 'welcome-state tree-welcome';
-    welcome.innerHTML = '<div class="welcome-art" aria-hidden="true"><span class="orbit orbit-a"></span><span class="orbit orbit-b"></span><span class="welcome-node node-a"></span><span class="welcome-node node-b"></span><span class="welcome-node node-c"></span><span class="welcome-node node-d"></span><span class="welcome-node node-e"></span><span class="welcome-stem stem-a"></span><span class="welcome-stem stem-b"></span><span class="welcome-stem stem-c"></span><span class="welcome-stem stem-d"></span></div><div class="eyebrow">WELCOME</div><h2></h2><p></p><span class="welcome-note">Use the search box or directory on the left to choose a person, or switch to Map View to see where everyone lived.</span>';
-    welcome.querySelector('h2').textContent = 'Welcome to your family archive';
-    welcome.querySelector('p').textContent = `${state.fileName} is open with ${state.people.size.toLocaleString()} ${state.people.size === 1 ? 'person' : 'people'}. Select someone to see their relationships.`;
-    if (state.people.has(state.primaryPersonId)) {
-      const homeMapButton = makeButton('Go to Home/Default Person in Tree', 'button button-secondary welcome-button welcome-home-map');
-      homeMapButton.addEventListener('click', showPrimaryPersonRelationshipMap);
-      welcome.insertBefore(homeMapButton, welcome.querySelector('.welcome-note'));
+    welcome.className = 'welcome-state tree-welcome dashboard-welcome';
+    try {
+      buildTreeWelcome(welcome);
+    } catch (error) {
+      // Never leave the centre pane blank: a dashboard panel that fails must not
+      // take the whole welcome screen with it.
+      console.error('Welcome dashboard failed:', error);
+      welcome.append(dashboardEmpty(`The dashboard could not be built: ${error && (error.stack || error.message) ? String(error.stack || error.message).slice(0, 240) : error}`));
     }
     elements.canvas.append(welcome);
     elements.generationLabel.textContent = 'NO PERSON SELECTED';
     elements.graphSummary.textContent = `${state.people.size.toLocaleString()} IN TREE`;
   }
 
+  function buildTreeWelcome(welcome) {
+    const intro = document.createElement('div');
+    intro.className = 'dashboard-intro';
+    const eyebrow = document.createElement('div');
+    eyebrow.className = 'eyebrow';
+    eyebrow.textContent = 'WELCOME';
+    const title = document.createElement('h2');
+    title.textContent = 'Welcome to your family archive';
+    const note = document.createElement('p');
+    note.className = 'dashboard-intro-note';
+    note.textContent = `${state.fileName} is open with ${state.people.size.toLocaleString()} ${state.people.size === 1 ? 'person' : 'people'}.`;
+    intro.append(eyebrow, title, note);
+    welcome.append(intro);
+
+    const analysis = typeof researchAnalysis === 'function' ? researchAnalysis() : null;
+    const scores = analysis?.scores || new Map();
+    const scoreFor = (id) => scores.get(id) || { research: 0, queue: 0 };
+
+    // Home Person.
+    welcome.append(dashboardHomePerson(scoreFor));
+
+    // Recent activity: favourites first, then people with notable events to fill up.
+    welcome.append(dashboardRecentActivity(scoreFor));
+
+    // Continue research: the backlog ordered by research queue score.
+    welcome.append(dashboardContinueResearch(scoreFor));
+
+    // Recent GEDCOM activity, one panel per kind of change.
+    welcome.append(dashboardGedcomActivity());
+
+    // Recent research activity: the work done, not just the data changed.
+    welcome.append(dashboardResearchActivity());
+  }
+
+  // A dashboard panel with a heading and optional trailing action.
+  function dashboardPanel(titleText, noteText, action = null) {
+    const panel = document.createElement('section');
+    panel.className = 'dashboard-panel';
+    const head = document.createElement('div');
+    head.className = 'dashboard-panel-head';
+    const title = document.createElement('h3');
+    title.textContent = titleText;
+    head.append(title);
+    if (action) head.append(action);
+    panel.append(head);
+    if (noteText) {
+      const note = document.createElement('p');
+      note.className = 'dashboard-panel-note';
+      note.textContent = noteText;
+      panel.append(note);
+    }
+    return panel;
+  }
+
+  function dashboardEmpty(text) {
+    const p = document.createElement('p');
+    p.className = 'dashboard-empty';
+    p.textContent = text;
+    return p;
+  }
+
+  // The badges a person card shows: favourite, notable events, brick wall.
+  function dashboardBadges(personId) {
+    const badgeRow = document.createElement('span');
+    badgeRow.className = 'dashboard-badges';
+    const record = typeof researchRecord === 'function' ? researchRecord(personId) : null;
+    if (typeof isFavourite === 'function' && isFavourite(personId)) {
+      const star = document.createElement('span');
+      star.className = 'dashboard-badge is-favourite';
+      star.textContent = '★ Favourite';
+      badgeRow.append(star);
+    }
+    if (typeof notableEventsAll === 'function' && notableEventsAll().some((row) => row.person.id === personId)) {
+      const star = document.createElement('span');
+      star.className = 'dashboard-badge is-notable';
+      star.textContent = '★ Notable Event';
+      badgeRow.append(star);
+    }
+    if (record?.brickWall || record?.status === 'brick-wall') {
+      const brick = document.createElement('span');
+      brick.className = 'dashboard-badge is-brickwall';
+      brick.textContent = '🧱 Brick Wall';
+      badgeRow.append(brick);
+    }
+    return badgeRow;
+  }
+
+  // Profile image for a dashboard card, falling back to initials.
+  function dashboardAvatar(person) {
+    const avatar = document.createElement('span');
+    avatar.className = 'dashboard-avatar';
+    // primaryImageFor returns { path, file }; the object URL comes from .file.
+    // Passing the wrapper to mediaUrl() hit URL.createObjectURL with a plain
+    // object, which threw and aborted the whole welcome dashboard.
+    const image2 = typeof primaryImageFor === 'function' ? primaryImageFor(person) : null;
+    const file = image2 && image2.file ? image2.file : null;
+    const url = file && typeof mediaUrl === 'function'
+      ? (typeof mediaThumbnailUrl === 'function' ? (mediaThumbnailUrl(file) || mediaUrl(file)) : mediaUrl(file))
+      : '';
+    if (url) {
+      const image = document.createElement('img');
+      image.src = url;
+      image.alt = '';
+      image.decoding = 'sync';
+      avatar.append(image);
+    } else {
+      avatar.textContent = (person.givenName || person.name || '?').slice(0, 1).toLocaleUpperCase();
+    }
+    return avatar;
+  }
+
+  function dashboardScoreLine(researchScore, queueScore) {
+    const line = document.createElement('span');
+    line.className = 'dashboard-scores';
+    line.textContent = `Research ${researchScore} · Queue ${queueScore}`;
+    return line;
+  }
+
+  function dashboardHomePerson(scoreFor) {
+    const homeId = state.primaryPersonId;
+    const person = homeId ? state.people.get(homeId) : null;
+    const panel = dashboardPanel('Home Person', 'Your starting point in this tree.');
+    if (!person) {
+      panel.classList.add('dashboard-home-empty');
+      panel.append(dashboardEmpty('No Home Person selected.'));
+      const setHome = makeButton('', 'button button-secondary dashboard-action');
+      setButtonContent(setHome, 'home', 'Set Home Person');
+      setHome.title = 'Choose the person this tree opens on';
+      setHome.addEventListener('click', () => {
+        // Open the directory so a person can be chosen, and say how to make them home.
+        const search = document.querySelector('#peopleSearch');
+        if (search) {
+          search.focus();
+          search.select?.();
+        }
+        showToast('Find the person in the directory, open their record, then use "Set as primary person".');
+      });
+      panel.append(setHome);
+      return panel;
+    }
+    const card = document.createElement('article');
+    card.className = 'dashboard-card dashboard-home-card';
+    card.tabIndex = 0;
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-label', `Open ${person.name}`);
+    card.append(dashboardAvatar(person));
+    const body = document.createElement('div');
+    body.className = 'dashboard-card-body';
+    const name = document.createElement('strong');
+    name.className = 'dashboard-card-name';
+    name.textContent = person.name;
+    const life = document.createElement('span');
+    life.className = 'dashboard-card-life';
+    life.textContent = (typeof lifespan === 'function' ? lifespan(person) : '') || 'Dates not recorded';
+    const scores = scoreFor(person.id);
+    body.append(name, life, dashboardScoreLine(scores.research || 0, scores.queue || 0), dashboardBadges(person.id));
+    card.append(body);
+    const open = () => setFocus(person.id, false);
+    card.addEventListener('click', open);
+    card.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } });
+    panel.append(card);
+
+    const actions = document.createElement('div');
+    actions.className = 'dashboard-home-actions';
+    const openPerson = makeButton('', 'button button-secondary dashboard-action');
+    // The icon set has tree / research / home; there is no 'user' glyph, and an
+    // unknown key used to render the literal text "undefined" before the label.
+    setButtonContent(openPerson, 'home', 'Open Person');
+    openPerson.addEventListener('click', open);
+    const openTree = makeButton('', 'button button-secondary dashboard-action');
+    setButtonContent(openTree, 'tree', 'Open Tree');
+    openTree.addEventListener('click', () => {
+      // "Open Tree" shows the person in the wider tree view rather than their record.
+      if (typeof showPrimaryPersonRelationshipMap === 'function') showPrimaryPersonRelationshipMap();
+      else open();
+    });
+    const openWorkspace = makeButton('', 'button button-secondary dashboard-action');
+    setButtonContent(openWorkspace, 'research', 'Open Research Workspace');
+    openWorkspace.addEventListener('click', () => {
+      if (typeof researchOpenWorkspace === 'function') researchOpenWorkspace(person.id);
+      else open();
+    });
+    actions.append(openPerson, openTree, openWorkspace);
+    panel.append(actions);
+    return panel;
+  }
+
+  // Recently added favourites first (newest first), then people whose notable
+  // events are most recent, de-duplicated, up to five cards.
+  function dashboardRecentActivity(scoreFor) {
+    const panel = dashboardPanel('Recent Activity', 'Favourites you added recently, then people with recent notable events.');
+    const picked = [];
+    const seen = new Set();
+    if (typeof favouritesMap === 'function') {
+      const favourites = [...favouritesMap().entries()]
+        .sort((left, right) => String(right[1] || '').localeCompare(String(left[1] || '')));
+      for (const [personId] of favourites) {
+        if (seen.has(personId) || !state.people.has(personId)) continue;
+        seen.add(personId);
+        picked.push(state.people.get(personId));
+        if (picked.length >= 5) break;
+      }
+    }
+    if (picked.length < 5 && typeof notableEventsAll === 'function') {
+      const notable = notableEventsAll().sort((left, right) => (right.year || 0) - (left.year || 0));
+      for (const row of notable) {
+        if (picked.length >= 5) break;
+        if (seen.has(row.person.id)) continue;
+        seen.add(row.person.id);
+        picked.push(row.person);
+      }
+    }
+    if (!picked.length) {
+      panel.append(dashboardEmpty('No recent activity yet. Add a favourite, or mark a life event as notable, and it will appear here.'));
+      return panel;
+    }
+    const grid = document.createElement('div');
+    grid.className = 'dashboard-grid';
+    for (const person of picked) {
+      grid.append(dashboardPersonCard(person, scoreFor));
+    }
+    panel.append(grid);
+    return panel;
+  }
+
+  function dashboardPersonCard(person, scoreFor) {
+    const card = document.createElement('article');
+    card.className = 'dashboard-card';
+    card.tabIndex = 0;
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-label', `Open ${person.name}`);
+    const scores = scoreFor(person.id);
+    const body = document.createElement('div');
+    body.className = 'dashboard-card-body';
+    const name = document.createElement('strong');
+    name.className = 'dashboard-card-name';
+    name.textContent = person.name;
+    const life = document.createElement('span');
+    life.className = 'dashboard-card-life';
+    life.textContent = (typeof lifespan === 'function' ? lifespan(person) : '') || 'Dates not recorded';
+    body.append(name, life, dashboardScoreLine(scores.research || 0, scores.queue || 0), dashboardBadges(person.id));
+    card.append(dashboardAvatar(person), body);
+    const open = () => setFocus(person.id, false);
+    card.addEventListener('click', open);
+    // Double-click opens the tree view, per the dashboard card behaviour.
+    card.addEventListener('dblclick', () => {
+      if (typeof showPrimaryPersonRelationshipMap === 'function') showPrimaryPersonRelationshipMap();
+    });
+    card.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } });
+    return card;
+  }
+
+  // The backlog ordered by research queue score, top three.
+  function dashboardContinueResearch(scoreFor) {
+    const panel = dashboardPanel('Continue Research', 'The people most worth working on next, by Research Queue Score.');
+    const records = typeof researchRecordsMap === 'function' ? [...researchRecordsMap().values()] : [];
+    const ranked = records
+      .filter((record) => record.status !== 'completed' && state.people.has(record.personId))
+      .map((record) => ({ record, person: state.people.get(record.personId), scores: scoreFor(record.personId) }))
+      .sort((left, right) => (right.scores.queue || 0) - (left.scores.queue || 0))
+      .slice(0, 3);
+    if (!ranked.length) {
+      panel.append(dashboardEmpty('No active research backlog.'));
+      return panel;
+    }
+    const grid = document.createElement('div');
+    grid.className = 'dashboard-grid';
+    for (const entry of ranked) {
+      const card = document.createElement('article');
+      card.className = 'dashboard-card dashboard-research-card';
+      const body = document.createElement('div');
+      body.className = 'dashboard-card-body';
+      const name = document.createElement('strong');
+      name.className = 'dashboard-card-name';
+      name.textContent = entry.person.name;
+      const openTasks = (entry.record.researchTasks || []).filter((task) => !task.done).length;
+      const scores = document.createElement('span');
+      scores.className = 'dashboard-scores';
+      scores.textContent = `Research ${entry.scores.research || 0} · Queue ${entry.scores.queue || 0} · ${openTasks} open task${openTasks === 1 ? '' : 's'}`;
+      body.append(name, scores);
+      card.append(body);
+      const openWorkspace = makeButton('', 'button button-secondary dashboard-action');
+      setButtonContent(openWorkspace, 'research', 'Open Workspace');
+      openWorkspace.addEventListener('click', () => {
+        if (typeof researchOpenWorkspace === 'function') researchOpenWorkspace(entry.person.id);
+      });
+      card.append(openWorkspace);
+      grid.append(card);
+    }
+    panel.append(grid);
+    return panel;
+  }
+
+  // The change log, one panel per kind, newest first, five each.
+  function dashboardGedcomActivity() {
+    const panel = dashboardPanel('Recent GEDCOM Activity', 'Changes made in this session, newest first.');
+    const groups = [
+      { type: 'person-created', title: 'Recently Added People', view: 'people' },
+      { type: 'person-updated', title: 'Recently Updated People', view: 'people-updated' },
+      { type: 'event-added', title: 'Recently Added Life Events', view: 'events' },
+      { type: 'source-added', title: 'Recently Added Sources', view: 'sources' },
+      { type: 'media-added', title: 'Recently Added Media', view: 'media' }
+    ];
+    const grid = document.createElement('div');
+    grid.className = 'dashboard-activity-grid';
+    for (const group of groups) {
+      const block = document.createElement('div');
+      block.className = 'dashboard-activity-block';
+      const head = document.createElement('h4');
+      head.textContent = group.title;
+      block.append(head);
+      const rows = typeof activityRecent === 'function' ? activityRecent({ types: [group.type], limit: 5 }) : [];
+      if (!rows.length) {
+        block.append(dashboardEmpty('Nothing yet.'));
+      } else {
+        const list = document.createElement('ul');
+        list.className = 'dashboard-activity-list';
+        for (const entry of rows) {
+          const item = document.createElement('li');
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'dashboard-activity-item';
+          button.textContent = entry.title || entry.entityId;
+          // Media and events open the person they belong to; a person opens their record.
+          const target = entry.personId || (entry.entityType === 'person' ? entry.entityId : '');
+          if (target && state.people.has(target)) button.addEventListener('click', () => setFocus(target, false));
+          item.append(button);
+          const sub = entry.metadata?.person || entry.metadata?.mediaType || '';
+          if (sub) {
+            const span = document.createElement('span');
+            span.className = 'dashboard-activity-sub';
+            span.textContent = sub;
+            item.append(span);
+          }
+          list.append(item);
+        }
+        block.append(list);
+        // View All: opens the screen that owns this kind of item.
+        const viewAll = document.createElement('button');
+        viewAll.type = 'button';
+        viewAll.className = 'dashboard-viewall';
+        viewAll.textContent = 'View All';
+        viewAll.addEventListener('click', () => dashboardViewAll(group.view));
+        block.append(viewAll);
+      }
+      grid.append(block);
+    }
+    panel.append(grid);
+    return panel;
+  }
+
+  // "View All" leaves the dashboard for the screen that owns those records. The
+  // dashboard has no filter state of its own, so each target opens the screen in
+  // its natural order rather than inventing a filter the other screens do not have.
+  function dashboardViewAll(view) {
+    if (view === 'people' || view === 'people-updated') {
+      const search = document.querySelector('#peopleSearch');
+      search?.focus();
+      showToast('The directory is on the left; it lists everyone in this tree.');
+      return;
+    }
+    if (view === 'events') {
+      const first = state.primaryPersonId && state.people.has(state.primaryPersonId)
+        ? state.primaryPersonId : state.people.keys().next().value;
+      if (first) setFocus(first, false);
+      showToast('Life events are shown on each person\u2019s record.');
+      return;
+    }
+    if (view === 'sources') {
+      if (typeof researchOpenWorkspace === 'function' && state.primaryPersonId) researchOpenWorkspace(state.primaryPersonId);
+      else if (typeof setResearchCentreMode === 'function') { researchTab = 'sources'; setResearchCentreMode(true); }
+      return;
+    }
+    if (view === 'media') {
+      if (typeof setMediaLibraryMode === 'function') setMediaLibraryMode(true);
+      return;
+    }
+  }
+
+  // Research activity: what was actually done, as opposed to what changed.
+  function dashboardResearchActivity() {
+    const panel = dashboardPanel('Recent Research Activity', 'Tasks, backlog moves, brick walls and notable events, newest first.');
+    const rows = typeof activityRecent === 'function' ? activityRecent({ family: 'research', limit: 10 }) : [];
+    if (!rows.length) {
+      panel.append(dashboardEmpty('No research activity yet. Add a task or mark a brick wall and it will appear here.'));
+      return panel;
+    }
+    const list = document.createElement('ul');
+    list.className = 'dashboard-research-list';
+    for (const entry of rows) {
+      const item = document.createElement('li');
+      item.className = 'dashboard-research-item';
+      const label = document.createElement('span');
+      label.className = 'dashboard-research-type';
+      label.textContent = activityTypes[entry.type]?.label || entry.type;
+      const who = document.createElement('button');
+      who.type = 'button';
+      who.className = 'dashboard-activity-item';
+      who.textContent = entry.metadata?.person || entry.title;
+      if (entry.personId && state.people.has(entry.personId)) who.addEventListener('click', () => setFocus(entry.personId, false));
+      item.append(label, who);
+      if (entry.title && entry.title !== entry.metadata?.person) {
+        const detail = document.createElement('span');
+        detail.className = 'dashboard-activity-sub';
+        detail.textContent = entry.title;
+        item.append(detail);
+      }
+      list.append(item);
+    }
+    panel.append(list);
+    return panel;
+  }
+
+  function setTreeWelcomeMode(on) {
+    const changed = state.welcomeMode !== on;
+    state.welcomeMode = on;
+    elements.appShell.classList.toggle('welcome-mode', on);
+    if (changed && !on) render();
+  }
+
   function showTreeWelcome() {
-    state.selectedId = null;
-    state.history = [];
-    state.historyIndex = -1;
-    elements.back.disabled = true;
-    elements.forward.disabled = true;
-    elements.title.textContent = 'Welcome';
-    elements.subtitle.textContent = 'Select a person from the directory to begin.';
+    if (state.reportsMode) setReportsMode(false);
+    if (state.mediaLibraryMode) setMediaLibraryMode(false);
+    if (state.pedigreeMode) setPedigreeMode(false);
+    if (state.mapMode) setMapMode(false);
+    if (state.treeMaintenanceMode) setTreeMaintenanceMode(false);
+    if (administrationModeIsOn()) setAdministrationMode(false);
+    if (favouritesModeIsOn()) setFavouritesMode(false);
+    if (researchCentreModeIsOn()) setResearchCentreMode(false);
+    setTreeWelcomeMode(true);
     renderRoster();
-    if (!state.mapMode) renderTreeWelcome();
-    renderDetails();
+    renderTreeWelcome();
   }
 
   function renderGraph() {
@@ -740,7 +1171,7 @@
         const name = document.createElement('span');
         name.className = 'roster-name';
         name.textContent = person.name;
-        if (isFavourite(person.id)) {
+        if (typeof isFavourite === 'function' && isFavourite(person.id)) {
           button.classList.add('is-favourite');
           const heart = document.createElement('span');
           heart.className = 'roster-favourite';
@@ -1243,6 +1674,16 @@
           placeRow.append(placeText);
           const mapButton = makePlaceMapButton(event.place, 'event-place-map');
           if (mapButton) placeRow.append(mapButton);
+          // A notable event shows a star to the right of the map icon, so the
+          // person record makes it visible without opening the Research Centre.
+          if (event.notable) {
+            const star = document.createElement('span');
+            star.className = 'event-notable-star';
+            star.textContent = '★';
+            star.title = 'Notable Event';
+            star.setAttribute('aria-label', 'Notable Event');
+            placeRow.append(star);
+          }
           detail.append(placeRow);
           if (nonPlaceParts.length) {
             const rest = document.createElement('span');
@@ -1251,7 +1692,17 @@
             detail.append(rest);
           }
         } else {
-          detail.textContent = nonPlaceParts.join(' · ') || 'Details not recorded';
+          const rest = document.createElement('span');
+          rest.textContent = nonPlaceParts.join(' · ') || 'Details not recorded';
+          if (event.notable) {
+            const star = document.createElement('span');
+            star.className = 'event-notable-star';
+            star.textContent = '★';
+            star.title = 'Notable Event';
+            star.setAttribute('aria-label', 'Notable Event');
+            rest.append(' ', star);
+          }
+          detail.append(rest);
         }
         body.append(label, detail);
         const sourceIds = [...new Set(event.sources)];
@@ -1376,8 +1827,16 @@
 
   function showPrimaryPersonRelationshipMap() {
     if (!state.people.has(state.primaryPersonId)) return;
+    // The Home Person button is in the top bar, which stays visible over the
+    // full-page views. Each of those hides the whole app shell, so leaving it
+    // open would show the tree behind a page that is still covering it.
+    if (favouritesModeIsOn()) setFavouritesMode(false);
+    if (researchCentreModeIsOn()) setResearchCentreMode(false);
     if (state.mediaLibraryMode) setMediaLibraryMode(false);
     if (state.reportsMode) setReportsMode(false);
+    if (state.treeMaintenanceMode) setTreeMaintenanceMode(false);
+    setAdministrationMode(false);
+    if (state.pedigreeMode) setPedigreeMode(false);
     if (state.mapMode) setMapMode(false);
     setFocus(state.primaryPersonId);
   }
@@ -1778,6 +2237,10 @@
     const title = document.createElement('h2'); title.textContent = person.name;
     const life = document.createElement('p'); life.className = 'detail-life'; life.textContent = lifespan(person);
     const id = document.createElement('span'); id.className = 'detail-id'; id.textContent = `GEDCOM @${person.id}@`;
+    // The Research Score sits with the lifespan and the GEDCOM id, and opens that
+    // person's Research Centre workspace when clicked. The id element is not in
+    // the document yet, so the badge joins the hero beside it below.
+    const scoreBadge = typeof researchScoreBadge === 'function' ? researchScoreBadge(person.id) : null;
     const portraitRow = document.createElement('div');
     portraitRow.className = 'detail-portrait-row';
     portraitRow.append(monogram);
@@ -1804,6 +2267,12 @@
       portraitRow.append(countryList);
     }
     hero.append(portraitRow, kicker, title, life, id);
+    if (scoreBadge) {
+      const scoreRow = document.createElement('div');
+      scoreRow.className = 'detail-score-row';
+      scoreRow.append(id, scoreBadge);
+      hero.append(scoreRow);
+    }
     const personActions = document.createElement('div');
     personActions.className = 'person-action-row';
     const iconButton = (icon, text, className = 'research-button') => {
@@ -1828,7 +2297,7 @@
     personActions.append(primaryPersonButton);
     // Add to / Remove from favourites, beside the primary-person button and in
     // the same button style. The label changes with the person's state.
-    const favourite = isFavourite(person.id);
+    const favourite = typeof isFavourite === 'function' && isFavourite(person.id);
     const favouriteButton = makeButton('', `research-button favourite-toggle${favourite ? ' is-favourite' : ''}`);
     favouriteButton.type = 'button';
     favouriteButton.dataset.favouriteToggle = person.id;
@@ -1840,6 +2309,20 @@
     favouriteLabel.textContent = favourite ? 'Remove Favourite' : 'Add to Favourites';
     favouriteButton.append(favouriteLabel);
     personActions.append(favouriteButton);
+    // Add to / Remove from the research backlog, in the same button style. The
+    // research record is kept by id only, so nothing is copied from this person.
+    const inResearchBacklog = typeof researchIsInBacklog === 'function' && researchIsInBacklog(person.id);
+    const researchBacklogButton = makeButton('', `research-button research-backlog-toggle${inResearchBacklog ? ' is-in-backlog' : ''}`);
+    researchBacklogButton.type = 'button';
+    researchBacklogButton.dataset.researchBacklogToggle = person.id;
+    researchBacklogButton.setAttribute('aria-pressed', String(inResearchBacklog));
+    researchBacklogButton.title = inResearchBacklog ? 'Remove this person from the research backlog' : 'Add this person to the research backlog';
+    researchBacklogButton.append(createButtonIcon('book'));
+    const researchBacklogLabel = document.createElement('span');
+    researchBacklogLabel.className = 'research-backlog-toggle-label';
+    researchBacklogLabel.textContent = inResearchBacklog ? 'Remove From Research Backlog' : 'Add To Research Backlog';
+    researchBacklogButton.append(researchBacklogLabel);
+    personActions.append(researchBacklogButton);
     const printButton = iconButton('print', 'Print record');
     printButton.dataset.printPerson = person.id;
     printButton.title = 'Print this person record on A4 (attached media is left out)';
@@ -1850,13 +2333,8 @@
     saveRecordButton.hidden = !state.gedcomDirty;
     saveRecordButton.disabled = state.gedcomSaving;
     personActions.append(saveRecordButton);
-    if (isRecordedDeceased(person)) {
-      const researchButton = iconButton('search', 'Search Public Records');
-      researchButton.dataset.publicRecordsSearch = person.id;
-      researchButton.title = 'Search public record services for this person';
-      researchButton.setAttribute('aria-label', 'Search Public Records');
-      personActions.append(researchButton);
-    }
+    // Searching external records now lives in the Research Centre, which
+    // recommends the same services from one source library.
     const deletePersonButton = iconButton('trash', 'Delete person', 'research-button person-delete-button');
     deletePersonButton.dataset.deletePerson = person.id;
     deletePersonButton.disabled = state.people.size < 2 || state.gedcomSaving;
@@ -1872,6 +2350,8 @@
     for (const [label, items] of relationshipGroups(person)) addRelationGroup(relationSection.body, label, items);
     elements.details.append(relationSection.wrapper);
     elements.details.append(renderEvents(person));
+    const journal = renderResearchJournal(person);
+    if (journal) elements.details.append(journal);
     const media = renderMedia(person);
     if (media) elements.details.append(media);
     // The hero (card image, birth country, name, action buttons) is a fixed
@@ -1881,6 +2361,184 @@
     scroll.className = 'details-scroll';
     while (elements.details.childNodes.length > 1) scroll.append(elements.details.childNodes[1]);
     elements.details.append(scroll);
+  }
+
+  // ---------- Research journal (work already done) ----------
+  // Deliberately separate from Research Tasks, which record work still to do.
+  // Entries live in the journal store, not the GEDCOM; this section only reads it.
+  function renderResearchJournal(person) {
+    if (typeof journalEntries !== 'function') return null;
+    const entries = journalEntries(person.id);
+    const hypotheses = typeof hypothesesFor === 'function' ? hypothesesFor(person.id) : [];
+    const journalSection = section(`Research Journal${entries.length ? ` (${entries.length})` : ''}`);
+    const toolbar = document.createElement('div');
+    toolbar.className = 'journal-toolbar';
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'detail-action-button journal-add';
+    add.textContent = '+ Add journal entry';
+    add.addEventListener('click', () => openJournalEntryEditor(person.id, null));
+    // A hypothesis is a theory, so it gets its own action beside the journal entry.
+    const addHypothesis = document.createElement('button');
+    addHypothesis.type = 'button';
+    addHypothesis.className = 'detail-action-button journal-add';
+    addHypothesis.textContent = '+ Add hypothesis';
+    addHypothesis.addEventListener('click', () => openHypothesisEditor(person.id, null));
+    toolbar.append(add, addHypothesis);
+    // Search and type filter work on the entries already loaded for this person.
+    if (entries.length > 2) {
+      const search = document.createElement('input');
+      search.type = 'search';
+      search.className = 'journal-search';
+      search.placeholder = 'Search entries';
+      search.setAttribute('aria-label', 'Search journal entries');
+      const filter = document.createElement('select');
+      filter.className = 'journal-filter';
+      filter.setAttribute('aria-label', 'Filter by entry type');
+      filter.append(new Option('All types', ''));
+      for (const type of journalEntryTypes) filter.append(new Option(type.label, type.id));
+      const list = document.createElement('div');
+      list.className = 'journal-list';
+      const paint = () => {
+        const needle = search.value.trim().toLocaleLowerCase();
+        list.replaceChildren();
+        const rows = journalEntries(person.id).filter((entry) => (!filter.value || entry.type === filter.value)
+          && (!needle || `${entry.title} ${entry.notes} ${entry.tags.join(' ')}`.toLocaleLowerCase().includes(needle)));
+        if (!rows.length) list.append(journalEmpty('No entries match.'));
+        for (const entry of rows) list.append(journalEntryRow(person.id, entry));
+      };
+      search.addEventListener('input', paint);
+      filter.addEventListener('change', paint);
+      toolbar.append(search, filter);
+      journalSection.body.append(toolbar, list);
+      for (const entry of entries) list.append(journalEntryRow(person.id, entry));
+      // The initial paint is the unfiltered list; the handlers replace it on change.
+      search.addEventListener('input', () => { if (!search.value && !filter.value) { list.replaceChildren(); for (const entry of entries) list.append(journalEntryRow(person.id, entry)); } });
+    } else {
+      journalSection.body.append(toolbar);
+      const list = document.createElement('div');
+      list.className = 'journal-list';
+      if (!entries.length) list.append(journalEmpty('No research recorded yet. Add an entry to note what you have already checked.'));
+      for (const entry of entries) list.append(journalEntryRow(person.id, entry));
+      journalSection.body.append(list);
+    }
+    // Hypotheses sit under the journal: theories, not findings.
+    {
+      const hypHead = document.createElement('h4');
+      hypHead.className = 'journal-subhead';
+      hypHead.textContent = `Hypotheses${hypotheses.length ? ` (${hypotheses.length})` : ''}`;
+      journalSection.body.append(hypHead);
+      const hypList = document.createElement('div');
+      hypList.className = 'journal-list';
+      if (!hypotheses.length) hypList.append(journalEmpty('No hypotheses recorded for this person yet.'));
+      for (const hypothesis of hypotheses) hypList.append(hypothesisRow(person.id, hypothesis));
+      journalSection.body.append(hypList);
+    }
+    return journalSection.wrapper;
+  }
+
+  function journalEmpty(text) {
+    const p = document.createElement('p');
+    p.className = 'journal-empty';
+    p.textContent = text;
+    return p;
+  }
+
+  function journalEntryRow(personId, entry) {
+    const row = document.createElement('article');
+    row.className = 'journal-entry';
+    const head = document.createElement('div');
+    head.className = 'journal-entry-head';
+    const date = document.createElement('span');
+    date.className = 'journal-entry-date';
+    date.textContent = entry.date || '';
+    const type = document.createElement('span');
+    type.className = 'journal-entry-type';
+    type.textContent = (journalEntryTypes.find((item) => item.id === entry.type) || {}).label || entry.type;
+    head.append(date, type);
+    if (entry.title) {
+      const title = document.createElement('strong');
+      title.className = 'journal-entry-title';
+      title.textContent = entry.title;
+      head.append(title);
+    }
+    const actions = document.createElement('span');
+    actions.className = 'journal-entry-actions';
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'journal-mini-button';
+    edit.textContent = 'Edit';
+    edit.addEventListener('click', () => openJournalEntryEditor(personId, entry));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'journal-mini-button is-danger';
+    remove.textContent = 'Delete';
+    remove.addEventListener('click', () => {
+      if (journalDeleteEntry(personId, entry.id)) { renderDetails(); showToast('Journal entry deleted.'); }
+    });
+    actions.append(edit, remove);
+    head.append(actions);
+    row.append(head);
+    if (entry.notes) {
+      const notes = document.createElement('p');
+      notes.className = 'journal-entry-notes';
+      notes.textContent = entry.notes;
+      row.append(notes);
+    }
+    if (entry.tags.length) {
+      const tags = document.createElement('div');
+      tags.className = 'journal-tags';
+      for (const tag of entry.tags) {
+        const chip = document.createElement('span');
+        chip.className = 'journal-tag';
+        chip.textContent = tag;
+        tags.append(chip);
+      }
+      row.append(tags);
+    }
+    return row;
+  }
+
+  function hypothesisRow(personId, hypothesis) {
+    const row = document.createElement('article');
+    row.className = 'journal-entry hypothesis-row';
+    const head = document.createElement('div');
+    head.className = 'journal-entry-head';
+    const status = document.createElement('span');
+    status.className = `hypothesis-status is-${hypothesis.status}`;
+    status.textContent = (hypothesisStatuses.find((item) => item.id === hypothesis.status) || {}).label || hypothesis.status;
+    const title = document.createElement('strong');
+    title.className = 'journal-entry-title';
+    title.textContent = hypothesis.title;
+    head.append(status, title);
+    const actions = document.createElement('span');
+    actions.className = 'journal-entry-actions';
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'journal-mini-button';
+    edit.textContent = 'Edit';
+    edit.addEventListener('click', () => openHypothesisEditor(personId, hypothesis));
+    actions.append(edit);
+    head.append(actions);
+    row.append(head);
+    // Confidence as a bar, so a number is readable at a glance.
+    const bar = document.createElement('div');
+    bar.className = 'hypothesis-confidence';
+    const fill = document.createElement('span');
+    fill.className = 'hypothesis-confidence-fill';
+    fill.style.width = `${hypothesis.confidence}%`;
+    const label = document.createElement('span');
+    label.className = 'hypothesis-confidence-label';
+    label.textContent = `${hypothesis.confidence}% confidence`;
+    bar.append(fill, label);
+    row.append(bar);
+    if (hypothesis.description) {
+      const text = document.createElement('p');
+      text.className = 'journal-entry-notes';
+      text.textContent = hypothesis.description;
+      row.append(text);
+    }
+    return row;
   }
 
   function renderMedia(person) {
@@ -2167,6 +2825,12 @@
       const entry = ensureEntry(relativePath);
       if (entry && !entry.file) entry.file = file;
     }
+    // Launcher media includes unlinked files too, not just GEDCOM attachments.
+    const indexedFiles = new Set();
+    for (const files of state.mediaIndex?.byName.values() || []) {
+      for (const file of files) indexedFiles.add(file);
+    }
+    for (const file of indexedFiles) ensureEntry(state.mediaRelativePaths.get(file) || file.name);
     for (const record of state.gedcomRecords) {
       const paths = new Set();
       for (const line of record.lines.slice(1)) {
@@ -2243,8 +2907,7 @@
 
   // Shows or clears the spinner inside the Scan faces button. The label keeps
   // naming what is happening, because the button stays on screen throughout.
-  function setMediaScanButtonState(running, label) {
-    const button = document.querySelector('#mediaLibraryScanButton');
+  function setMediaScanButtonState(running, label, button = document.querySelector('#mediaLibraryScanButton')) {
     if (!button) return;
     button.disabled = running;
     button.classList.toggle('is-scanning', running);
@@ -2257,24 +2920,38 @@
     } else setButtonContent(button, 'scanFace', 'Scan faces');
   }
 
-  // Scans only the media files currently listed in the library — the same
-  // filtered/sorted set the cards are drawn from — then opens the results screen
-  // where the user applies the Portrait classification.
-  async function scanMediaFaces() {
+  // The library scans its filtered list; Maintenance scans the entire folder.
+  // Both share the same review step before applying Portrait classifications.
+  async function scanMediaFaces({ allMedia = false, button } = {}) {
     if (state.mediaFaceScanRunning) return;
     const scanner = window.KinshipFaceScan;
     if (!scanner?.isAvailable()) {
       showToast('Face scanning is not available in this browser.');
       return;
     }
-    const images = visibleMediaLibraryEntries().filter((entry) => entry.file && isImageFile(entry.file));
+    if (allMedia) {
+      state.mediaFaceScanRunning = true;
+      setMediaScanButtonState(true, 'Reading media folder…', button);
+      try {
+        await refreshMediaFolderForScan();
+      } catch (error) {
+        console.error('Media folder face scan failed:', error);
+        showToast(`Face scan could not start: ${error.message || error}`);
+        return;
+      } finally {
+        state.mediaFaceScanRunning = false;
+        setMediaScanButtonState(false, '', button);
+      }
+    }
+    const entries = allMedia ? getMediaLibraryEntries() : visibleMediaLibraryEntries();
+    const images = entries.filter((entry) => entry.file && isImageFile(entry.file));
     if (!images.length) {
-      showToast('No images in the current list to scan.');
+      showToast(allMedia ? 'No images in the media folder to scan.' : 'No images in the current list to scan.');
       return;
     }
     state.mediaFaceScanRunning = true;
     if (!state.mediaFaceAnalysis) state.mediaFaceAnalysis = loadMediaFaceAnalysis();
-    setMediaScanButtonState(true, 'Loading model…');
+    setMediaScanButtonState(true, 'Loading model…', button);
     let scanned = 0;
     // Results collected here and only committed to the cache once the run
     // completes, so a model failure never leaves half-scanned entries behind.
@@ -2285,7 +2962,7 @@
       // One initialisation covers every image; a missing or broken model aborts
       // before any image is scanned.
       await scanner.initialise();
-      setMediaScanButtonState(true, `Scanning 0/${images.length}`);
+      setMediaScanButtonState(true, `Scanning 0/${images.length}`, button);
       for (const entry of images) {
         // An explicit Scan faces run always rechecks the files in view. Cached
         // zero-face results must never make a later click appear successful
@@ -2303,14 +2980,14 @@
           }
         }
         scanned += 1;
-        setMediaScanButtonState(true, `Scanning ${scanned}/${images.length}`);
+        setMediaScanButtonState(true, `Scanning ${scanned}/${images.length}`, button);
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
     } catch (error) {
       failure = error;
     } finally {
       state.mediaFaceScanRunning = false;
-      setMediaScanButtonState(false);
+      setMediaScanButtonState(false, '', button);
     }
     if (failure) {
       const modelFailed = failure.code === 'FACE_MODEL_LOAD_FAILED';
@@ -3202,9 +3879,14 @@
   }
 
   function render() {
+    if (state.welcomeMode) { renderTreeWelcome(); return; }
     if (state.reportsMode) renderReports();
     const person = state.people.get(state.selectedId);
-    if (!person) { logoPersonId = null; return; }
+    if (!person) {
+      logoPersonId = null;
+      if (state.people.size && !state.mapMode) renderTreeWelcome();
+      return;
+    }
     if (person.id !== logoPersonId) { logoPersonId = person.id; spinBrandMark(); }
     elements.title.textContent = person.name;
     const birth = person.events.find((event) => event.type === 'BIRT');
@@ -3337,6 +4019,10 @@
     // Check media folder: a magnifier over a folder.
     checkFolder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="11" cy="12" r="2.5"/><path d="M13 14l3 3"/>',
     book: '<path d="M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2z"/><path d="M4 20a2 2 0 0 0 2 1h13v-3"/><path d="M9 8h6"/>',
+    // Research Centre on a page: an open book with a magnifier over it.
+    research: '<path d="M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2z"/><path d="M4 20a2 2 0 0 0 2 1h13v-3"/><circle cx="12.5" cy="13" r="2.6"/><path d="M14.4 14.9l2.1 2.1"/>',
+    // The app's home mark, for the Home Person button.
+    home: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5.5h4V20"/>',
     // Attachment type icons: a word processing page with a W, a browser window
     // with its address bar, and a generic document page.
     wordDoc: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M9.5 17l1.2-4.5 1.1 3.2 1.2-3.2 1.2 4.5"/>',
@@ -3395,8 +4081,11 @@
     const map = on ? getMapInstance() : mapInstance;
     if (on && !map) { showToast('The map component could not be loaded.'); return; }
     if (on) {
+      setTreeWelcomeMode(false);
       setTreeMaintenanceMode(false);
+      setAdministrationMode(false);
       if (favouritesModeIsOn()) setFavouritesMode(false);
+      if (researchCentreModeIsOn()) setResearchCentreMode(false);
       // Coming from Reports or the Media library, the hidden main panel
       // reappears with its tree layout.
       elements.viewport.hidden = false;
@@ -3423,8 +4112,11 @@
 
   function setReportsMode(on) {
     if (on && !state.people.size) return;
+    if (on) setTreeWelcomeMode(false);
     if (on) setTreeMaintenanceMode(false);
+    if (on) setAdministrationMode(false);
     if (on && favouritesModeIsOn()) setFavouritesMode(false);
+    if (on && researchCentreModeIsOn()) setResearchCentreMode(false);
     state.reportsMode = on;
     if (on && state.mediaLibraryMode) {
       state.mediaLibraryMode = false;
@@ -3444,8 +4136,11 @@
 
   function setMediaLibraryMode(on) {
     if (on && !state.people.size && !(state.folderMediaFiles && state.folderMediaFiles.size)) return;
+    if (on) setTreeWelcomeMode(false);
     if (on) setTreeMaintenanceMode(false);
     if (on && favouritesModeIsOn()) setFavouritesMode(false);
+    if (on && researchCentreModeIsOn()) setResearchCentreMode(false);
+    if (on) setAdministrationMode(false);
     if (!on) {
       clearTimeout(state.mediaLibrarySearchDebounce);
       state.mediaLibrarySearchDebounce = 0;
@@ -3484,9 +4179,15 @@
       return;
     }
     if (on) {
+      setTreeWelcomeMode(false);
       if (state.reportsMode) setReportsMode(false);
       if (state.mediaLibraryMode) setMediaLibraryMode(false);
       if (state.mapMode) setMapMode(false);
+      // Administration is not a full-page view, so closing the others above does
+      // not touch it. Leaving it open was the navigation bug: its mode class and
+      // hidden heading/footer stayed on the shared main panel, so this dashboard
+      // was written into a panel whose layout still belonged to Administration.
+      if (administrationModeIsOn()) setAdministrationMode(false);
       elements.appShell.hidden = false;
     }
     state.treeMaintenanceMode = Boolean(on);
@@ -3573,7 +4274,7 @@
     const name = document.createElement('div');
     name.className = 'pedigree-card-name';
     name.textContent = person.name;
-    if (isFavourite(person.id)) {
+    if (typeof isFavourite === 'function' && isFavourite(person.id)) {
       // A small heart marks a favourited person wherever their card appears.
       const heart = document.createElement('span');
       heart.className = 'pedigree-card-favourite';
@@ -3755,6 +4456,7 @@
 
   function setPedigreeMode(on) {
     if (on && !state.people.size) return;
+    if (on) setTreeWelcomeMode(false);
     state.pedigreeMode = on;
     if (on) {
       if (state.mediaLibraryMode) setMediaLibraryMode(false);
@@ -3762,7 +4464,9 @@
       if (state.mapMode) setMapMode(false);
       // The pedigree is drawn inside the viewport, so the dashboard must stand down.
       setTreeMaintenanceMode(false);
+      setAdministrationMode(false);
       if (favouritesModeIsOn()) setFavouritesMode(false);
+      if (researchCentreModeIsOn()) setResearchCentreMode(false);
       // Coming from Reports or the Media library, the hidden main panel
       // reappears with its tree layout.
       elements.viewport.hidden = false;
@@ -3805,6 +4509,7 @@
     const select = document.querySelector('#viewSwitch');
     if (!select) return;
     if (favouritesModeIsOn()) { select.value = 'favourites'; return; }
+    if (researchCentreModeIsOn()) { select.value = 'research'; return; }
     select.value = state.mediaLibraryMode ? 'media' : state.reportsMode ? 'reports' : state.pedigreeMode ? 'pedigree' : state.mapMode ? 'map' : 'tree';
   }
 

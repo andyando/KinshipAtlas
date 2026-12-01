@@ -236,15 +236,24 @@
     return storeSelection(`${state.primaryMediaKey}:additional-media:v1`, Object.fromEntries(state.additionalMedia));
   }
 
+  // Media classifications. `certificate` and `petition` keep their stored ids so
+  // existing records need no migration; only their display names changed. See
+  // mediaTypeLabelAliases for the older names some saved records may still use.
   const mediaTypeOptions = [
-    ['birth', 'Birth'], ['building-house', 'Building / house'], ['census', 'Census'],
-    ['certificate', 'Certificate'], ['death', 'Death'], ['directory', 'Directory'],
-    ['document', 'Document'], ['electoral-roll', 'Electoral roll'], ['family-photo', 'Family photo'],
-    ['letter', 'Letter'], ['map-plan', 'Map / plan'], ['military-records', 'Military records'],
-    ['newspaper', 'Newspaper'], ['other', 'Other'], ['petition', 'Petition'], ['portrait', 'Portrait'],
-    ['unclassified', 'Unclassified'],
-    ['wedding', 'Wedding'], ['will-probate', 'Will / Probate']
+    ['certificate', 'Award/Certificate/Honour/Medal'], ['birth', 'Birth'],
+    ['building-house', 'Building / house'], ['census', 'Census'], ['death', 'Death'], ['directory', 'Directory'],
+    ['document', 'Document'], ['petition', 'Election/Petition'], ['electoral-roll', 'Electoral roll'],
+    ['family-photo', 'Family photo'], ['letter', 'Letter'], ['map-plan', 'Map / plan'],
+    ['military-records', 'Military records'], ['newspaper', 'Newspaper'], ['other', 'Other'],
+    ['portrait', 'Portrait'], ['travel', 'Travel'], ['unclassified', 'Unclassified'], ['wedding', 'Wedding'],
+    ['will-probate', 'Will / Probate']
   ];
+  // Display names this list has used before. A saved record that still holds one
+  // is mapped to its current id on load, so an older install keeps working.
+  const mediaTypeLabelAliases = {
+    'award/certificate/honour/medal': 'certificate',
+    'election/petition': 'petition'
+  };
   const mediaTypeStorageKey = (storageKey) => `kinship-atlas:media-types:v1:${storageKey}`;
   const mediaFaceAnalysisKey = (storageKey) => `kinship-atlas:media-face-analysis:v2:${storageKey}`;
 
@@ -331,14 +340,17 @@
       const saved = readSelection(mediaTypeStorageKey(storageKey)) || {};
       const validTypes = new Set(mediaTypeOptions.map(([value]) => value));
       for (const [path, type] of Object.entries(saved)) {
-        if (typeof path !== 'string' || !validTypes.has(type)) continue;
+        if (typeof path !== 'string') continue;
+        // A record saved under an older display name is mapped to its current id.
+        const normalizedType = mediaTypeLabelAliases[String(type || '').toLocaleLowerCase()] || type;
+        if (!validTypes.has(normalizedType)) continue;
         // A relative path (the Media Library's own key spelling) is kept as it
         // is; an absolute or backslashed spelling from an earlier install is
         // normalised, so both screens read one entry per file.
         if (/^([a-z]:[\\/]|\\\\|\/\/|file:)/i.test(path)) {
           const key = normalizeMediaPath(path);
-          if (key && !types.has(key)) types.set(key, type);
-        } else if (!types.has(path)) types.set(path, type);
+          if (key && !types.has(key)) types.set(key, normalizedType);
+        } else if (!types.has(path)) types.set(path, normalizedType);
       }
     } catch { }
     return types;

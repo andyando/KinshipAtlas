@@ -18,7 +18,7 @@
   }
 
   function createEvent(type, value = '') {
-    return { type, value: cleanEventDisplayText(value), date: '', place: '', detail: '', notes: [], sources: [], mediaPaths: [], ordinal: -1 };
+    return { type, value: cleanEventDisplayText(value), date: '', place: '', detail: '', title: '', notes: [], sources: [], mediaPaths: [], ordinal: -1, notable: false };
   }
 
   function cleanGedcomValue(value) {

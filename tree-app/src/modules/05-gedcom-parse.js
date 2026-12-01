@@ -144,7 +144,18 @@
           else if (tag === 'LATI' && level >= 3) activeEvent.lat = parseGedcomCoordinate(value) ?? undefined;
           else if (tag === 'LONG' && level >= 3) activeEvent.lon = parseGedcomCoordinate(value) ?? undefined;
           else if (tag === 'TYPE') activeEvent.detail = cleanEventDisplayText(value);
-          else if (tag === 'NOTE' || tag === 'CONT') activeEvent.notes.push(cleanEventDisplayText(value));
+          // TITL is the headline of a biography, an award or a similar typed event.
+          // _NOTABLE is the research marker set from the life event editor. It is
+          // a custom tag, so other software leaves it untouched.
+          else if (tag === '_NOTABLE' && level === 2) activeEvent.notable = /^(y|yes|1|true)$/i.test(String(value || '').trim());
+          else if (tag === 'TITL') activeEvent.title = cleanEventDisplayText(value);
+          // CONC continues the current line; CONT starts a new one, so a long
+          // biography keeps its paragraph breaks when it is read back.
+          else if (tag === 'CONC') {
+            if (activeEvent.notes.length) activeEvent.notes[activeEvent.notes.length - 1] += cleanEventDisplayText(value);
+            else activeEvent.notes.push(cleanEventDisplayText(value));
+          } else if (tag === 'NOTE') activeEvent.notes.push(cleanEventDisplayText(value));
+          else if (tag === 'CONT') activeEvent.notes.push(cleanEventDisplayText(value));
         }
       } else if (record.type === 'FAM') {
         if (level === 1) mediaEvent = null;
@@ -178,7 +189,11 @@
           if (tag === 'DATE') activeEvent.date = cleanEventDisplayText(value);
           else if (tag === 'PLAC') activeEvent.place = cleanEventDisplayText(value);
           else if (tag === 'TYPE' && level === 2 && activeEvent === record.marriage) activeEvent.detail = cleanEventDisplayText(value);
-          else if (tag === 'NOTE' || tag === 'CONT') activeEvent.notes.push(cleanEventDisplayText(value));
+          else if (tag === 'TITL') activeEvent.title = cleanEventDisplayText(value);
+          else if (tag === 'CONC') {
+            if (activeEvent.notes.length) activeEvent.notes[activeEvent.notes.length - 1] += cleanEventDisplayText(value);
+            else activeEvent.notes.push(cleanEventDisplayText(value));
+          } else if (tag === 'NOTE' || tag === 'CONT') activeEvent.notes.push(cleanEventDisplayText(value));
         }
       } else if (record.type === 'SOUR') {
         if (level === 1 && tag === 'TITL') record.title = cleanEventDisplayText(value);

@@ -59,9 +59,11 @@ function harness() {
     relativeType: field('relativeType'),
     relativeParentRole: field('relativeParentRole'),
     relativeParentRoleField: field('relativeParentRoleField'),
+    // Keep the node's real addEventListener: the test runs the submit handler
+    // the app registers, so a no-op stub here would silently swallow it and the
+    // assertions below would read an untouched family record.
     addRelativeForm: Object.assign(field('addRelativeForm'), {
-      reset() { for (const entry of nodes.values()) if (entry !== field('addRelativeForm')) entry.value = ''; },
-      addEventListener() { }
+      reset() { for (const entry of nodes.values()) if (entry !== field('addRelativeForm')) entry.value = ''; }
     }),
     addRelativeDialog: { showModal() { }, close() { } }
   };
@@ -112,23 +114,26 @@ test('end-to-end: pick Melanie from the list and submit', async () => {
   h.field('relativeMode').handlers.change.forEach((handler) => handler());
   // User picks Melanie in the list.
   h.field('relativeExistingPerson').value = 'I238';
-  test('end-to-end: picking only the other-parent dropdown still links her as mother', async () => {
-    const h = harness();
-    h.context.event = { target: { closest: () => ({ dataset: { addRelation: 'PARENT', parentRole: 'WIFE', parentFamilyId: 'F713' } }) } };
-    const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
-    const clickHandlerStart = src.indexOf("    const addRelationButton = event.target.closest('button[data-add-relation]');");
-    const clickHandlerEnd = src.indexOf('    const editRelationButton =', clickHandlerStart);
-    vm.runInContext(`(function(){ ${src.slice(clickHandlerStart, clickHandlerEnd)} })();`, h.context);
-    h.field('relativeMode').value = 'EXISTING';
-    h.field('relativeMode').handlers.change.forEach((handler) => handler());
-    // User leaves "Select person" empty and only picks Melanie in the
-    // other-parent dropdown — the app should add her as the mother.
-    h.field('relativeSpouse').value = 'I238';
-    const submitEvent = { preventDefault() { } };
-    for (const handler of h.field('addRelativeForm').handlers.submit || []) await handler(submitEvent);
-    const family = h.state.gedcomRecords.find((record) => record.xref === 'F713');
-    assert.ok(family.lines.includes('1 WIFE @I238@'), `lines: ${family.lines.join(' | ')}`);
-  });
+  const submitEvent = { preventDefault() { } };
+  for (const handler of h.field('addRelativeForm').handlers.submit || []) await handler(submitEvent);
+  const family = h.state.gedcomRecords.find((record) => record.xref === 'F713');
+  assert.ok(family.lines.includes('1 WIFE @I238@'), `lines: ${family.lines.join(' | ')}`);
+});
+
+test('end-to-end: picking only the other-parent dropdown still links her as mother', async () => {
+  const h = harness();
+  h.context.event = { target: { closest: () => ({ dataset: { addRelation: 'PARENT', parentRole: 'WIFE', parentFamilyId: 'F713' } }) } };
+  const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+  const clickHandlerStart = src.indexOf("    const addRelationButton = event.target.closest('button[data-add-relation]');");
+  const clickHandlerEnd = src.indexOf('    const editRelationButton =', clickHandlerStart);
+  vm.runInContext(`(function(){ ${src.slice(clickHandlerStart, clickHandlerEnd)} })();`, h.context);
+  h.field('relativeMode').value = 'EXISTING';
+  h.field('relativeMode').handlers.change.forEach((handler) => handler());
+  // User leaves "Select person" empty and only picks Melanie in the
+  // other-parent dropdown — the app should add her as the mother.
+  h.field('relativeSpouse').value = 'I238';
+  const submitEvent = { preventDefault() { } };
+  for (const handler of h.field('addRelativeForm').handlers.submit || []) await handler(submitEvent);
   const family = h.state.gedcomRecords.find((record) => record.xref === 'F713');
   assert.ok(family.lines.includes('1 WIFE @I238@'), `lines: ${family.lines.join(' | ')}`);
 });

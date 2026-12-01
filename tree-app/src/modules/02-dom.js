@@ -35,7 +35,6 @@
     relativeType: document.querySelector('#relativeType'),
     relativeParentRole: document.querySelector('#relativeParentRole'),
     relativeParentRoleField: document.querySelector('#relativeParentRole').closest('.new-gedcom-field'),
-    researchDialog: document.querySelector('#researchDialog'),
     newGedcomDialog: document.querySelector('#newGedcomDialog'),
     createGedcomForm: document.querySelector('#createGedcomForm'),
     clear: document.querySelector('#clearButton'), mapViewButton: document.querySelector('#mapViewButton'),

@@ -177,12 +177,12 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   ].sort((a, b) => b[0].length - a[0].length);
   const state = {
     mapMode: false, mapStats: null, directoryMatches: [], reportsMode: false, mediaLibraryMode: false, pedigreeMode: false, pedigreeZoom: 1,
-    treeMaintenanceMode: false,
+    treeMaintenanceMode: false, welcomeMode: false,
     people: new Map(), families: new Map(), sources: new Map(), selectedId: null,
     fileName: '', searchText: '', history: [], historyIndex: -1, zoom: 1, showSiblings: false,
     mediaIndex: null, mediaUrls: new Map(), mediaRelativePaths: new WeakMap(), folderMediaFiles: new Map(), mediaDirectoryHandle: null,
     rememberedMediaDirectoryHandle: null, mediaFolderPicked: false, mediaHelper: null,
-    pendingUploadPersonId: null, pendingPortraitReplacement: null, pendingResearchPersonId: null,
+    pendingUploadPersonId: null, pendingPortraitReplacement: null,
     pendingPersonSummaryId: null,
     pendingLifeEvent: null,
     primaryMediaKey: '', primaryMedia: new Map(), additionalMedia: new Map(), mediaTypes: new Map(), primaryPersonId: '',
@@ -242,7 +242,6 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     relativeType: document.querySelector('#relativeType'),
     relativeParentRole: document.querySelector('#relativeParentRole'),
     relativeParentRoleField: document.querySelector('#relativeParentRole').closest('.new-gedcom-field'),
-    researchDialog: document.querySelector('#researchDialog'),
     newGedcomDialog: document.querySelector('#newGedcomDialog'),
     createGedcomForm: document.querySelector('#createGedcomForm'),
     clear: document.querySelector('#clearButton'), mapViewButton: document.querySelector('#mapViewButton'),
@@ -298,7 +297,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   }
 
   function createEvent(type, value = '') {
-    return { type, value: cleanEventDisplayText(value), date: '', place: '', detail: '', notes: [], sources: [], mediaPaths: [], ordinal: -1 };
+    return { type, value: cleanEventDisplayText(value), date: '', place: '', detail: '', title: '', notes: [], sources: [], mediaPaths: [], ordinal: -1, notable: false };
   }
 
   function cleanGedcomValue(value) {
@@ -646,7 +645,18 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
           else if (tag === 'LATI' && level >= 3) activeEvent.lat = parseGedcomCoordinate(value) ?? undefined;
           else if (tag === 'LONG' && level >= 3) activeEvent.lon = parseGedcomCoordinate(value) ?? undefined;
           else if (tag === 'TYPE') activeEvent.detail = cleanEventDisplayText(value);
-          else if (tag === 'NOTE' || tag === 'CONT') activeEvent.notes.push(cleanEventDisplayText(value));
+          // TITL is the headline of a biography, an award or a similar typed event.
+          // _NOTABLE is the research marker set from the life event editor. It is
+          // a custom tag, so other software leaves it untouched.
+          else if (tag === '_NOTABLE' && level === 2) activeEvent.notable = /^(y|yes|1|true)$/i.test(String(value || '').trim());
+          else if (tag === 'TITL') activeEvent.title = cleanEventDisplayText(value);
+          // CONC continues the current line; CONT starts a new one, so a long
+          // biography keeps its paragraph breaks when it is read back.
+          else if (tag === 'CONC') {
+            if (activeEvent.notes.length) activeEvent.notes[activeEvent.notes.length - 1] += cleanEventDisplayText(value);
+            else activeEvent.notes.push(cleanEventDisplayText(value));
+          } else if (tag === 'NOTE') activeEvent.notes.push(cleanEventDisplayText(value));
+          else if (tag === 'CONT') activeEvent.notes.push(cleanEventDisplayText(value));
         }
       } else if (record.type === 'FAM') {
         if (level === 1) mediaEvent = null;
@@ -680,7 +690,11 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
           if (tag === 'DATE') activeEvent.date = cleanEventDisplayText(value);
           else if (tag === 'PLAC') activeEvent.place = cleanEventDisplayText(value);
           else if (tag === 'TYPE' && level === 2 && activeEvent === record.marriage) activeEvent.detail = cleanEventDisplayText(value);
-          else if (tag === 'NOTE' || tag === 'CONT') activeEvent.notes.push(cleanEventDisplayText(value));
+          else if (tag === 'TITL') activeEvent.title = cleanEventDisplayText(value);
+          else if (tag === 'CONC') {
+            if (activeEvent.notes.length) activeEvent.notes[activeEvent.notes.length - 1] += cleanEventDisplayText(value);
+            else activeEvent.notes.push(cleanEventDisplayText(value));
+          } else if (tag === 'NOTE' || tag === 'CONT') activeEvent.notes.push(cleanEventDisplayText(value));
         }
       } else if (record.type === 'SOUR') {
         if (level === 1 && tag === 'TITL') record.title = cleanEventDisplayText(value);
@@ -962,217 +976,15 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     return Boolean(person?.events.some((event) => event.type === 'DEAT' && (event.date || event.place || event.value)));
   }
   // ---------------------------------------------------------------------------
-  // 7. Search Public Records (multi-provider external lookups)
+  // 7. Record search services
   // ---------------------------------------------------------------------------
-
-  // Providers themselves live in public-records.js; this layer owns only the UI.
-  const PUBLIC_RECORD_PROVIDER_NAMES = {
-    openArchives: 'Open Archives',
-    wikitree: 'WikiTree',
-    europeana: 'Europeana',
-    dpla: 'DPLA',
-    internetArchive: 'Internet Archive',
-    findAGrave: 'Find a Grave'
-  };
-  // Manual-search fallbacks shown in each provider card's empty state.
-  const PUBLIC_RECORD_HOME_LINKS = {
-    openArchives: 'https://www.openarchieven.nl/',
-    wikitree: 'https://www.wikitree.com/wiki/Special:SearchPerson',
-    europeana: 'https://www.europeana.eu/en',
-    dpla: 'https://dp.la/',
-    internetArchive: 'https://archive.org/',
-    findAGrave: 'https://www.findagrave.com/memorial/search'
-  };
-
-  function publicRecordPersonDates(person) {
-    const birth = yearFrom(person.events.find((event) => event.type === 'BIRT')?.date);
-    const death = yearFrom(person.events.find((event) => event.type === 'DEAT')?.date);
-    return birth || death ? `${birth || '?'}\u2013${death || '?'}` : '';
-  }
-
-  function setSearchIndicator(button, status) {
-    const indicator = button?.nextElementSibling;
-    if (!indicator?.classList.contains('public-record-search-indicator')) return;
-    indicator.classList.remove('is-results', 'is-empty', 'is-searching');
-    indicator.textContent = '';
-    indicator.removeAttribute('aria-label');
-    indicator.removeAttribute('title');
-    if (status === 'results') {
-      indicator.classList.add('is-results');
-      indicator.textContent = '✓';
-      indicator.setAttribute('aria-label', 'Results found');
-      indicator.title = 'Results found';
-    } else if (status === 'empty') {
-      indicator.classList.add('is-empty');
-      indicator.textContent = '✕';
-      indicator.setAttribute('aria-label', 'No results found');
-      indicator.title = 'No results found';
-    } else if (status === 'searching') {
-      indicator.classList.add('is-searching');
-      indicator.textContent = '…';
-      indicator.setAttribute('aria-label', 'Searching');
-    }
-  }
-
-  function setProviderStatus(card, status, message = '') {
-    const statusEl = card.querySelector('.public-record-status');
-    const list = card.querySelector('.public-record-results');
-    const searchButton = card.querySelector('[data-provider-search]');
-    setSearchIndicator(searchButton, status === 'results' || status === 'empty' || status === 'searching' ? status : '');
-    statusEl.classList.remove('is-ready', 'is-searching', 'is-results', 'is-empty', 'is-error');
-    statusEl.classList.add(`is-${status}`);
-    if (status === 'searching') {
-      statusEl.replaceChildren();
-      const spinner = document.createElement('span');
-      spinner.className = 'public-record-spinner';
-      spinner.setAttribute('aria-hidden', 'true');
-      statusEl.append(spinner, document.createTextNode(' Searching…'));
-    } else if (status === 'results') statusEl.textContent = message || 'Results found';
-    else if (status === 'empty') {
-      statusEl.replaceChildren();
-      statusEl.append(document.createTextNode('No results found '));
-      const providerId = card.dataset.providerId;
-      const fallbackUrl = PUBLIC_RECORD_HOME_LINKS[providerId];
-      if (fallbackUrl) {
-        const link = document.createElement('a');
-        link.href = fallbackUrl;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        link.textContent = `Search ${PUBLIC_RECORD_PROVIDER_NAMES[providerId] || providerId} manually`;
-        statusEl.append(link);
-      }
-    }
-    else if (status === 'error') statusEl.textContent = `Unable to retrieve results from this service.${message ? ` ${message}` : ''}`;
-    else statusEl.textContent = 'Ready';
-    list.replaceChildren();
-  }
-
-  function renderPublicRecordResults(card, results) {
-    const list = card.querySelector('.public-record-results');
-    for (const result of results) {
-      const item = document.createElement('div');
-      item.className = 'public-record-item';
-      const title = document.createElement('div');
-      title.className = 'public-record-item-title';
-      title.textContent = result.title;
-      const provider = document.createElement('div');
-      provider.className = 'public-record-item-provider';
-      provider.textContent = result.service;
-      const description = document.createElement('div');
-      description.className = 'public-record-item-description';
-      if (result.description) description.textContent = result.description;
-      const link = document.createElement('a');
-      link.className = 'public-record-item-link';
-      const check = window.KinshipPublicRecords.validateExternalUrl(result.url);
-      if (check.isValid) {
-        link.href = check.normalizedUrl;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        link.textContent = 'View Source';
-        link.setAttribute('aria-label', `View source on ${result.service}: ${result.title}`);
-      } else {
-        // No valid source URL (e.g. isShownAt missing): plain text instead of a
-        // link that would silently resolve to the page itself.
-        const span = document.createElement('span');
-        span.className = 'public-record-item-link';
-        span.textContent = 'Source record URL unavailable';
-        item.append(title, provider, description, span);
-        list.append(item);
-        continue;
-      }
-      item.append(title, provider, description, link);
-      list.append(item);
-    }
-  }
-
-  function buildPublicRecordCards() {
-    const providers = window.KinshipPublicRecords.PROVIDERS;
-    const host = document.querySelector('#publicRecordsProviders');
-    host.replaceChildren();
-    for (const provider of providers) {
-      const card = document.createElement('div');
-      card.className = 'public-record-card';
-      card.dataset.providerId = provider.id;
-      const head = document.createElement('div');
-      head.className = 'public-record-head';
-      const name = document.createElement('div');
-      name.className = 'public-record-name';
-      name.textContent = provider.name;
-      const note = document.createElement('div');
-      note.className = 'public-record-note';
-      note.textContent = provider.note;
-      const searchButton = makeButton('Search', 'research-button public-record-search');
-      searchButton.dataset.providerSearch = provider.id;
-      searchButton.title = `Search ${provider.name} for this person`;
-      const searchRow = document.createElement('div');
-      searchRow.className = 'public-record-search-row';
-      const searchIndicator = document.createElement('span');
-      searchIndicator.className = 'public-record-search-indicator';
-      searchIndicator.setAttribute('aria-live', 'polite');
-      searchIndicator.setAttribute('aria-hidden', 'true');
-      searchRow.append(searchButton, searchIndicator);
-      head.append(name, note, searchRow);
-      const status = document.createElement('div');
-      status.className = 'public-record-status is-ready';
-      status.setAttribute('role', 'status');
-      status.textContent = 'Ready';
-      const list = document.createElement('div');
-      list.className = 'public-record-results';
-      card.append(head, status, list);
-      host.append(card);
-    }
-  }
-
-  // One provider at a time; the modal streams results as each finishes.
-  async function searchOneProvider(providerId) {
-    const provider = window.KinshipPublicRecords.PROVIDERS.find((entry) => entry.id === providerId);
-    const card = document.querySelector(`.public-record-card[data-provider-id="${providerId}"]`);
-    if (!provider || !card) return;
-    const person = state.people.get(state.pendingResearchPersonId);
-    if (!person) return null;
-    setProviderStatus(card, 'searching');
-    const outcome = await window.KinshipPublicRecords.runProvider(provider, person);
-    if (outcome.status === 'results' && outcome.results.length > 0) {
-      setProviderStatus(card, 'results', `${outcome.results.length} result${outcome.results.length === 1 ? '' : 's'} found`);
-      renderPublicRecordResults(card, outcome.results);
-    } else if (outcome.status === 'empty' || outcome.status === 'results') {
-      setProviderStatus(card, 'empty');
-      outcome.status = 'empty';
-    } else {
-      setProviderStatus(card, 'error', outcome.errorMessage);
-    }
-    return outcome;
-  }
-
-  async function searchAllProviders() {
-    const button = document.querySelector('#searchAllPublicRecords');
-    setSearchIndicator(button, 'searching');
-    const outcomes = await Promise.all(window.KinshipPublicRecords.PROVIDERS.map((provider) => searchOneProvider(provider.id)));
-    const hasResults = outcomes.some((outcome) => outcome?.status === 'results' && outcome.results.length > 0);
-    setSearchIndicator(button, hasResults ? 'results' : 'empty');
-  }
-
-  // Retained name: the search helpers still reference a normalised snapshot.
-  function buildWikiTreeQuery(person) {
-    return window.KinshipPublicRecords.normalisePerson(person);
-  }
-
-  // Opens the modal for a person: renders the provider cards fresh, resets all
-  // statuses to Ready and shows the person's name and lifespan in the header.
-  function openPublicRecordsDialog(person) {
-    if (!person) return;
-    state.pendingResearchPersonId = person.id;
-    const nameEl = document.querySelector('#publicRecordsPersonName');
-    const datesEl = document.querySelector('#publicRecordsPersonDates');
-    if (nameEl) nameEl.textContent = person.name;
-    if (datesEl) datesEl.textContent = publicRecordPersonDates(person);
-    buildPublicRecordCards();
-    const dialog = elements.researchDialog;
-    if (dialog.open) return;
-    dialog.showModal();
-  }
-
-
+  // The provider integrations themselves live in public-records.js. The person
+  // record no longer opens its own search dialog: every service they search is
+  // also listed in the Research Centre source library (data/research-sources.js),
+  // which recommends them by country and record type and builds the search
+  // links, so one screen now owns external record search.
+  //
+  // What remains here are the shared helpers the rest of the app reads.
   function countryFlagForPlace(place) {
     const normalized = ` ${String(place || '').toLocaleLowerCase().replace(/\u00df/g, 'ss').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()} `;
     const match = countryFlagAliases.find(([alias]) => normalized.includes(` ${alias} `));
@@ -1198,11 +1010,31 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     return button;
   }
 
+  // A toast is a child of <body>, but a dialog opened with showModal() is painted
+  // in the browser's top layer, above every element in the document whatever its
+  // z-index. A message raised from inside a modal was therefore behind the
+  // dialog and unreadable when the dialog closed. While a modal is open the toast
+  // is moved into that dialog, so it shares the dialog's top-layer context, and
+  // put back on <body> afterwards.
+  function toastHost() {
+    const open = [...document.querySelectorAll('dialog')].filter((dialog) => dialog.open && dialog.matches(':modal'));
+    return open.length ? open[open.length - 1] : document.body;
+  }
+
   function showToast(message) {
-    elements.toast.textContent = message;
-    elements.toast.classList.add('visible');
+    const toast = elements.toast;
+    if (!toast) return;
+    const host = toastHost();
+    if (toast.parentElement !== host) host.append(toast);
+    toast.textContent = message;
+    toast.classList.add('visible');
     window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => elements.toast.classList.remove('visible'), 4200);
+    toastTimer = window.setTimeout(() => {
+      toast.classList.remove('visible');
+      // Return it to the document once it has faded, so a dialog that is removed
+      // later never takes the toast with it.
+      if (toast.parentElement !== document.body) document.body.append(toast);
+    }, 4200);
   }
 
   // ---------------------------------------------------------------------------
@@ -1443,15 +1275,24 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     return storeSelection(`${state.primaryMediaKey}:additional-media:v1`, Object.fromEntries(state.additionalMedia));
   }
 
+  // Media classifications. `certificate` and `petition` keep their stored ids so
+  // existing records need no migration; only their display names changed. See
+  // mediaTypeLabelAliases for the older names some saved records may still use.
   const mediaTypeOptions = [
-    ['birth', 'Birth'], ['building-house', 'Building / house'], ['census', 'Census'],
-    ['certificate', 'Certificate'], ['death', 'Death'], ['directory', 'Directory'],
-    ['document', 'Document'], ['electoral-roll', 'Electoral roll'], ['family-photo', 'Family photo'],
-    ['letter', 'Letter'], ['map-plan', 'Map / plan'], ['military-records', 'Military records'],
-    ['newspaper', 'Newspaper'], ['other', 'Other'], ['petition', 'Petition'], ['portrait', 'Portrait'],
-    ['unclassified', 'Unclassified'],
-    ['wedding', 'Wedding'], ['will-probate', 'Will / Probate']
+    ['certificate', 'Award/Certificate/Honour/Medal'], ['birth', 'Birth'],
+    ['building-house', 'Building / house'], ['census', 'Census'], ['death', 'Death'], ['directory', 'Directory'],
+    ['document', 'Document'], ['petition', 'Election/Petition'], ['electoral-roll', 'Electoral roll'],
+    ['family-photo', 'Family photo'], ['letter', 'Letter'], ['map-plan', 'Map / plan'],
+    ['military-records', 'Military records'], ['newspaper', 'Newspaper'], ['other', 'Other'],
+    ['portrait', 'Portrait'], ['travel', 'Travel'], ['unclassified', 'Unclassified'], ['wedding', 'Wedding'],
+    ['will-probate', 'Will / Probate']
   ];
+  // Display names this list has used before. A saved record that still holds one
+  // is mapped to its current id on load, so an older install keeps working.
+  const mediaTypeLabelAliases = {
+    'award/certificate/honour/medal': 'certificate',
+    'election/petition': 'petition'
+  };
   const mediaTypeStorageKey = (storageKey) => `kinship-atlas:media-types:v1:${storageKey}`;
   const mediaFaceAnalysisKey = (storageKey) => `kinship-atlas:media-face-analysis:v2:${storageKey}`;
 
@@ -1538,14 +1379,17 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       const saved = readSelection(mediaTypeStorageKey(storageKey)) || {};
       const validTypes = new Set(mediaTypeOptions.map(([value]) => value));
       for (const [path, type] of Object.entries(saved)) {
-        if (typeof path !== 'string' || !validTypes.has(type)) continue;
+        if (typeof path !== 'string') continue;
+        // A record saved under an older display name is mapped to its current id.
+        const normalizedType = mediaTypeLabelAliases[String(type || '').toLocaleLowerCase()] || type;
+        if (!validTypes.has(normalizedType)) continue;
         // A relative path (the Media Library's own key spelling) is kept as it
         // is; an absolute or backslashed spelling from an earlier install is
         // normalised, so both screens read one entry per file.
         if (/^([a-z]:[\\/]|\\\\|\/\/|file:)/i.test(path)) {
           const key = normalizeMediaPath(path);
-          if (key && !types.has(key)) types.set(key, type);
-        } else if (!types.has(path)) types.set(path, type);
+          if (key && !types.has(key)) types.set(key, normalizedType);
+        } else if (!types.has(path)) types.set(path, normalizedType);
       }
     } catch { }
     return types;
@@ -1977,6 +1821,31 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     if (loaded) render();
   }
 
+  async function refreshMediaFolderForScan() {
+    if (state.mediaDirectoryHandle) {
+      await indexMediaDirectory(state.mediaDirectoryHandle);
+      return;
+    }
+    if (!state.mediaHelper) return;
+    const response = await fetch('/api/media-files', { cache: 'no-store' });
+    if (!response.ok) throw new Error(`The media folder could not be listed (HTTP ${response.status}). Restart with the updated local helper.`);
+    const result = await response.json();
+    if (!Array.isArray(result.files) || result.files.some((item) => !item || typeof item.path !== 'string' || !item.path
+      || typeof item.type !== 'string' || item.path.split('/').some((part) => !part || part === '.' || part === '..'))) {
+      throw new Error('The local helper returned an invalid media folder listing.');
+    }
+    const indexed = [];
+    for (const item of result.files) {
+      const file = new File([], item.path.split('/').at(-1), { type: item.type });
+      file.kinshipUrl = `/media/${item.path.split('/').map(encodeURIComponent).join('/')}`;
+      helperMediaFiles.add(file);
+      indexed.push({ file, path: item.path });
+    }
+    pruneMediaIndex(new Map(), new WeakMap());
+    for (const item of indexed) addFileToMediaIndex(item.file, item.path);
+    state.mediaLibraryCache = null;
+  }
+
   // Shows "Media Folder" beside the page source in the top bar whenever the
   // media folder's real location is known. Clicking it opens File Explorer there.
   function syncMediaFolderLink() {
@@ -2081,6 +1950,10 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         if (replacePortrait) {
           state.primaryMedia.set(person.id, mediaPath);
           state.mediaTypes.set(mediaPath, 'portrait');
+        }
+        // One activity row per file, naming the person it belongs to.
+        if (typeof activityMedia === 'function') {
+          activityMedia(mediaPath, { personId: person.id, mediaType: replacePortrait ? 'portrait' : (state.mediaTypes.get(mediaPath) || '') });
         }
         savedCount += 1;
       } catch (error) {
@@ -2469,6 +2342,9 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     document.querySelector('#mediaLibrarySearch').value = '';
     document.querySelector('#mediaLibraryTypeFilter').value = '';
     state.fileName = fileName;
+    // The activity trail is per GEDCOM: switch to this tree's own history now that
+    // the file name is known, so the dashboard shows it without a rescan.
+    if (typeof activityLoad === 'function') activityLoad();
     loadPrimaryPerson();
     state.searchText = '';
     state.history = [];
@@ -2486,6 +2362,9 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     // A different tree may have different favourites, so the page and its count
     // are rebuilt from the saved record for this file name.
     if (typeof loadFavourites === 'function') loadFavourites();
+    // Research records belong to the tree too: the backlog is re-read for this
+    // file name and any cached scores are dropped.
+    if (typeof loadResearchCentre === 'function') loadResearchCentre();
     elements.printMapButton.disabled = false;
     elements.showSiblings.disabled = false;
     document.querySelector('#openGedcomLabel').hidden = true;
@@ -2705,6 +2584,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   function setFocus(personId, replaceHistory = false) {
     if (!state.people.has(personId)) return;
     state.selectedId = personId;
+    setTreeWelcomeMode(false);
     if (replaceHistory && state.historyIndex >= 0) {
       state.history[state.historyIndex] = personId;
     } else {
@@ -2831,34 +2711,458 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   }
 
   // Shown after a default tree opens: nobody is selected until the user picks someone.
+  // The welcome screen is a dashboard: it answers "what should I work on next?" from
+  // data already in memory (favourites, research scores, the activity log), so it
+  // costs one pass over people who are already loaded and never rescans the GEDCOM.
   function renderTreeWelcome() {
     elements.canvas.replaceChildren();
     const welcome = document.createElement('div');
-    welcome.className = 'welcome-state tree-welcome';
-    welcome.innerHTML = '<div class="welcome-art" aria-hidden="true"><span class="orbit orbit-a"></span><span class="orbit orbit-b"></span><span class="welcome-node node-a"></span><span class="welcome-node node-b"></span><span class="welcome-node node-c"></span><span class="welcome-node node-d"></span><span class="welcome-node node-e"></span><span class="welcome-stem stem-a"></span><span class="welcome-stem stem-b"></span><span class="welcome-stem stem-c"></span><span class="welcome-stem stem-d"></span></div><div class="eyebrow">WELCOME</div><h2></h2><p></p><span class="welcome-note">Use the search box or directory on the left to choose a person, or switch to Map View to see where everyone lived.</span>';
-    welcome.querySelector('h2').textContent = 'Welcome to your family archive';
-    welcome.querySelector('p').textContent = `${state.fileName} is open with ${state.people.size.toLocaleString()} ${state.people.size === 1 ? 'person' : 'people'}. Select someone to see their relationships.`;
-    if (state.people.has(state.primaryPersonId)) {
-      const homeMapButton = makeButton('Go to Home/Default Person in Tree', 'button button-secondary welcome-button welcome-home-map');
-      homeMapButton.addEventListener('click', showPrimaryPersonRelationshipMap);
-      welcome.insertBefore(homeMapButton, welcome.querySelector('.welcome-note'));
+    welcome.className = 'welcome-state tree-welcome dashboard-welcome';
+    try {
+      buildTreeWelcome(welcome);
+    } catch (error) {
+      // Never leave the centre pane blank: a dashboard panel that fails must not
+      // take the whole welcome screen with it.
+      console.error('Welcome dashboard failed:', error);
+      welcome.append(dashboardEmpty(`The dashboard could not be built: ${error && (error.stack || error.message) ? String(error.stack || error.message).slice(0, 240) : error}`));
     }
     elements.canvas.append(welcome);
     elements.generationLabel.textContent = 'NO PERSON SELECTED';
     elements.graphSummary.textContent = `${state.people.size.toLocaleString()} IN TREE`;
   }
 
+  function buildTreeWelcome(welcome) {
+    const intro = document.createElement('div');
+    intro.className = 'dashboard-intro';
+    const eyebrow = document.createElement('div');
+    eyebrow.className = 'eyebrow';
+    eyebrow.textContent = 'WELCOME';
+    const title = document.createElement('h2');
+    title.textContent = 'Welcome to your family archive';
+    const note = document.createElement('p');
+    note.className = 'dashboard-intro-note';
+    note.textContent = `${state.fileName} is open with ${state.people.size.toLocaleString()} ${state.people.size === 1 ? 'person' : 'people'}.`;
+    intro.append(eyebrow, title, note);
+    welcome.append(intro);
+
+    const analysis = typeof researchAnalysis === 'function' ? researchAnalysis() : null;
+    const scores = analysis?.scores || new Map();
+    const scoreFor = (id) => scores.get(id) || { research: 0, queue: 0 };
+
+    // Home Person.
+    welcome.append(dashboardHomePerson(scoreFor));
+
+    // Recent activity: favourites first, then people with notable events to fill up.
+    welcome.append(dashboardRecentActivity(scoreFor));
+
+    // Continue research: the backlog ordered by research queue score.
+    welcome.append(dashboardContinueResearch(scoreFor));
+
+    // Recent GEDCOM activity, one panel per kind of change.
+    welcome.append(dashboardGedcomActivity());
+
+    // Recent research activity: the work done, not just the data changed.
+    welcome.append(dashboardResearchActivity());
+  }
+
+  // A dashboard panel with a heading and optional trailing action.
+  function dashboardPanel(titleText, noteText, action = null) {
+    const panel = document.createElement('section');
+    panel.className = 'dashboard-panel';
+    const head = document.createElement('div');
+    head.className = 'dashboard-panel-head';
+    const title = document.createElement('h3');
+    title.textContent = titleText;
+    head.append(title);
+    if (action) head.append(action);
+    panel.append(head);
+    if (noteText) {
+      const note = document.createElement('p');
+      note.className = 'dashboard-panel-note';
+      note.textContent = noteText;
+      panel.append(note);
+    }
+    return panel;
+  }
+
+  function dashboardEmpty(text) {
+    const p = document.createElement('p');
+    p.className = 'dashboard-empty';
+    p.textContent = text;
+    return p;
+  }
+
+  // The badges a person card shows: favourite, notable events, brick wall.
+  function dashboardBadges(personId) {
+    const badgeRow = document.createElement('span');
+    badgeRow.className = 'dashboard-badges';
+    const record = typeof researchRecord === 'function' ? researchRecord(personId) : null;
+    if (typeof isFavourite === 'function' && isFavourite(personId)) {
+      const star = document.createElement('span');
+      star.className = 'dashboard-badge is-favourite';
+      star.textContent = '★ Favourite';
+      badgeRow.append(star);
+    }
+    if (typeof notableEventsAll === 'function' && notableEventsAll().some((row) => row.person.id === personId)) {
+      const star = document.createElement('span');
+      star.className = 'dashboard-badge is-notable';
+      star.textContent = '★ Notable Event';
+      badgeRow.append(star);
+    }
+    if (record?.brickWall || record?.status === 'brick-wall') {
+      const brick = document.createElement('span');
+      brick.className = 'dashboard-badge is-brickwall';
+      brick.textContent = '🧱 Brick Wall';
+      badgeRow.append(brick);
+    }
+    return badgeRow;
+  }
+
+  // Profile image for a dashboard card, falling back to initials.
+  function dashboardAvatar(person) {
+    const avatar = document.createElement('span');
+    avatar.className = 'dashboard-avatar';
+    // primaryImageFor returns { path, file }; the object URL comes from .file.
+    // Passing the wrapper to mediaUrl() hit URL.createObjectURL with a plain
+    // object, which threw and aborted the whole welcome dashboard.
+    const image2 = typeof primaryImageFor === 'function' ? primaryImageFor(person) : null;
+    const file = image2 && image2.file ? image2.file : null;
+    const url = file && typeof mediaUrl === 'function'
+      ? (typeof mediaThumbnailUrl === 'function' ? (mediaThumbnailUrl(file) || mediaUrl(file)) : mediaUrl(file))
+      : '';
+    if (url) {
+      const image = document.createElement('img');
+      image.src = url;
+      image.alt = '';
+      image.decoding = 'sync';
+      avatar.append(image);
+    } else {
+      avatar.textContent = (person.givenName || person.name || '?').slice(0, 1).toLocaleUpperCase();
+    }
+    return avatar;
+  }
+
+  function dashboardScoreLine(researchScore, queueScore) {
+    const line = document.createElement('span');
+    line.className = 'dashboard-scores';
+    line.textContent = `Research ${researchScore} · Queue ${queueScore}`;
+    return line;
+  }
+
+  function dashboardHomePerson(scoreFor) {
+    const homeId = state.primaryPersonId;
+    const person = homeId ? state.people.get(homeId) : null;
+    const panel = dashboardPanel('Home Person', 'Your starting point in this tree.');
+    if (!person) {
+      panel.classList.add('dashboard-home-empty');
+      panel.append(dashboardEmpty('No Home Person selected.'));
+      const setHome = makeButton('', 'button button-secondary dashboard-action');
+      setButtonContent(setHome, 'home', 'Set Home Person');
+      setHome.title = 'Choose the person this tree opens on';
+      setHome.addEventListener('click', () => {
+        // Open the directory so a person can be chosen, and say how to make them home.
+        const search = document.querySelector('#peopleSearch');
+        if (search) {
+          search.focus();
+          search.select?.();
+        }
+        showToast('Find the person in the directory, open their record, then use "Set as primary person".');
+      });
+      panel.append(setHome);
+      return panel;
+    }
+    const card = document.createElement('article');
+    card.className = 'dashboard-card dashboard-home-card';
+    card.tabIndex = 0;
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-label', `Open ${person.name}`);
+    card.append(dashboardAvatar(person));
+    const body = document.createElement('div');
+    body.className = 'dashboard-card-body';
+    const name = document.createElement('strong');
+    name.className = 'dashboard-card-name';
+    name.textContent = person.name;
+    const life = document.createElement('span');
+    life.className = 'dashboard-card-life';
+    life.textContent = (typeof lifespan === 'function' ? lifespan(person) : '') || 'Dates not recorded';
+    const scores = scoreFor(person.id);
+    body.append(name, life, dashboardScoreLine(scores.research || 0, scores.queue || 0), dashboardBadges(person.id));
+    card.append(body);
+    const open = () => setFocus(person.id, false);
+    card.addEventListener('click', open);
+    card.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } });
+    panel.append(card);
+
+    const actions = document.createElement('div');
+    actions.className = 'dashboard-home-actions';
+    const openPerson = makeButton('', 'button button-secondary dashboard-action');
+    // The icon set has tree / research / home; there is no 'user' glyph, and an
+    // unknown key used to render the literal text "undefined" before the label.
+    setButtonContent(openPerson, 'home', 'Open Person');
+    openPerson.addEventListener('click', open);
+    const openTree = makeButton('', 'button button-secondary dashboard-action');
+    setButtonContent(openTree, 'tree', 'Open Tree');
+    openTree.addEventListener('click', () => {
+      // "Open Tree" shows the person in the wider tree view rather than their record.
+      if (typeof showPrimaryPersonRelationshipMap === 'function') showPrimaryPersonRelationshipMap();
+      else open();
+    });
+    const openWorkspace = makeButton('', 'button button-secondary dashboard-action');
+    setButtonContent(openWorkspace, 'research', 'Open Research Workspace');
+    openWorkspace.addEventListener('click', () => {
+      if (typeof researchOpenWorkspace === 'function') researchOpenWorkspace(person.id);
+      else open();
+    });
+    actions.append(openPerson, openTree, openWorkspace);
+    panel.append(actions);
+    return panel;
+  }
+
+  // Recently added favourites first (newest first), then people whose notable
+  // events are most recent, de-duplicated, up to five cards.
+  function dashboardRecentActivity(scoreFor) {
+    const panel = dashboardPanel('Recent Activity', 'Favourites you added recently, then people with recent notable events.');
+    const picked = [];
+    const seen = new Set();
+    if (typeof favouritesMap === 'function') {
+      const favourites = [...favouritesMap().entries()]
+        .sort((left, right) => String(right[1] || '').localeCompare(String(left[1] || '')));
+      for (const [personId] of favourites) {
+        if (seen.has(personId) || !state.people.has(personId)) continue;
+        seen.add(personId);
+        picked.push(state.people.get(personId));
+        if (picked.length >= 5) break;
+      }
+    }
+    if (picked.length < 5 && typeof notableEventsAll === 'function') {
+      const notable = notableEventsAll().sort((left, right) => (right.year || 0) - (left.year || 0));
+      for (const row of notable) {
+        if (picked.length >= 5) break;
+        if (seen.has(row.person.id)) continue;
+        seen.add(row.person.id);
+        picked.push(row.person);
+      }
+    }
+    if (!picked.length) {
+      panel.append(dashboardEmpty('No recent activity yet. Add a favourite, or mark a life event as notable, and it will appear here.'));
+      return panel;
+    }
+    const grid = document.createElement('div');
+    grid.className = 'dashboard-grid';
+    for (const person of picked) {
+      grid.append(dashboardPersonCard(person, scoreFor));
+    }
+    panel.append(grid);
+    return panel;
+  }
+
+  function dashboardPersonCard(person, scoreFor) {
+    const card = document.createElement('article');
+    card.className = 'dashboard-card';
+    card.tabIndex = 0;
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-label', `Open ${person.name}`);
+    const scores = scoreFor(person.id);
+    const body = document.createElement('div');
+    body.className = 'dashboard-card-body';
+    const name = document.createElement('strong');
+    name.className = 'dashboard-card-name';
+    name.textContent = person.name;
+    const life = document.createElement('span');
+    life.className = 'dashboard-card-life';
+    life.textContent = (typeof lifespan === 'function' ? lifespan(person) : '') || 'Dates not recorded';
+    body.append(name, life, dashboardScoreLine(scores.research || 0, scores.queue || 0), dashboardBadges(person.id));
+    card.append(dashboardAvatar(person), body);
+    const open = () => setFocus(person.id, false);
+    card.addEventListener('click', open);
+    // Double-click opens the tree view, per the dashboard card behaviour.
+    card.addEventListener('dblclick', () => {
+      if (typeof showPrimaryPersonRelationshipMap === 'function') showPrimaryPersonRelationshipMap();
+    });
+    card.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } });
+    return card;
+  }
+
+  // The backlog ordered by research queue score, top three.
+  function dashboardContinueResearch(scoreFor) {
+    const panel = dashboardPanel('Continue Research', 'The people most worth working on next, by Research Queue Score.');
+    const records = typeof researchRecordsMap === 'function' ? [...researchRecordsMap().values()] : [];
+    const ranked = records
+      .filter((record) => record.status !== 'completed' && state.people.has(record.personId))
+      .map((record) => ({ record, person: state.people.get(record.personId), scores: scoreFor(record.personId) }))
+      .sort((left, right) => (right.scores.queue || 0) - (left.scores.queue || 0))
+      .slice(0, 3);
+    if (!ranked.length) {
+      panel.append(dashboardEmpty('No active research backlog.'));
+      return panel;
+    }
+    const grid = document.createElement('div');
+    grid.className = 'dashboard-grid';
+    for (const entry of ranked) {
+      const card = document.createElement('article');
+      card.className = 'dashboard-card dashboard-research-card';
+      const body = document.createElement('div');
+      body.className = 'dashboard-card-body';
+      const name = document.createElement('strong');
+      name.className = 'dashboard-card-name';
+      name.textContent = entry.person.name;
+      const openTasks = (entry.record.researchTasks || []).filter((task) => !task.done).length;
+      const scores = document.createElement('span');
+      scores.className = 'dashboard-scores';
+      scores.textContent = `Research ${entry.scores.research || 0} · Queue ${entry.scores.queue || 0} · ${openTasks} open task${openTasks === 1 ? '' : 's'}`;
+      body.append(name, scores);
+      card.append(body);
+      const openWorkspace = makeButton('', 'button button-secondary dashboard-action');
+      setButtonContent(openWorkspace, 'research', 'Open Workspace');
+      openWorkspace.addEventListener('click', () => {
+        if (typeof researchOpenWorkspace === 'function') researchOpenWorkspace(entry.person.id);
+      });
+      card.append(openWorkspace);
+      grid.append(card);
+    }
+    panel.append(grid);
+    return panel;
+  }
+
+  // The change log, one panel per kind, newest first, five each.
+  function dashboardGedcomActivity() {
+    const panel = dashboardPanel('Recent GEDCOM Activity', 'Changes made in this session, newest first.');
+    const groups = [
+      { type: 'person-created', title: 'Recently Added People', view: 'people' },
+      { type: 'person-updated', title: 'Recently Updated People', view: 'people-updated' },
+      { type: 'event-added', title: 'Recently Added Life Events', view: 'events' },
+      { type: 'source-added', title: 'Recently Added Sources', view: 'sources' },
+      { type: 'media-added', title: 'Recently Added Media', view: 'media' }
+    ];
+    const grid = document.createElement('div');
+    grid.className = 'dashboard-activity-grid';
+    for (const group of groups) {
+      const block = document.createElement('div');
+      block.className = 'dashboard-activity-block';
+      const head = document.createElement('h4');
+      head.textContent = group.title;
+      block.append(head);
+      const rows = typeof activityRecent === 'function' ? activityRecent({ types: [group.type], limit: 5 }) : [];
+      if (!rows.length) {
+        block.append(dashboardEmpty('Nothing yet.'));
+      } else {
+        const list = document.createElement('ul');
+        list.className = 'dashboard-activity-list';
+        for (const entry of rows) {
+          const item = document.createElement('li');
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'dashboard-activity-item';
+          button.textContent = entry.title || entry.entityId;
+          // Media and events open the person they belong to; a person opens their record.
+          const target = entry.personId || (entry.entityType === 'person' ? entry.entityId : '');
+          if (target && state.people.has(target)) button.addEventListener('click', () => setFocus(target, false));
+          item.append(button);
+          const sub = entry.metadata?.person || entry.metadata?.mediaType || '';
+          if (sub) {
+            const span = document.createElement('span');
+            span.className = 'dashboard-activity-sub';
+            span.textContent = sub;
+            item.append(span);
+          }
+          list.append(item);
+        }
+        block.append(list);
+        // View All: opens the screen that owns this kind of item.
+        const viewAll = document.createElement('button');
+        viewAll.type = 'button';
+        viewAll.className = 'dashboard-viewall';
+        viewAll.textContent = 'View All';
+        viewAll.addEventListener('click', () => dashboardViewAll(group.view));
+        block.append(viewAll);
+      }
+      grid.append(block);
+    }
+    panel.append(grid);
+    return panel;
+  }
+
+  // "View All" leaves the dashboard for the screen that owns those records. The
+  // dashboard has no filter state of its own, so each target opens the screen in
+  // its natural order rather than inventing a filter the other screens do not have.
+  function dashboardViewAll(view) {
+    if (view === 'people' || view === 'people-updated') {
+      const search = document.querySelector('#peopleSearch');
+      search?.focus();
+      showToast('The directory is on the left; it lists everyone in this tree.');
+      return;
+    }
+    if (view === 'events') {
+      const first = state.primaryPersonId && state.people.has(state.primaryPersonId)
+        ? state.primaryPersonId : state.people.keys().next().value;
+      if (first) setFocus(first, false);
+      showToast('Life events are shown on each person\u2019s record.');
+      return;
+    }
+    if (view === 'sources') {
+      if (typeof researchOpenWorkspace === 'function' && state.primaryPersonId) researchOpenWorkspace(state.primaryPersonId);
+      else if (typeof setResearchCentreMode === 'function') { researchTab = 'sources'; setResearchCentreMode(true); }
+      return;
+    }
+    if (view === 'media') {
+      if (typeof setMediaLibraryMode === 'function') setMediaLibraryMode(true);
+      return;
+    }
+  }
+
+  // Research activity: what was actually done, as opposed to what changed.
+  function dashboardResearchActivity() {
+    const panel = dashboardPanel('Recent Research Activity', 'Tasks, backlog moves, brick walls and notable events, newest first.');
+    const rows = typeof activityRecent === 'function' ? activityRecent({ family: 'research', limit: 10 }) : [];
+    if (!rows.length) {
+      panel.append(dashboardEmpty('No research activity yet. Add a task or mark a brick wall and it will appear here.'));
+      return panel;
+    }
+    const list = document.createElement('ul');
+    list.className = 'dashboard-research-list';
+    for (const entry of rows) {
+      const item = document.createElement('li');
+      item.className = 'dashboard-research-item';
+      const label = document.createElement('span');
+      label.className = 'dashboard-research-type';
+      label.textContent = activityTypes[entry.type]?.label || entry.type;
+      const who = document.createElement('button');
+      who.type = 'button';
+      who.className = 'dashboard-activity-item';
+      who.textContent = entry.metadata?.person || entry.title;
+      if (entry.personId && state.people.has(entry.personId)) who.addEventListener('click', () => setFocus(entry.personId, false));
+      item.append(label, who);
+      if (entry.title && entry.title !== entry.metadata?.person) {
+        const detail = document.createElement('span');
+        detail.className = 'dashboard-activity-sub';
+        detail.textContent = entry.title;
+        item.append(detail);
+      }
+      list.append(item);
+    }
+    panel.append(list);
+    return panel;
+  }
+
+  function setTreeWelcomeMode(on) {
+    const changed = state.welcomeMode !== on;
+    state.welcomeMode = on;
+    elements.appShell.classList.toggle('welcome-mode', on);
+    if (changed && !on) render();
+  }
+
   function showTreeWelcome() {
-    state.selectedId = null;
-    state.history = [];
-    state.historyIndex = -1;
-    elements.back.disabled = true;
-    elements.forward.disabled = true;
-    elements.title.textContent = 'Welcome';
-    elements.subtitle.textContent = 'Select a person from the directory to begin.';
+    if (state.reportsMode) setReportsMode(false);
+    if (state.mediaLibraryMode) setMediaLibraryMode(false);
+    if (state.pedigreeMode) setPedigreeMode(false);
+    if (state.mapMode) setMapMode(false);
+    if (state.treeMaintenanceMode) setTreeMaintenanceMode(false);
+    if (administrationModeIsOn()) setAdministrationMode(false);
+    if (favouritesModeIsOn()) setFavouritesMode(false);
+    if (researchCentreModeIsOn()) setResearchCentreMode(false);
+    setTreeWelcomeMode(true);
     renderRoster();
-    if (!state.mapMode) renderTreeWelcome();
-    renderDetails();
+    renderTreeWelcome();
   }
 
   function renderGraph() {
@@ -3166,7 +3470,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         const name = document.createElement('span');
         name.className = 'roster-name';
         name.textContent = person.name;
-        if (isFavourite(person.id)) {
+        if (typeof isFavourite === 'function' && isFavourite(person.id)) {
           button.classList.add('is-favourite');
           const heart = document.createElement('span');
           heart.className = 'roster-favourite';
@@ -3669,6 +3973,16 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
           placeRow.append(placeText);
           const mapButton = makePlaceMapButton(event.place, 'event-place-map');
           if (mapButton) placeRow.append(mapButton);
+          // A notable event shows a star to the right of the map icon, so the
+          // person record makes it visible without opening the Research Centre.
+          if (event.notable) {
+            const star = document.createElement('span');
+            star.className = 'event-notable-star';
+            star.textContent = '★';
+            star.title = 'Notable Event';
+            star.setAttribute('aria-label', 'Notable Event');
+            placeRow.append(star);
+          }
           detail.append(placeRow);
           if (nonPlaceParts.length) {
             const rest = document.createElement('span');
@@ -3677,7 +3991,17 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
             detail.append(rest);
           }
         } else {
-          detail.textContent = nonPlaceParts.join(' · ') || 'Details not recorded';
+          const rest = document.createElement('span');
+          rest.textContent = nonPlaceParts.join(' · ') || 'Details not recorded';
+          if (event.notable) {
+            const star = document.createElement('span');
+            star.className = 'event-notable-star';
+            star.textContent = '★';
+            star.title = 'Notable Event';
+            star.setAttribute('aria-label', 'Notable Event');
+            rest.append(' ', star);
+          }
+          detail.append(rest);
         }
         body.append(label, detail);
         const sourceIds = [...new Set(event.sources)];
@@ -3802,8 +4126,16 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
 
   function showPrimaryPersonRelationshipMap() {
     if (!state.people.has(state.primaryPersonId)) return;
+    // The Home Person button is in the top bar, which stays visible over the
+    // full-page views. Each of those hides the whole app shell, so leaving it
+    // open would show the tree behind a page that is still covering it.
+    if (favouritesModeIsOn()) setFavouritesMode(false);
+    if (researchCentreModeIsOn()) setResearchCentreMode(false);
     if (state.mediaLibraryMode) setMediaLibraryMode(false);
     if (state.reportsMode) setReportsMode(false);
+    if (state.treeMaintenanceMode) setTreeMaintenanceMode(false);
+    setAdministrationMode(false);
+    if (state.pedigreeMode) setPedigreeMode(false);
     if (state.mapMode) setMapMode(false);
     setFocus(state.primaryPersonId);
   }
@@ -4204,6 +4536,10 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const title = document.createElement('h2'); title.textContent = person.name;
     const life = document.createElement('p'); life.className = 'detail-life'; life.textContent = lifespan(person);
     const id = document.createElement('span'); id.className = 'detail-id'; id.textContent = `GEDCOM @${person.id}@`;
+    // The Research Score sits with the lifespan and the GEDCOM id, and opens that
+    // person's Research Centre workspace when clicked. The id element is not in
+    // the document yet, so the badge joins the hero beside it below.
+    const scoreBadge = typeof researchScoreBadge === 'function' ? researchScoreBadge(person.id) : null;
     const portraitRow = document.createElement('div');
     portraitRow.className = 'detail-portrait-row';
     portraitRow.append(monogram);
@@ -4230,6 +4566,12 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       portraitRow.append(countryList);
     }
     hero.append(portraitRow, kicker, title, life, id);
+    if (scoreBadge) {
+      const scoreRow = document.createElement('div');
+      scoreRow.className = 'detail-score-row';
+      scoreRow.append(id, scoreBadge);
+      hero.append(scoreRow);
+    }
     const personActions = document.createElement('div');
     personActions.className = 'person-action-row';
     const iconButton = (icon, text, className = 'research-button') => {
@@ -4254,7 +4596,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     personActions.append(primaryPersonButton);
     // Add to / Remove from favourites, beside the primary-person button and in
     // the same button style. The label changes with the person's state.
-    const favourite = isFavourite(person.id);
+    const favourite = typeof isFavourite === 'function' && isFavourite(person.id);
     const favouriteButton = makeButton('', `research-button favourite-toggle${favourite ? ' is-favourite' : ''}`);
     favouriteButton.type = 'button';
     favouriteButton.dataset.favouriteToggle = person.id;
@@ -4266,6 +4608,20 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     favouriteLabel.textContent = favourite ? 'Remove Favourite' : 'Add to Favourites';
     favouriteButton.append(favouriteLabel);
     personActions.append(favouriteButton);
+    // Add to / Remove from the research backlog, in the same button style. The
+    // research record is kept by id only, so nothing is copied from this person.
+    const inResearchBacklog = typeof researchIsInBacklog === 'function' && researchIsInBacklog(person.id);
+    const researchBacklogButton = makeButton('', `research-button research-backlog-toggle${inResearchBacklog ? ' is-in-backlog' : ''}`);
+    researchBacklogButton.type = 'button';
+    researchBacklogButton.dataset.researchBacklogToggle = person.id;
+    researchBacklogButton.setAttribute('aria-pressed', String(inResearchBacklog));
+    researchBacklogButton.title = inResearchBacklog ? 'Remove this person from the research backlog' : 'Add this person to the research backlog';
+    researchBacklogButton.append(createButtonIcon('book'));
+    const researchBacklogLabel = document.createElement('span');
+    researchBacklogLabel.className = 'research-backlog-toggle-label';
+    researchBacklogLabel.textContent = inResearchBacklog ? 'Remove From Research Backlog' : 'Add To Research Backlog';
+    researchBacklogButton.append(researchBacklogLabel);
+    personActions.append(researchBacklogButton);
     const printButton = iconButton('print', 'Print record');
     printButton.dataset.printPerson = person.id;
     printButton.title = 'Print this person record on A4 (attached media is left out)';
@@ -4276,13 +4632,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     saveRecordButton.hidden = !state.gedcomDirty;
     saveRecordButton.disabled = state.gedcomSaving;
     personActions.append(saveRecordButton);
-    if (isRecordedDeceased(person)) {
-      const researchButton = iconButton('search', 'Search Public Records');
-      researchButton.dataset.publicRecordsSearch = person.id;
-      researchButton.title = 'Search public record services for this person';
-      researchButton.setAttribute('aria-label', 'Search Public Records');
-      personActions.append(researchButton);
-    }
+    // Searching external records now lives in the Research Centre, which
+    // recommends the same services from one source library.
     const deletePersonButton = iconButton('trash', 'Delete person', 'research-button person-delete-button');
     deletePersonButton.dataset.deletePerson = person.id;
     deletePersonButton.disabled = state.people.size < 2 || state.gedcomSaving;
@@ -4298,6 +4649,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     for (const [label, items] of relationshipGroups(person)) addRelationGroup(relationSection.body, label, items);
     elements.details.append(relationSection.wrapper);
     elements.details.append(renderEvents(person));
+    const journal = renderResearchJournal(person);
+    if (journal) elements.details.append(journal);
     const media = renderMedia(person);
     if (media) elements.details.append(media);
     // The hero (card image, birth country, name, action buttons) is a fixed
@@ -4307,6 +4660,184 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     scroll.className = 'details-scroll';
     while (elements.details.childNodes.length > 1) scroll.append(elements.details.childNodes[1]);
     elements.details.append(scroll);
+  }
+
+  // ---------- Research journal (work already done) ----------
+  // Deliberately separate from Research Tasks, which record work still to do.
+  // Entries live in the journal store, not the GEDCOM; this section only reads it.
+  function renderResearchJournal(person) {
+    if (typeof journalEntries !== 'function') return null;
+    const entries = journalEntries(person.id);
+    const hypotheses = typeof hypothesesFor === 'function' ? hypothesesFor(person.id) : [];
+    const journalSection = section(`Research Journal${entries.length ? ` (${entries.length})` : ''}`);
+    const toolbar = document.createElement('div');
+    toolbar.className = 'journal-toolbar';
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'detail-action-button journal-add';
+    add.textContent = '+ Add journal entry';
+    add.addEventListener('click', () => openJournalEntryEditor(person.id, null));
+    // A hypothesis is a theory, so it gets its own action beside the journal entry.
+    const addHypothesis = document.createElement('button');
+    addHypothesis.type = 'button';
+    addHypothesis.className = 'detail-action-button journal-add';
+    addHypothesis.textContent = '+ Add hypothesis';
+    addHypothesis.addEventListener('click', () => openHypothesisEditor(person.id, null));
+    toolbar.append(add, addHypothesis);
+    // Search and type filter work on the entries already loaded for this person.
+    if (entries.length > 2) {
+      const search = document.createElement('input');
+      search.type = 'search';
+      search.className = 'journal-search';
+      search.placeholder = 'Search entries';
+      search.setAttribute('aria-label', 'Search journal entries');
+      const filter = document.createElement('select');
+      filter.className = 'journal-filter';
+      filter.setAttribute('aria-label', 'Filter by entry type');
+      filter.append(new Option('All types', ''));
+      for (const type of journalEntryTypes) filter.append(new Option(type.label, type.id));
+      const list = document.createElement('div');
+      list.className = 'journal-list';
+      const paint = () => {
+        const needle = search.value.trim().toLocaleLowerCase();
+        list.replaceChildren();
+        const rows = journalEntries(person.id).filter((entry) => (!filter.value || entry.type === filter.value)
+          && (!needle || `${entry.title} ${entry.notes} ${entry.tags.join(' ')}`.toLocaleLowerCase().includes(needle)));
+        if (!rows.length) list.append(journalEmpty('No entries match.'));
+        for (const entry of rows) list.append(journalEntryRow(person.id, entry));
+      };
+      search.addEventListener('input', paint);
+      filter.addEventListener('change', paint);
+      toolbar.append(search, filter);
+      journalSection.body.append(toolbar, list);
+      for (const entry of entries) list.append(journalEntryRow(person.id, entry));
+      // The initial paint is the unfiltered list; the handlers replace it on change.
+      search.addEventListener('input', () => { if (!search.value && !filter.value) { list.replaceChildren(); for (const entry of entries) list.append(journalEntryRow(person.id, entry)); } });
+    } else {
+      journalSection.body.append(toolbar);
+      const list = document.createElement('div');
+      list.className = 'journal-list';
+      if (!entries.length) list.append(journalEmpty('No research recorded yet. Add an entry to note what you have already checked.'));
+      for (const entry of entries) list.append(journalEntryRow(person.id, entry));
+      journalSection.body.append(list);
+    }
+    // Hypotheses sit under the journal: theories, not findings.
+    {
+      const hypHead = document.createElement('h4');
+      hypHead.className = 'journal-subhead';
+      hypHead.textContent = `Hypotheses${hypotheses.length ? ` (${hypotheses.length})` : ''}`;
+      journalSection.body.append(hypHead);
+      const hypList = document.createElement('div');
+      hypList.className = 'journal-list';
+      if (!hypotheses.length) hypList.append(journalEmpty('No hypotheses recorded for this person yet.'));
+      for (const hypothesis of hypotheses) hypList.append(hypothesisRow(person.id, hypothesis));
+      journalSection.body.append(hypList);
+    }
+    return journalSection.wrapper;
+  }
+
+  function journalEmpty(text) {
+    const p = document.createElement('p');
+    p.className = 'journal-empty';
+    p.textContent = text;
+    return p;
+  }
+
+  function journalEntryRow(personId, entry) {
+    const row = document.createElement('article');
+    row.className = 'journal-entry';
+    const head = document.createElement('div');
+    head.className = 'journal-entry-head';
+    const date = document.createElement('span');
+    date.className = 'journal-entry-date';
+    date.textContent = entry.date || '';
+    const type = document.createElement('span');
+    type.className = 'journal-entry-type';
+    type.textContent = (journalEntryTypes.find((item) => item.id === entry.type) || {}).label || entry.type;
+    head.append(date, type);
+    if (entry.title) {
+      const title = document.createElement('strong');
+      title.className = 'journal-entry-title';
+      title.textContent = entry.title;
+      head.append(title);
+    }
+    const actions = document.createElement('span');
+    actions.className = 'journal-entry-actions';
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'journal-mini-button';
+    edit.textContent = 'Edit';
+    edit.addEventListener('click', () => openJournalEntryEditor(personId, entry));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'journal-mini-button is-danger';
+    remove.textContent = 'Delete';
+    remove.addEventListener('click', () => {
+      if (journalDeleteEntry(personId, entry.id)) { renderDetails(); showToast('Journal entry deleted.'); }
+    });
+    actions.append(edit, remove);
+    head.append(actions);
+    row.append(head);
+    if (entry.notes) {
+      const notes = document.createElement('p');
+      notes.className = 'journal-entry-notes';
+      notes.textContent = entry.notes;
+      row.append(notes);
+    }
+    if (entry.tags.length) {
+      const tags = document.createElement('div');
+      tags.className = 'journal-tags';
+      for (const tag of entry.tags) {
+        const chip = document.createElement('span');
+        chip.className = 'journal-tag';
+        chip.textContent = tag;
+        tags.append(chip);
+      }
+      row.append(tags);
+    }
+    return row;
+  }
+
+  function hypothesisRow(personId, hypothesis) {
+    const row = document.createElement('article');
+    row.className = 'journal-entry hypothesis-row';
+    const head = document.createElement('div');
+    head.className = 'journal-entry-head';
+    const status = document.createElement('span');
+    status.className = `hypothesis-status is-${hypothesis.status}`;
+    status.textContent = (hypothesisStatuses.find((item) => item.id === hypothesis.status) || {}).label || hypothesis.status;
+    const title = document.createElement('strong');
+    title.className = 'journal-entry-title';
+    title.textContent = hypothesis.title;
+    head.append(status, title);
+    const actions = document.createElement('span');
+    actions.className = 'journal-entry-actions';
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'journal-mini-button';
+    edit.textContent = 'Edit';
+    edit.addEventListener('click', () => openHypothesisEditor(personId, hypothesis));
+    actions.append(edit);
+    head.append(actions);
+    row.append(head);
+    // Confidence as a bar, so a number is readable at a glance.
+    const bar = document.createElement('div');
+    bar.className = 'hypothesis-confidence';
+    const fill = document.createElement('span');
+    fill.className = 'hypothesis-confidence-fill';
+    fill.style.width = `${hypothesis.confidence}%`;
+    const label = document.createElement('span');
+    label.className = 'hypothesis-confidence-label';
+    label.textContent = `${hypothesis.confidence}% confidence`;
+    bar.append(fill, label);
+    row.append(bar);
+    if (hypothesis.description) {
+      const text = document.createElement('p');
+      text.className = 'journal-entry-notes';
+      text.textContent = hypothesis.description;
+      row.append(text);
+    }
+    return row;
   }
 
   function renderMedia(person) {
@@ -4593,6 +5124,12 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       const entry = ensureEntry(relativePath);
       if (entry && !entry.file) entry.file = file;
     }
+    // Launcher media includes unlinked files too, not just GEDCOM attachments.
+    const indexedFiles = new Set();
+    for (const files of state.mediaIndex?.byName.values() || []) {
+      for (const file of files) indexedFiles.add(file);
+    }
+    for (const file of indexedFiles) ensureEntry(state.mediaRelativePaths.get(file) || file.name);
     for (const record of state.gedcomRecords) {
       const paths = new Set();
       for (const line of record.lines.slice(1)) {
@@ -4669,8 +5206,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
 
   // Shows or clears the spinner inside the Scan faces button. The label keeps
   // naming what is happening, because the button stays on screen throughout.
-  function setMediaScanButtonState(running, label) {
-    const button = document.querySelector('#mediaLibraryScanButton');
+  function setMediaScanButtonState(running, label, button = document.querySelector('#mediaLibraryScanButton')) {
     if (!button) return;
     button.disabled = running;
     button.classList.toggle('is-scanning', running);
@@ -4683,24 +5219,38 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     } else setButtonContent(button, 'scanFace', 'Scan faces');
   }
 
-  // Scans only the media files currently listed in the library — the same
-  // filtered/sorted set the cards are drawn from — then opens the results screen
-  // where the user applies the Portrait classification.
-  async function scanMediaFaces() {
+  // The library scans its filtered list; Maintenance scans the entire folder.
+  // Both share the same review step before applying Portrait classifications.
+  async function scanMediaFaces({ allMedia = false, button } = {}) {
     if (state.mediaFaceScanRunning) return;
     const scanner = window.KinshipFaceScan;
     if (!scanner?.isAvailable()) {
       showToast('Face scanning is not available in this browser.');
       return;
     }
-    const images = visibleMediaLibraryEntries().filter((entry) => entry.file && isImageFile(entry.file));
+    if (allMedia) {
+      state.mediaFaceScanRunning = true;
+      setMediaScanButtonState(true, 'Reading media folder…', button);
+      try {
+        await refreshMediaFolderForScan();
+      } catch (error) {
+        console.error('Media folder face scan failed:', error);
+        showToast(`Face scan could not start: ${error.message || error}`);
+        return;
+      } finally {
+        state.mediaFaceScanRunning = false;
+        setMediaScanButtonState(false, '', button);
+      }
+    }
+    const entries = allMedia ? getMediaLibraryEntries() : visibleMediaLibraryEntries();
+    const images = entries.filter((entry) => entry.file && isImageFile(entry.file));
     if (!images.length) {
-      showToast('No images in the current list to scan.');
+      showToast(allMedia ? 'No images in the media folder to scan.' : 'No images in the current list to scan.');
       return;
     }
     state.mediaFaceScanRunning = true;
     if (!state.mediaFaceAnalysis) state.mediaFaceAnalysis = loadMediaFaceAnalysis();
-    setMediaScanButtonState(true, 'Loading model…');
+    setMediaScanButtonState(true, 'Loading model…', button);
     let scanned = 0;
     // Results collected here and only committed to the cache once the run
     // completes, so a model failure never leaves half-scanned entries behind.
@@ -4711,7 +5261,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       // One initialisation covers every image; a missing or broken model aborts
       // before any image is scanned.
       await scanner.initialise();
-      setMediaScanButtonState(true, `Scanning 0/${images.length}`);
+      setMediaScanButtonState(true, `Scanning 0/${images.length}`, button);
       for (const entry of images) {
         // An explicit Scan faces run always rechecks the files in view. Cached
         // zero-face results must never make a later click appear successful
@@ -4729,14 +5279,14 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
           }
         }
         scanned += 1;
-        setMediaScanButtonState(true, `Scanning ${scanned}/${images.length}`);
+        setMediaScanButtonState(true, `Scanning ${scanned}/${images.length}`, button);
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
     } catch (error) {
       failure = error;
     } finally {
       state.mediaFaceScanRunning = false;
-      setMediaScanButtonState(false);
+      setMediaScanButtonState(false, '', button);
     }
     if (failure) {
       const modelFailed = failure.code === 'FACE_MODEL_LOAD_FAILED';
@@ -5628,9 +6178,14 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   }
 
   function render() {
+    if (state.welcomeMode) { renderTreeWelcome(); return; }
     if (state.reportsMode) renderReports();
     const person = state.people.get(state.selectedId);
-    if (!person) { logoPersonId = null; return; }
+    if (!person) {
+      logoPersonId = null;
+      if (state.people.size && !state.mapMode) renderTreeWelcome();
+      return;
+    }
     if (person.id !== logoPersonId) { logoPersonId = person.id; spinBrandMark(); }
     elements.title.textContent = person.name;
     const birth = person.events.find((event) => event.type === 'BIRT');
@@ -5763,6 +6318,10 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     // Check media folder: a magnifier over a folder.
     checkFolder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="11" cy="12" r="2.5"/><path d="M13 14l3 3"/>',
     book: '<path d="M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2z"/><path d="M4 20a2 2 0 0 0 2 1h13v-3"/><path d="M9 8h6"/>',
+    // Research Centre on a page: an open book with a magnifier over it.
+    research: '<path d="M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2z"/><path d="M4 20a2 2 0 0 0 2 1h13v-3"/><circle cx="12.5" cy="13" r="2.6"/><path d="M14.4 14.9l2.1 2.1"/>',
+    // The app's home mark, for the Home Person button.
+    home: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5.5h4V20"/>',
     // Attachment type icons: a word processing page with a W, a browser window
     // with its address bar, and a generic document page.
     wordDoc: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M9.5 17l1.2-4.5 1.1 3.2 1.2-3.2 1.2 4.5"/>',
@@ -5821,8 +6380,11 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const map = on ? getMapInstance() : mapInstance;
     if (on && !map) { showToast('The map component could not be loaded.'); return; }
     if (on) {
+      setTreeWelcomeMode(false);
       setTreeMaintenanceMode(false);
+      setAdministrationMode(false);
       if (favouritesModeIsOn()) setFavouritesMode(false);
+      if (researchCentreModeIsOn()) setResearchCentreMode(false);
       // Coming from Reports or the Media library, the hidden main panel
       // reappears with its tree layout.
       elements.viewport.hidden = false;
@@ -5849,8 +6411,11 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
 
   function setReportsMode(on) {
     if (on && !state.people.size) return;
+    if (on) setTreeWelcomeMode(false);
     if (on) setTreeMaintenanceMode(false);
+    if (on) setAdministrationMode(false);
     if (on && favouritesModeIsOn()) setFavouritesMode(false);
+    if (on && researchCentreModeIsOn()) setResearchCentreMode(false);
     state.reportsMode = on;
     if (on && state.mediaLibraryMode) {
       state.mediaLibraryMode = false;
@@ -5870,8 +6435,11 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
 
   function setMediaLibraryMode(on) {
     if (on && !state.people.size && !(state.folderMediaFiles && state.folderMediaFiles.size)) return;
+    if (on) setTreeWelcomeMode(false);
     if (on) setTreeMaintenanceMode(false);
     if (on && favouritesModeIsOn()) setFavouritesMode(false);
+    if (on && researchCentreModeIsOn()) setResearchCentreMode(false);
+    if (on) setAdministrationMode(false);
     if (!on) {
       clearTimeout(state.mediaLibrarySearchDebounce);
       state.mediaLibrarySearchDebounce = 0;
@@ -5910,9 +6478,15 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       return;
     }
     if (on) {
+      setTreeWelcomeMode(false);
       if (state.reportsMode) setReportsMode(false);
       if (state.mediaLibraryMode) setMediaLibraryMode(false);
       if (state.mapMode) setMapMode(false);
+      // Administration is not a full-page view, so closing the others above does
+      // not touch it. Leaving it open was the navigation bug: its mode class and
+      // hidden heading/footer stayed on the shared main panel, so this dashboard
+      // was written into a panel whose layout still belonged to Administration.
+      if (administrationModeIsOn()) setAdministrationMode(false);
       elements.appShell.hidden = false;
     }
     state.treeMaintenanceMode = Boolean(on);
@@ -5999,7 +6573,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const name = document.createElement('div');
     name.className = 'pedigree-card-name';
     name.textContent = person.name;
-    if (isFavourite(person.id)) {
+    if (typeof isFavourite === 'function' && isFavourite(person.id)) {
       // A small heart marks a favourited person wherever their card appears.
       const heart = document.createElement('span');
       heart.className = 'pedigree-card-favourite';
@@ -6181,6 +6755,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
 
   function setPedigreeMode(on) {
     if (on && !state.people.size) return;
+    if (on) setTreeWelcomeMode(false);
     state.pedigreeMode = on;
     if (on) {
       if (state.mediaLibraryMode) setMediaLibraryMode(false);
@@ -6188,7 +6763,9 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       if (state.mapMode) setMapMode(false);
       // The pedigree is drawn inside the viewport, so the dashboard must stand down.
       setTreeMaintenanceMode(false);
+      setAdministrationMode(false);
       if (favouritesModeIsOn()) setFavouritesMode(false);
+      if (researchCentreModeIsOn()) setResearchCentreMode(false);
       // Coming from Reports or the Media library, the hidden main panel
       // reappears with its tree layout.
       elements.viewport.hidden = false;
@@ -6231,6 +6808,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const select = document.querySelector('#viewSwitch');
     if (!select) return;
     if (favouritesModeIsOn()) { select.value = 'favourites'; return; }
+    if (researchCentreModeIsOn()) { select.value = 'research'; return; }
     select.value = state.mediaLibraryMode ? 'media' : state.reportsMode ? 'reports' : state.pedigreeMode ? 'pedigree' : state.mapMode ? 'map' : 'tree';
   }
 
@@ -6925,8 +7503,58 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     { key: 'PROB', label: 'Probate', tag: 'PROB', descLabel: 'Court / will details', mode: 'value' },
     { key: 'WILL', label: 'Will', tag: 'WILL', descLabel: 'Bequest / notes', mode: 'value' },
     { key: 'SSN', label: 'Social Security Number', tag: 'SSN', descLabel: 'Number', mode: 'value' },
+    // Biography is a life story, not a single note line: it is stored as an EVEN
+    // with a TYPE, an optional TITL headline and a long CONT-split NOTE (see
+    // biographyEventLines). The editor shows a multi-line text area for it.
+    { key: 'BIO', label: 'Biography', tag: 'EVEN', type: 'Biography', descLabel: 'Biography', mode: 'longtext' },
+    // Honours and awards have no standard GEDCOM tag, so they are typed EVENs.
+    { key: 'AWARD', label: 'Award/Certificate/Honour/Medal', tag: 'EVEN', type: 'Award/Certificate/Honour/Medal', descLabel: 'Description', mode: 'value' },
     { key: 'OTHER', label: 'Other', tag: 'EVEN', custom: true, descLabel: 'Description / notes', mode: 'value' }
   ];
+
+  // The extra GEDCOM subfields each event type can hold, on top of the fields
+  // every event shares (date, place, description, sources, media). Used only by
+  // the type-change preview: a typed EVEN (Military, Award, Other) keeps extra
+  // 2-level tags such as REGI, RANK or _SERN, which the editor does not show but
+  // the GEDCOM may carry. A target type that can hold the same tag keeps it.
+  // TITL is deliberately absent: the dialog shows the value as the Description
+  // unless the event is a Biography, so it is never reported as lost data.
+  const lifeEventExtraFields = {
+    MILT: ['REGI', 'RANK', '_SERN'],
+    MARR: ['TYPE'],
+    DIV: ['TYPE']
+  };
+  const lifeEventTypeLabel = (config) => (config ? config.label : 'this event');
+  const lifeEventExtraFieldsFor = (config) => (config ? lifeEventExtraFields[config.key] || [] : []);
+
+  // Works out what a change of type keeps, drops and adds. Shared fields are
+  // always kept; a field only the old type supports is lost, and a field only
+  // the new type supports is offered as an empty addition.
+  function lifeEventTypeChangeSummary(fromConfig, toConfig) {
+    const fromExtras = lifeEventExtraFieldsFor(fromConfig);
+    const toExtras = lifeEventExtraFieldsFor(toConfig);
+    const fromCustom = Boolean(fromConfig?.custom);
+    const toCustom = Boolean(toConfig?.custom);
+    const common = ['Date', 'Place', 'Description', 'Sources', 'Attachments'];
+    if (fromConfig?.tag === 'MARR' || toConfig?.tag === 'MARR') common.push('Marriage type');
+    const preserved = [...common];
+    // The description and its storage differ between a note event and a value
+    // event, but the text itself is carried across, so it is never listed as lost.
+    if (fromCustom || toCustom) preserved.push('Event name');
+    const removed = fromExtras.filter((tag) => !toExtras.includes(tag)).map((tag) => lifeEventExtraFieldLabel(tag));
+    const added = toExtras.filter((tag) => !fromExtras.includes(tag)).map((tag) => lifeEventExtraFieldLabel(tag));
+    return {
+      same: Boolean(fromConfig && toConfig && fromConfig.key === toConfig.key),
+      familyChanged: Boolean(fromConfig?.family) !== Boolean(toConfig?.family),
+      preserved,
+      removed,
+      added
+    };
+  }
+
+  function lifeEventExtraFieldLabel(tag) {
+    return ({ REGI: 'Regiment', RANK: 'Rank', _SERN: 'Service number', TITL: 'Title', TYPE: 'Type detail' })[tag] || tag;
+  }
 
   function lifeEventConfigFor(event) {
     if (event.familyId) return lifeEventTypes.find((entry) => entry.family && entry.tag === event.type);
@@ -6943,6 +7571,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     dialog: document.querySelector('#lifeEventDialog'),
     title: document.querySelector('#lifeEventTitle'),
     type: document.querySelector('#lifeEventType'),
+    typeHint: document.querySelector('#lifeEventTypeHint'),
+    typeChange: document.querySelector('#lifeEventTypeChange'),
     customField: document.querySelector('#lifeEventCustomTypeField'),
     custom: document.querySelector('#lifeEventCustomType'),
     date: document.querySelector('#lifeEventDate'),
@@ -6951,6 +7581,13 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     descLabel: document.querySelector('#lifeEventDescriptionLabel'),
     descField: document.querySelector('#lifeEventDescriptionField'),
     desc: document.querySelector('#lifeEventDescription'),
+    // Long-text events (Biography) use these instead of the single-line desc.
+    longTextField: document.querySelector('#lifeEventLongTextField'),
+    longTextLabel: document.querySelector('#lifeEventLongTextLabel'),
+    longText: document.querySelector('#lifeEventLongText'),
+    titleField: document.querySelector('#lifeEventTitleField'),
+    titleLabel: document.querySelector('#lifeEventTitleLabel'),
+    titleText: document.querySelector('#lifeEventTitleText'),
     spouseField: document.querySelector('#lifeEventSpouseField'),
     spouse: document.querySelector('#lifeEventSpouse'),
     newGivenField: document.querySelector('#lifeEventNewSpouseGivenField'),
@@ -6961,6 +7598,11 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     marriageType: document.querySelector('#lifeEventMarriageType'),
     error: document.querySelector('#lifeEventError'),
     remove: document.querySelector('#lifeEventDelete'),
+    notable: document.querySelector('#lifeEventNotable'),
+    notableHint: document.querySelector('#lifeEventNotableHint'),
+    typeChangeDialog: document.querySelector('#lifeEventTypeChangeDialog'),
+    typeChangeSummary: document.querySelector('#lifeEventTypeChangeSummary'),
+    typeChangeConfirm: document.querySelector('#lifeEventTypeChangeContinue'),
     submit: document.querySelector('#lifeEventForm button[type="submit"]'),
     mediaHeading: document.querySelector('#lifeEventMediaHeading'),
     mediaAdd: document.querySelector('#lifeEventMediaAdd'),
@@ -7446,6 +8088,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const pending = state.pendingLifeEvent;
     const fields = lifeEventFields();
     if (!pending || pending.saving) return;
+    // The star is a button; its pressed state is the source of truth.
+    pending.notable = Boolean(fields.notable?.getAttribute?.('aria-pressed') === 'true');
     const citations = collectLifeEventCitations();
     if (citations.error) {
       fields.error.textContent = citations.error;
@@ -7469,6 +8113,23 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     }
   }
 
+  // The Notable star: a toggle button whose aria-pressed state is the value.
+  // Filled star when on, hollow star when off; the label stays put so the button
+  // never changes width and the row stays aligned.
+  function syncLifeEventNotable(on) {
+    const fields = lifeEventFields();
+    const star = fields.notable;
+    if (!star) return;
+    star.setAttribute('aria-pressed', on ? 'true' : 'false');
+    star.classList.toggle('is-on', Boolean(on));
+    const glyph = star.querySelector('.life-event-notable-star');
+    if (glyph) glyph.textContent = on ? '★' : '☆';
+  }
+
+  function lifeEventNotableOn() {
+    return lifeEventFields().notable?.getAttribute?.('aria-pressed') === 'true';
+  }
+
   function syncNewSpouseFields() {
     const fields = lifeEventFields();
     const isNew = !fields.spouseField.hidden && !fields.spouse.disabled && fields.spouse.value === '';
@@ -7476,10 +8137,148 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     fields.newSurnameField.hidden = !isNew;
   }
 
+  // A live one-line warning under the type selector while editing an existing
+  // event, so the loss is visible before Save is even pressed.
+  function syncLifeEventTypeChangeNote() {
+    const pending = state.pendingLifeEvent;
+    const fields = lifeEventFields();
+    if (!fields.typeChange) return;
+    if (!pending || pending.ordinal === null || pending.typeChangeConfirmed) { fields.typeChange.hidden = true; fields.typeChange.textContent = ''; return; }
+    const target = lifeEventTypes.find((entry) => entry.key === fields.type.value) || null;
+    const original = pending.originalConfig || null;
+    const summary = lifeEventTypeChangeSummary(original, target);
+    if (!target || summary.same || summary.familyChanged) { fields.typeChange.hidden = true; fields.typeChange.textContent = ''; return; }
+    fields.typeChange.hidden = false;
+    fields.typeChange.textContent = summary.removed.length
+      ? `Changing to ${target.label} will remove: ${summary.removed.join(', ')}. You will be asked to confirm before saving.`
+      : `Changing to ${target.label} keeps all the data this event holds. You will be asked to confirm before saving.`;
+  }
+
+  // Renders the Event Type Change Summary and resolves with true (Continue) or
+  // false (Cancel). Nothing is written until the user confirms.
+  function confirmLifeEventTypeChange(fromConfig, toConfig, summary) {
+    const fields = lifeEventFields();
+    const dialog = fields.typeChangeDialog;
+    if (!dialog) return Promise.resolve(window.confirm(`Change ${lifeEventTypeLabel(fromConfig)} to ${lifeEventTypeLabel(toConfig)}?`));
+    const list = (heading, values, className, emptyText) => {
+      const block = document.createElement('section');
+      block.className = `life-event-type-change-block ${className}`;
+      const title = document.createElement('h3');
+      title.textContent = heading;
+      const ul = document.createElement('ul');
+      if (values.length) for (const value of values) { const li = document.createElement('li'); li.textContent = value; ul.append(li); }
+      else { const li = document.createElement('li'); li.className = 'is-empty'; li.textContent = emptyText; ul.append(li); }
+      block.append(title, ul);
+      return block;
+    };
+    const heading = document.createElement('p');
+    heading.className = 'life-event-type-change-heading';
+    heading.textContent = `Event Type Change Summary: ${lifeEventTypeLabel(fromConfig)} → ${lifeEventTypeLabel(toConfig)}`;
+    const warning = summary.removed.length
+      ? `The following data will be lost: ${summary.removed.join(', ')}.`
+      : 'No data will be lost by this change.';
+    const warn = document.createElement('p');
+    warn.className = 'life-event-type-change-warning';
+    warn.textContent = warning;
+    fields.typeChangeSummary.replaceChildren(
+      heading,
+      list('Data Preserved', summary.preserved, 'is-preserved', 'Nothing'),
+      list('Data Removed', summary.removed, 'is-removed', 'Nothing — every field is supported by the new type.'),
+      list('New Fields', summary.added, 'is-added', 'The new type adds no extra fields.'),
+      warn
+    );
+    return new Promise((resolve) => {
+      // One resolver only: the dialog's own close event, with the answer carried in
+      // returnValue. Continue sets 'continue' before closing; Cancel and Escape
+      // leave it empty. Two competing resolvers previously raced and could resolve
+      // false after the user had already confirmed, silently discarding the change.
+      const onClose = () => resolve(dialog.returnValue === 'continue');
+      dialog.addEventListener('close', onClose, { once: true });
+      dialog.returnValue = '';
+      showModalFocused(dialog);
+      fields.typeChangeConfirm.focus();
+    });
+  }
+
+  // Rebuilds one event block in GEDCOM lines under a different tag/type, carrying
+  // the shared data (date, place, sources, media) and the description. Subfields
+  // the target type cannot hold are dropped only after the user confirmed.
+  function convertLifeEventBlock(lines, start, fromConfig, toConfig) {
+    const clean = (text) => String(text || '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const end = lifeEventBlockEnd(lines, start);
+    const block = lines.slice(start, end);
+    const first = parseGedcomField(block[0]) || { value: '' };
+    const kept = { DATE: null, PLAC: null, TITL: null, NOTE: [], TYPE: null, citations: [], media: [] };
+    for (let index = 1; index < block.length; index += 1) {
+      const field = parseGedcomField(block[index]);
+      if (!field) continue;
+      if (field.level === 2) {
+        if (['DATE', 'PLAC', 'TITL', 'TYPE'].includes(field.tag)) {
+          if (kept[field.tag] === null) kept[field.tag] = field.value;
+          continue;
+        }
+        if (field.tag === 'NOTE') { kept.NOTE.push(field.value); continue; }
+        if (field.tag === 'SOUR' || field.tag === 'OBJE') {
+          let stop = index + 1;
+          while (stop < block.length && (parseGedcomField(block[stop])?.level ?? 3) > 2) stop += 1;
+          const chunk = block.slice(index, stop);
+          (field.tag === 'SOUR' ? kept.citations : kept.media).push(chunk);
+          index = stop - 1;
+        }
+      }
+    }
+    const keepExtras = new Set(lifeEventExtraFieldsFor(toConfig));
+    const dropExtras = new Set(lifeEventExtraFieldsFor(fromConfig));
+    for (const tag of [...keepExtras]) if (dropExtras.has(tag)) keepExtras.delete(tag);
+    const preservedExtras = [];
+    for (let index = 1; index < block.length; index += 1) {
+      const field = parseGedcomField(block[index]);
+      if (field?.level !== 2) continue;
+      if (!keepExtras.has(field.tag)) continue;
+      preservedExtras.push(block[index]);
+    }
+    // The description: a value event keeps it on the event line, a note event in
+    // NOTE, a long-text event in a long NOTE. The text follows the new type, and
+    // the old prose is never dropped: any text the target's own place cannot hold
+    // is written as a NOTE instead.
+    const lineDesc = clean(first.value);
+    const noteDesc = kept.NOTE.join(' ').trim();
+    const originalDesc = (fromConfig.mode === 'value' ? lineDesc : noteDesc) || lineDesc;
+    const out = [];
+    out.push(`1 ${toConfig.tag}${toConfig.mode === 'value' && originalDesc ? ` ${originalDesc}` : ''}`);
+    // A typed EVEN keeps its TYPE: the target's fixed name (Military Service,
+    // Biography, Award…), or the old custom name when the target is "Other".
+    const typeLine = toConfig.custom ? clean(kept.TYPE) : (toConfig.tag === 'EVEN' ? toConfig.type : '');
+    if (typeLine) out.push(`2 TYPE ${typeLine}`);
+    if (toConfig.mode === 'longtext' && kept.TITL) out.push(`2 TITL ${kept.TITL}`);
+    if (kept.DATE) out.push(`2 DATE ${kept.DATE}`);
+    if (kept.PLAC) out.push(`2 PLAC ${kept.PLAC}`);
+    if (toConfig.mode === 'note' && originalDesc) out.push(`2 NOTE ${originalDesc}`);
+    // Anything the target cannot hold in place — a value event's notes, a note
+    // event's carried-over value — becomes a plain NOTE for the same event.
+    if (toConfig.mode === 'value' && noteDesc) out.push(`2 NOTE ${noteDesc}`);
+    if (toConfig.mode === 'note' && lineDesc && lineDesc !== originalDesc) out.push(`2 NOTE ${lineDesc}`);
+    if (toConfig.mode === 'longtext' && originalDesc) out.push(...longTextNoteLines(originalDesc));
+    // Only extra subfields the target type supports survive.
+    for (const line of preservedExtras) {
+      const field = parseGedcomField(line);
+      if (!field) continue;
+      if (['TITL', 'TYPE'].includes(field.tag)) continue;
+      out.push(line);
+    }
+    out.push(...kept.citations.flat(), ...kept.media.flat());
+    return out;
+  }
+
   function applyLifeEventConfig(config) {
     const fields = lifeEventFields();
+    const longText = config.mode === 'longtext';
     fields.descLabel.textContent = config.descLabel;
-    fields.descField.hidden = Boolean(config.family);
+    // A long-text event (Biography) uses a multi-line area and an optional title,
+    // and keeps place/date available for the dates a life story spans.
+    fields.descField.hidden = Boolean(config.family) || longText;
+    if (fields.longTextField) fields.longTextField.hidden = !longText;
+    if (fields.titleField) fields.titleField.hidden = !longText;
     fields.customField.hidden = !config.custom;
     fields.spouseField.hidden = !config.family;
     fields.marriageTypeField.hidden = config.tag !== 'MARR';
@@ -7549,36 +8348,70 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   function openLifeEventEditor(person, event) {
     const fields = lifeEventFields();
     const editing = Boolean(event);
+    const clearLongText = () => {
+      if (fields.longText) fields.longText.value = '';
+      if (fields.titleText) fields.titleText.value = '';
+    };
     state.pendingLifeEvent = {
       personId: person.id, ordinal: editing ? event.ordinal : null, familyId: event?.familyId || null, original: null,
-      existingMedia: editing ? [...(event.mediaPaths || [])] : [], newMedia: [], linkedMedia: []
+      existingMedia: editing ? [...(event.mediaPaths || [])] : [], newMedia: [], linkedMedia: [], typeChangeConfirmed: false,
+      notable: Boolean(editing && event.notable),
+      // The type the event had when the editor opened. It must be kept separately
+      // from `config`, which the selector overwrites on every change: the type
+      // change is detected by comparing the selection with this original.
+      originalConfig: editing ? lifeEventConfigFor(event) : null
     };
     fields.error.hidden = true;
-    fields.remove.hidden = !editing;
-    fields.remove.textContent = 'Delete event';
+    // Notable Event marker: stored as 2 _NOTABLE Y inside the event block.
+    syncLifeEventNotable(Boolean(editing && event.notable));
     fields.title.textContent = editing ? 'Edit life event' : 'Add life event';
     fields.type.replaceChildren();
+    clearLongText();
     fields.marriageType.value = '';
     fields.newGiven.value = '';
     fields.newSurname.value = '';
     if (editing) {
       const config = lifeEventConfigFor(event);
       state.pendingLifeEvent.config = config;
-      const option = document.createElement('option');
-      option.value = config.key;
-      option.textContent = config.label;
-      fields.type.append(option);
-      fields.type.disabled = true;
+      state.pendingLifeEvent.originalConfig = config;
+      // The type stays editable, so a wrongly chosen type can be corrected. A
+      // family event (Marriage, Divorce) is tied to its family record and is not
+      // offered as a conversion target; it shows its own type only.
+      const typeChoices = config.family ? [config] : [...lifeEventTypes].sort((a, b) => a.label.localeCompare(b.label));
+      for (const choice of typeChoices) {
+        const option = document.createElement('option');
+        option.value = choice.key;
+        option.textContent = choice.label;
+        fields.type.append(option);
+      }
+      fields.type.value = config.key;
+      fields.type.disabled = Boolean(config.family);
+      if (fields.typeHint) {
+        fields.typeHint.hidden = Boolean(config.family);
+        fields.typeHint.textContent = config.family
+          ? ''
+          : 'Changing the event type keeps the date, place, description and attachments. You will be shown any data that would be lost before it is saved.';
+      }
+      syncLifeEventTypeChangeNote();
+      const longText = config.mode === 'longtext';
       const original = {
         date: event.date, place: event.place,
         desc: config.mode === 'value' ? event.value : event.notes.join(' '),
+        // A long-text event keeps its story separately from the one-line note.
+        longText: longText ? event.notes.join('\n') : '',
+        title: longText ? event.title || '' : '',
         custom: config.custom ? event.detail : '',
-        marriageType: config.tag === 'MARR' ? event.detail : ''
+        marriageType: config.tag === 'MARR' ? event.detail : '',
+        notable: Boolean(event.notable)
       };
       state.pendingLifeEvent.original = original;
       fields.date.value = original.date;
       fields.place.value = original.place;
-      fields.desc.value = original.desc;
+      fields.desc.value = longText ? '' : original.desc;
+      if (longText) {
+        if (fields.longText) fields.longText.value = original.longText;
+        if (fields.titleText) fields.titleText.value = original.title;
+      }
       fields.custom.value = original.custom;
       fields.marriageType.value = original.marriageType;
       if (config.family) {
@@ -7598,6 +8431,9 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         fields.type.append(option);
       }
       fields.type.disabled = false;
+      if (fields.typeHint) fields.typeHint.hidden = true;
+      syncLifeEventTypeChangeNote();
+      clearLongText();
       fields.date.value = '';
       fields.place.value = '';
       fields.desc.value = '';
@@ -7765,6 +8601,38 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     if (value) lines.splice(insertAt < 0 ? lifeEventBlockEnd(lines, start) : insertAt, 0, `2 NOTE ${value}`);
   }
 
+  // GEDCOM has no multi-line value: the first line goes on the NOTE and each
+  // further line is a 3 CONT, so a long biography round-trips without losing
+  // its paragraph breaks. An empty line becomes a bare CONT.
+  function longTextNoteLines(text) {
+    const parts = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+    const lines = [`2 NOTE ${parts[0]}`];
+    for (const part of parts.slice(1)) lines.push(part ? `3 CONT ${part}` : '3 CONT');
+    return lines;
+  }
+
+  // Replaces the event's own NOTE (with its CONT lines) with a long-text NOTE,
+  // leaving source-citation NOTEs and every other sub-record alone.
+  function setLifeEventLongNote(lines, start, value) {
+    let index = start + 1;
+    let insertAt = -1;
+    while (index < lifeEventBlockEnd(lines, start)) {
+      const field = parseGedcomField(lines[index]);
+      if (field?.level === 2 && field.tag === 'NOTE' && !field.value.startsWith('@')) {
+        if (insertAt < 0) insertAt = index;
+        let removeTo = index + 1;
+        while (removeTo < lines.length && (parseGedcomField(lines[removeTo])?.level || 0) >= 3) removeTo += 1;
+        lines.splice(index, removeTo - index);
+      } else {
+        index += 1;
+      }
+    }
+    if (value) {
+      const noteLines = longTextNoteLines(value);
+      lines.splice(insertAt < 0 ? lifeEventBlockEnd(lines, start) : insertAt, 0, ...noteLines);
+    }
+  }
+
   async function saveLifeEvent(deleteEvent = false, mediaNames = []) {
     const pending = state.pendingLifeEvent;
     const fields = lifeEventFields();
@@ -7772,17 +8640,53 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const showError = (message) => { fields.error.textContent = message; fields.error.hidden = false; return false; };
     if (!personRecord) return showError('This person record could not be found in the current GEDCOM.');
     const clean = (text) => text.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+    // Editing an existing event: the selector may name a different type now. The
+    // event's original type comes from `originalConfig`, never from `config`,
+    // which the selector has already replaced.
+    const originalConfig = pending.ordinal === null ? null : (pending.originalConfig || lifeEventConfigFor({
+      type: personRecord.events.find((entry) => entry.ordinal === pending.ordinal)?.type
+    }));
+    const selectedConfig = lifeEventTypes.find((entry) => entry.key === fields.type.value) || null;
     const config = pending.ordinal === null
       ? lifeEventTypes.find((entry) => entry.key === fields.type.value) || lifeEventTypes[0]
-      : pending.config;
+      : (selectedConfig || pending.config);
+    const typeChange = pending.ordinal !== null && selectedConfig && selectedConfig.key !== originalConfig?.key;
+    if (typeChange) {
+      const summary = lifeEventTypeChangeSummary(originalConfig, config);
+      // Family events live on a FAM record; a marriage converted to an individual
+      // event (or the reverse) would move records, so it is refused instead.
+      if (summary.familyChanged) {
+        fields.type.value = originalConfig?.key || '';
+        return showError('A marriage or divorce is stored on the family record and cannot be converted to an individual event. Delete it and add the new event instead.');
+      }
+      if (!deleteEvent && !pending.typeChangeConfirmed) {
+        const proceed = await confirmLifeEventTypeChange(originalConfig, config, summary);
+        // Escape / Cancel / backdrop all mean "leave the type alone and save nothing".
+        if (proceed !== true) {
+          // Cancel: the selector goes back to the stored type and nothing is written.
+          fields.type.value = originalConfig?.key || '';
+          state.pendingLifeEvent.config = originalConfig;
+          syncLifeEventTypeChangeNote();
+          return false;
+        }
+        pending.typeChangeConfirmed = true;
+        state.pendingLifeEvent.config = config;
+        // The preview dialog is modal; the editor is not closed, so nothing else changes.
+      }
+    }
     if (deleteEvent) mediaNames = [];
     const citations = deleteEvent ? { lines: [], newSources: [], changed: false } : collectLifeEventCitations();
     if (citations.error) return showError(citations.error);
-    if (config.family) return await saveMarriage(deleteEvent, config, mediaNames, citations);
+    if (config.family && !typeChange) return await saveMarriage(deleteEvent, config, mediaNames, citations);
     const date = clean(fields.date.value);
     const place = clean(fields.place.value);
-    const description = clean(fields.desc.value);
+    const longText = config.mode === 'longtext';
+    // A biography keeps its line breaks; everything else is folded to one line.
+    const longValue = longText ? String(fields.longText?.value || '').replace(/\r\n?/g, '\n').trim() : '';
+    const titleValue = longText ? clean(fields.titleText?.value || '') : '';
+    const description = longText ? '' : clean(fields.desc.value);
     const customType = clean(fields.custom.value);
+    const notable = Boolean(fields.notable?.getAttribute?.('aria-pressed') === 'true');
     const lines = [...personRecord.lines];
 
     if (deleteEvent) {
@@ -7791,20 +8695,60 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       lines.splice(start, lifeEventBlockEnd(lines, start) - start);
     } else if (pending.ordinal === null) {
       if (config.custom && !customType) return showError('Enter a name for this event, such as Census or Probate.');
-      if (!date && !place && !description) return showError('Enter a date, place or description for this event.');
+      if (!date && !place && !description && !longValue) return showError('Enter a date, place or description for this event.');
       const eventLines = [`1 ${config.tag}${config.mode === 'value' && description ? ` ${description}` : ''}`];
-      // Only typed EVEN records (Military, Religious, Other) carry a TYPE; IMMI/EMIG keep their plain standard tags.
+      // Only typed EVEN records (Military, Religious, Biography, Award, Other) carry a TYPE.
       const typeText = config.custom ? customType : config.tag === 'EVEN' ? config.type : '';
       if (typeText) eventLines.push(`2 TYPE ${typeText}`);
+      if (longText && titleValue) eventLines.push(`2 TITL ${titleValue}`);
       if (date) eventLines.push(`2 DATE ${date}`);
       if (place) eventLines.push(`2 PLAC ${place}`);
+      if (notable) eventLines.push('2 _NOTABLE Y');
       if (config.mode === 'note' && description) eventLines.push(`2 NOTE ${description}`);
+      if (longText && longValue) eventLines.push(...longTextNoteLines(longValue));
       lines.push(...eventLines, ...citations.lines, ...eventMediaLines(mediaNames));
     } else {
-      if (config.custom && !customType) return showError('Enter a name for this event, such as Census or Probate.');
+      if (config.custom && !customType && config.key !== 'OTHER') return showError('Enter a name for this event, such as Census or Probate.');
       const start = findLifeEventStart(lines, pending.ordinal);
       if (start < 0) return showError('This event could not be found in the GEDCOM.');
+      // The values the editor opened with. Declared before the conversion branch:
+      // it compares against them, and reading them earlier used to throw a
+      // ReferenceError (temporal dead zone) that silently aborted the conversion.
       const original = pending.original;
+      if (typeChange) {
+        // Rewrite the whole block under the new type, keeping the shared data and
+        // folding in anything the user typed, then apply the edited fields on top.
+        const converted = convertLifeEventBlock(lines, start, originalConfig, config);
+        // Source rows and new media still need saving; the converted block already
+        // carries the existing citations and media, so append only new media.
+        const mediaAlreadyThere = new Set(converted.map((line) => parseGedcomField(line)).filter((field) => field?.tag === 'FILE').map((field) => field.value));
+        const freshMedia = eventMediaLines(mediaNames).filter((line) => {
+          const field = parseGedcomField(line);
+          return !(field?.tag === 'FILE' && mediaAlreadyThere.has(field.value));
+        });
+        lines.splice(start, lifeEventBlockEnd(lines, start) - start, ...converted, ...freshMedia);
+        const newStart = start;
+        if (citations.changed) replaceEventCitations(lines, newStart, citations.lines);
+        if (date !== original.date) setLifeEventSubfield(lines, newStart, 'DATE', date);
+        if (place !== original.place) setLifeEventSubfield(lines, newStart, 'PLAC', place);
+        const newType = lifeEventTypes.find((entry) => entry.key === config.key) || config;
+        if (newType.mode === 'note' && description !== original.desc) setLifeEventNote(lines, newStart, description);
+        if (newType.mode === 'value' && description !== original.desc) {
+          lines[newStart] = `1 ${parseGedcomField(lines[newStart]).tag}${description ? ` ${description}` : ''}`;
+        }
+        if (longText) {
+          if (titleValue !== original.title) setLifeEventSubfield(lines, newStart, 'TITL', titleValue);
+          if (longValue !== original.longText) setLifeEventLongNote(lines, newStart, longValue);
+        }
+        personRecord.lines = lines;
+        commitNewSources(citations.newSources);
+        refreshAfterGedcomMutation(pending.personId);
+        activityEvent(pending.personId, newType.label, { updated: true, eventKey: `${start}` });
+        fields.dialog.close();
+        showToast(`Life event converted to ${newType.label}.${mediaLinkedText(mediaNames)}${sourcesChangedText(citations)}`);
+        return true;
+      }
+      if (config.custom && !customType) return showError('Enter a name for this event, such as Census or Probate.');
       // Only changed fields are written so sources, notes and other sub-records are preserved.
       if (citations.changed) replaceEventCitations(lines, start, citations.lines);
       if (config.mode === 'value' && description !== original.desc) {
@@ -7813,15 +8757,140 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       if (config.custom && customType !== original.custom) setLifeEventSubfield(lines, start, 'TYPE', customType);
       if (date !== original.date) setLifeEventSubfield(lines, start, 'DATE', date);
       if (place !== original.place) setLifeEventSubfield(lines, start, 'PLAC', place);
+    if (notable !== Boolean(original.notable)) setLifeEventSubfield(lines, start, '_NOTABLE', notable ? 'Y' : '');
       if (config.mode === 'note' && description !== original.desc) setLifeEventNote(lines, start, description);
+      if (longText) {
+        if (titleValue !== original.title) setLifeEventSubfield(lines, start, 'TITL', titleValue);
+        if (longValue !== original.longText) setLifeEventLongNote(lines, start, longValue);
+      }
       lines.splice(lifeEventBlockEnd(lines, start), 0, ...eventMediaLines(mediaNames));
     }
     personRecord.lines = lines;
     commitNewSources(citations.newSources);
     refreshAfterGedcomMutation(pending.personId);
+    activityEvent(pending.personId, config.label, {
+      updated: pending.ordinal !== null,
+      eventKey: `${pending.ordinal === null ? 'new' : pending.ordinal}`
+    });
+    // Marking an event notable is a research milestone in its own right.
+    if (notable && typeof activityResearch === 'function') {
+      activityResearch('notable-event-added', pending.personId, config.label);
+    }
+    for (const source of citations.newSources || []) {
+      activitySource({ id: source.id, title: source.title });
+    }
     fields.dialog.close();
     showToast(`${deleteEvent ? 'Life event deleted.' : pending.ordinal === null ? 'Life event added.' : 'Life event updated.'}${mediaLinkedText(mediaNames)}${sourcesChangedText(citations)}`);
     return true;
+  }
+
+  // ---------- Research journal editors ----------
+  // Both editors are simple prompt-free dialogs built on demand, so the person
+  // record stays free of form markup until the user actually adds something.
+  function openJournalEntryEditor(personId, entry) {
+    if (typeof journalEntries !== 'function') return;
+    const dialog = document.querySelector('#journalEntryDialog');
+    if (!dialog) return;
+    const form = dialog.querySelector('form');
+    const editing = Boolean(entry);
+    dialog.querySelector('#journalEntryTitle').textContent = editing ? 'Edit journal entry' : 'Add journal entry';
+    form.querySelector('#journalEntryId').value = entry?.id || journalEntryId();
+    form.querySelector('#journalEntryPerson').value = personId;
+    const type = form.querySelector('#journalEntryType');
+    type.replaceChildren();
+    for (const item of journalEntryTypes) type.append(new Option(item.label, item.id));
+    type.value = entry?.type || 'note';
+    form.querySelector('#journalEntryDate').value = entry?.date || new Date().toISOString().slice(0, 10);
+    form.querySelector('#journalEntryName').value = entry?.title || '';
+    form.querySelector('#journalEntryNotes').value = entry?.notes || '';
+    form.querySelector('#journalEntryTags').value = (entry?.tags || []).join(', ');
+    form.querySelector('#journalEntryError').hidden = true;
+    form.dataset.editing = editing ? 'true' : 'false';
+    dialog.returnValue = '';
+    showModalFocused(dialog);
+  }
+
+  function saveJournalEntryFromForm(event) {
+    event.preventDefault();
+    const form = document.querySelector('#journalEntryDialog form');
+    const personId = form.querySelector('#journalEntryPerson').value;
+    const title = form.querySelector('#journalEntryName').value.trim();
+    const notes = form.querySelector('#journalEntryNotes').value.trim();
+    const errorBox = form.querySelector('#journalEntryError');
+    if (!title && !notes) {
+      errorBox.textContent = 'Enter a title or some notes.';
+      errorBox.hidden = false;
+      return;
+    }
+    const saved = journalSaveEntry(personId, {
+      id: form.querySelector('#journalEntryId').value,
+      personId,
+      date: form.querySelector('#journalEntryDate').value,
+      type: form.querySelector('#journalEntryType').value,
+      title,
+      notes,
+      tags: form.querySelector('#journalEntryTags').value.split(',').map((tag) => tag.trim()).filter(Boolean)
+    });
+    if (!saved) {
+      errorBox.textContent = 'The entry could not be saved.';
+      errorBox.hidden = false;
+      return;
+    }
+    document.querySelector('#journalEntryDialog').close();
+    if (state.selectedId === personId) renderDetails();
+    showToast(form.dataset.editing === 'true' ? 'Journal entry updated.' : 'Journal entry added.');
+  }
+
+  function openHypothesisEditor(personId, hypothesis) {
+    if (typeof hypothesisSave !== 'function') return;
+    const dialog = document.querySelector('#hypothesisDialog');
+    if (!dialog) return;
+    const form = dialog.querySelector('form');
+    dialog.querySelector('#hypothesisTitle').textContent = hypothesis ? 'Edit hypothesis' : 'Add hypothesis';
+    form.querySelector('#hypothesisId').value = hypothesis?.id || hypothesisId();
+    form.querySelector('#hypothesisPerson').value = personId;
+    form.querySelector('#hypothesisName').value = hypothesis?.title || '';
+    form.querySelector('#hypothesisDescription').value = hypothesis?.description || '';
+    form.querySelector('#hypothesisConfidence').value = String(hypothesis?.confidence ?? 50);
+    form.querySelector('#hypothesisSupporting').value = hypothesis?.supporting || '';
+    form.querySelector('#hypothesisContradicting').value = hypothesis?.contradicting || '';
+    const status = form.querySelector('#hypothesisStatus');
+    status.replaceChildren();
+    for (const item of hypothesisStatuses) status.append(new Option(item.label, item.id));
+    status.value = hypothesis?.status || 'open';
+    form.querySelector('#hypothesisError').hidden = true;
+    showModalFocused(dialog);
+  }
+
+  function saveHypothesisFromForm(event) {
+    event.preventDefault();
+    const form = document.querySelector('#hypothesisDialog form');
+    const personId = form.querySelector('#hypothesisPerson').value;
+    const title = form.querySelector('#hypothesisName').value.trim();
+    const errorBox = form.querySelector('#hypothesisError');
+    if (!title) {
+      errorBox.textContent = 'Give the hypothesis a title.';
+      errorBox.hidden = false;
+      return;
+    }
+    const saved = hypothesisSave(personId, {
+      id: form.querySelector('#hypothesisId').value,
+      personId,
+      title,
+      description: form.querySelector('#hypothesisDescription').value.trim(),
+      confidence: Number(form.querySelector('#hypothesisConfidence').value),
+      supporting: form.querySelector('#hypothesisSupporting').value.trim(),
+      contradicting: form.querySelector('#hypothesisContradicting').value.trim(),
+      status: form.querySelector('#hypothesisStatus').value
+    });
+    if (!saved) {
+      errorBox.textContent = 'The hypothesis could not be saved.';
+      errorBox.hidden = false;
+      return;
+    }
+    document.querySelector('#hypothesisDialog').close();
+    if (state.selectedId === personId) renderDetails();
+    showToast('Hypothesis saved.');
   }
 
   function savePersonSummary() {
@@ -7882,11 +8951,17 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     elements.peopleCount.textContent = state.people.size.toLocaleString();
   }
 
-  function refreshAfterGedcomMutation(personId) {
+  function refreshAfterGedcomMutation(personId, { added = false } = {}) {
+    // A person that did not exist before the change is newly added; otherwise the
+    // change is an update. Checked before re-parsing so "added" is accurate.
+    const isNew = !state.people.has(personId);
     reparseGedcomRecords();
     state.history = [];
     state.historyIndex = -1;
     markGedcomDirty();
+    if (state.people.has(personId) && typeof activityPerson === 'function') {
+      activityPerson(personId, { created: added || isNew });
+    }
     setFocus(state.people.has(personId) ? personId : state.people.keys().next().value, true);
   }
 
@@ -9935,6 +11010,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   }
 
   function ensureCreateGedcomWelcomeAction() {
+    // The static welcome markup already has the actions row and the Create
+    // button, so only the inline welcome has to be upgraded here.
     const welcomeButton = elements.canvas.querySelector('.welcome-button');
     if (!welcomeButton || elements.canvas.querySelector('[data-create-gedcom]')) return;
     const actions = document.createElement('div');
@@ -9946,6 +11023,25 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     orLabel.className = 'welcome-or';
     orLabel.textContent = 'or';
     actions.append(welcomeButton, orLabel, createButton);
+  }
+
+  // The welcome screen offers the Research Centre when a tree is open, so the
+  // research plan is one click away from the first screen the app shows. With no
+  // tree the button is still shown, and says what it needs.
+  function ensureResearchWelcomeAction() {
+    const welcome = elements.canvas.querySelector('.welcome-state');
+    if (!welcome || welcome.querySelector('[data-open-research-centre]')) return;
+    const button = makeButton('', 'button button-secondary welcome-research');
+    button.dataset.openResearchCentre = 'true';
+    setButtonContent(button, 'research', 'Go to Research Centre');
+    button.title = state.people.size
+      ? 'Open the Research Centre for this tree'
+      : 'Open the Research Centre once a GEDCOM is open';
+    // Sit beside the other welcome actions when they exist, otherwise below the
+    // note, so the button never lands inside the action row's grid of buttons.
+    const note = welcome.querySelector('.welcome-note');
+    if (note) note.before(button);
+    else welcome.append(button);
   }
 
   async function loadGedcomFile(file, { source = 'file', handle = null } = {}) {
@@ -10135,6 +11231,9 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     promptForMediaFolder();
   });
   ensureCreateGedcomWelcomeAction();
+  // The first welcome screen (before any tree is opened) offers the Research
+  // Centre too, beside the note explaining what opening a GEDCOM does.
+  ensureResearchWelcomeAction();
 
   function showNewGedcomNotice() {
     const notice = document.querySelector('#newGedcomNotice');
@@ -10235,11 +11334,14 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   });
 
   elements.clear.addEventListener('click', () => {
+    setTreeWelcomeMode(false);
     if (state.mediaLibraryMode) setMediaLibraryMode(false);
     if (state.mapMode) setMapMode(false);
     if (state.reportsMode) setReportsMode(false);
     if (state.treeMaintenanceMode) setTreeMaintenanceMode(false);
     if (favouritesModeIsOn()) setFavouritesMode(false);
+    if (researchCentreModeIsOn()) setResearchCentreMode(false);
+    setAdministrationMode(false);
     elements.mapViewButton.disabled = true;
     elements.reportsButton.disabled = true;
     elements.mediaLibraryButton.disabled = true;
@@ -10276,6 +11378,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     elements.canvas.innerHTML = '<div class="welcome-state"><div class="welcome-art" aria-hidden="true"><span class="orbit orbit-a"></span><span class="orbit orbit-b"></span><span class="welcome-node node-a"></span><span class="welcome-node node-b"></span><span class="welcome-node node-c"></span><span class="welcome-node node-d"></span><span class="welcome-node node-e"></span><span class="welcome-stem stem-a"></span><span class="welcome-stem stem-b"></span><span class="welcome-stem stem-c"></span><span class="welcome-stem stem-d"></span></div><div class="eyebrow">YOUR ARCHIVE, CONNECTED</div><h2>Start with a person.</h2><p>Choose a local GEDCOM file to open its family relationships in this tab.</p><label class="button button-primary welcome-button" for="gedcomInput"><span class="button-plus" aria-hidden="true">+</span> Open GEDCOM</label><span class="welcome-note">Your file is read locally and never uploaded. Saved edits are written back to the file on this device.</span></div>';
     ensureCreateGedcomWelcomeAction();
     ensureDefaultWelcomeAction();
+    ensureResearchWelcomeAction();
     elements.title.textContent = 'A family, in context.'; elements.subtitle.textContent = 'Open a GEDCOM to explore recorded relationships.';
     elements.graphSummary.textContent = 'NO TREE LOADED'; elements.generationLabel.textContent = 'FIVE GENERATIONS';
     state.zoom = 1; elements.canvas.style.zoom = '1'; elements.zoomLabel.textContent = '100%';
@@ -10297,9 +11400,13 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   }
   document.querySelector('#viewSwitch').addEventListener('change', (event) => {
     const mode = event.target.value;
+    setTreeWelcomeMode(false);
     // Leaving the Favourites page is what restores the app shell, so it comes
-    // first whatever the chosen view is.
+    // first whatever the chosen view is. The Research Centre owns the shell the
+    // same way, so it stands down too.
     if (favouritesModeIsOn()) setFavouritesMode(false);
+    if (researchCentreModeIsOn()) setResearchCentreMode(false);
+    setAdministrationMode(false);
     if (mode === 'tree') {
       if (state.pedigreeMode) setPedigreeMode(false);
       if (state.mediaLibraryMode) setMediaLibraryMode(false);
@@ -10331,6 +11438,12 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       if (state.reportsMode) setReportsMode(false);
       if (state.mediaLibraryMode) setMediaLibraryMode(false);
       setFavouritesMode(true);
+    } else if (mode === 'research') {
+      if (state.mapMode) setMapMode(false);
+      if (state.pedigreeMode) setPedigreeMode(false);
+      if (state.reportsMode) setReportsMode(false);
+      if (state.mediaLibraryMode) setMediaLibraryMode(false);
+      setResearchCentreMode(true);
     }
   });
   elements.mapViewButton.addEventListener('click', () => {
@@ -10586,8 +11699,9 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   } catch { }
 
   // Tree Maintenance opens through its own delegated handler in module 19, which
-  // closes the menu itself; a second listener here would close it twice.
-  document.querySelector('#gazetteerTopMenuButton').addEventListener('click', () => setSettingsOpen(false));
+  // closes the menu itself; a second listener here would close it twice. The
+  // Historic City Names List moved under Settings > Administration, so its
+  // menu entry (and the listener this line used to add) is gone.
 
   document.querySelector('#duplicateRelationSelectAll').addEventListener('change', (event) => {
     const checked = event.target.checked;
@@ -10700,6 +11814,33 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   });
   document.querySelector('#mediaLibraryScanButton').addEventListener('click', () => { scanMediaFaces(); });
   document.querySelector('#mediaLibraryProfileReviewButton').addEventListener('click', openProfileImageReview);
+  // Media classification review: approve all, approve the ticked rows, or undo.
+  document.querySelector('#mediaClassificationApplyAll')?.addEventListener('click', () => mediaClassificationApprove(false));
+  document.querySelector('#mediaClassificationApplySelected')?.addEventListener('click', () => mediaClassificationApprove(true));
+  document.querySelector('#mediaClassificationUndo')?.addEventListener('click', () => mediaClassificationRequestUndo());
+  document.querySelector('#mediaClassificationContent')?.addEventListener('change', (event) => {
+    const box = event.target.closest?.('[data-media-classification-select]');
+    if (box) {
+      const path = box.dataset.mediaClassificationSelect;
+      if (box.checked) mediaClassificationReview.selected.add(path);
+      else mediaClassificationReview.selected.delete(path);
+      renderMediaClassificationDialog();
+      return;
+    }
+    // Changing the target classification on a row keeps its checkbox as it was.
+    if (event.target.closest?.('[data-media-classification-target]')) renderMediaClassificationDialog();
+  });
+  // A source name cell expands on click (and on Enter/Space) to show its full text.
+  document.querySelector('#mediaClassificationContent')?.addEventListener('click', (event) => {
+    const cell = event.target.closest?.('[data-media-classification-source]');
+    if (cell) mediaClassificationToggleSource(cell.dataset.mediaClassificationSource);
+  });
+  document.querySelector('#mediaClassificationContent')?.addEventListener('keydown', (event) => {
+    const cell = event.target.closest?.('[data-media-classification-source]');
+    if (!cell || (event.key !== 'Enter' && event.key !== ' ')) return;
+    event.preventDefault();
+    mediaClassificationToggleSource(cell.dataset.mediaClassificationSource);
+  });
   // Card and table are two views of the same filtered, sorted page of files.
   const viewStyleKey = 'kinship-atlas:media-library-view:v1';
   try { if (localStorage.getItem(viewStyleKey) === 'table') state.mediaLibraryView = 'table'; } catch { }
@@ -10776,6 +11917,10 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     if (event.target.closest('button[data-create-gedcom]')) {
       showNewGedcomNotice();
       elements.newGedcomDialog.showModal();
+      return;
+    }
+    if (event.target.closest('button[data-open-research-centre]')) {
+      setResearchCentreMode(true);
       return;
     }
     const shiftButton = event.target.closest('button[data-tree-shift]');
@@ -10859,13 +12004,6 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       state.pendingUploadPersonId = addButton.dataset.addMediaFor;
       elements.mediaUploadInput.accept = 'image/*,.pdf,application/pdf';
       elements.mediaUploadInput.click();
-      return;
-    }
-    const researchButton = event.target.closest('button[data-public-records-search]');
-    if (researchButton) {
-      const person = state.people.get(researchButton.dataset.publicRecordsSearch);
-      if (!person) return;
-      openPublicRecordsDialog(person);
       return;
     }
     const primaryButton = event.target.closest('button[data-primary-media]');
@@ -10959,10 +12097,28 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     state.pendingPersonSummaryId = null;
   });
   const lifeEvent = lifeEventFields();
+  // Confirm inside the loss preview: record the answer on the dialog and close it.
+  // One close listener in confirmLifeEventTypeChange resolves the save from it.
+  lifeEvent.typeChangeConfirm?.addEventListener('click', () => {
+    const dialog = lifeEvent.typeChangeDialog;
+    if (!dialog) return;
+    dialog.returnValue = 'continue';
+    dialog.close();
+  });
+  lifeEvent.notable?.addEventListener('click', () => {
+    syncLifeEventNotable(!lifeEventNotableOn());
+  });
   lifeEvent.type.addEventListener('change', () => {
     const config = lifeEventTypes.find((entry) => entry.key === lifeEvent.type.value) || lifeEventTypes[0];
-    state.pendingLifeEvent.config = config;
+    const pending = state.pendingLifeEvent;
+    if (pending) {
+      // A new selection invalidates an earlier confirmation: the summary is shown
+      // again for the type the user actually settles on.
+      pending.typeChangeConfirmed = false;
+      pending.config = config;
+    }
     applyLifeEventConfig(config);
+    syncLifeEventTypeChangeNote();
   });
   lifeEvent.spouse.addEventListener('change', syncNewSpouseFields);
   lifeEvent.date.addEventListener('input', () => { lifeEvent.picker.value = datePickerValue(lifeEvent.date.value); });
@@ -10971,8 +12127,16 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   });
   document.querySelector('#lifeEventForm').addEventListener('submit', (event) => {
     event.preventDefault();
+    // Re-entry guard: Confirm / Continue inside the loss-preview dialog must not
+    // implicitly submit the editor form (implicit submission fires from the
+    // first submit button, which is Save). Only an explicit save gets here.
+    if (event.submitter && event.submitter.id !== 'lifeEventSave') return;
     submitLifeEvent();
   });
+  // Guarded: the dialogs only exist in builds that ship the journal markup, and a
+  // missing element must never abort startup.
+  document.querySelector('#journalEntryDialog form')?.addEventListener('submit', saveJournalEntryFromForm);
+  document.querySelector('#hypothesisDialog form')?.addEventListener('submit', saveHypothesisFromForm);
   lifeEvent.mediaAdd.addEventListener('click', () => lifeEvent.mediaInput.click());
   document.querySelector('#lifeEventLinkMedia').addEventListener('click', () => {
     const pending = state.pendingLifeEvent;
@@ -11187,24 +12351,6 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   });
   document.querySelector('#relationshipDialog').addEventListener('close', () => {
     state.pendingRelationship = null;
-  });
-  elements.researchDialog.addEventListener('close', () => {
-    state.pendingResearchPersonId = null;
-  });
-  // ESC is native to <dialog>; also wire the explicit close button and focus
-  // the Search All button each time the dialog opens.
-  document.querySelector('.public-records-close')?.addEventListener('click', () => {
-    elements.researchDialog.close();
-  });
-  document.querySelector('#searchAllPublicRecords')?.addEventListener('click', () => {
-    searchAllProviders();
-  });
-  document.querySelector('#publicRecordsProviders')?.addEventListener('click', (event) => {
-    const button = event.target.closest('button[data-provider-search]');
-    if (button) searchOneProvider(button.dataset.providerSearch);
-  });
-  elements.researchDialog.addEventListener('open', () => {
-    document.querySelector('#searchAllPublicRecords')?.focus();
   });
   elements.back.addEventListener('click', () => {
     if (state.historyIndex > 0) { state.historyIndex -= 1; state.selectedId = state.history[state.historyIndex]; render(); }
@@ -11642,17 +12788,20 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   }
 
   // primary-data.js is written by Kinship Atlas.exe from the "Primary GEDCOM" and "Primary Media Library" folders.
-  function attachPrimaryMedia(bundle) {
+  function attachPrimaryMedia(bundle, { render: shouldRender = true } = {}) {
     if (state.mediaDirectoryHandle || !Array.isArray(bundle.media)) return;
     let added = false;
     for (const item of bundle.media) {
-      if (!item?.name || !item.url || resolveMediaFile(item.name)) continue;
+      if (!item?.name || !item.url) continue;
+      const relativePath = item.path || item.name;
+      const existing = resolveMediaFile(relativePath);
+      if (existing && normalizeMediaPath(state.mediaRelativePaths.get(existing) || existing.name) === normalizeMediaPath(relativePath)) continue;
       const file = new File([], item.name, { type: item.type || '' });
       file.kinshipUrl = item.url;
-      addFileToMediaIndex(file, item.path || item.name);
+      addFileToMediaIndex(file, relativePath);
       added = true;
     }
-    if (added) render();
+    if (added && shouldRender) render();
   }
 
   async function openPrimaryFolderTree() {
@@ -11662,9 +12811,14 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     if (!state.fileName) {
       const file = new File([bundle.gedcomText], bundle.gedcomName, { type: 'text/plain' });
       if (!await loadGedcomFile(file, { source: 'primary' })) return false;
+      // Media must be indexed BEFORE the first screen is drawn. Rendering the
+      // welcome dashboard first left every portrait as an initial, because the
+      // images only existed once attachPrimaryMedia ran a moment later.
+      attachPrimaryMedia(bundle, { render: false });
       const record = state.defaultRecord;
       if (record?.homePersonId && record.gedcomName === bundle.gedcomName && state.people.has(record.homePersonId)) setFocus(record.homePersonId, true);
       else showTreeWelcome();
+      return true;
     }
     attachPrimaryMedia(bundle);
     return true;
@@ -13975,6 +15129,22 @@ function renderTreeMaintenance() {
 
   ui.media.replaceChildren(
     treeMaintenanceCard({
+      icon: 'scanFace',
+      title: 'Scan faces',
+      description: 'Scan every image in the media folder, including unlinked files and subfolders, regardless of Media Library filters. Review the results before applying Portrait classifications.',
+      open: (button) => scanMediaFaces({ allMedia: true, button }),
+      actionLabel: 'Scan faces',
+      enabled: mediaLinked && !state.mediaFaceScanRunning
+    }),
+    treeMaintenanceCard({
+      icon: 'media',
+      title: 'Update profile images',
+      description: 'Review people whose current profile image is not a Portrait and suggest their first attached Portrait. Choose which updates to apply.',
+      open: (button) => treeMaintenanceOpenTool(button, openProfileImageReview),
+      actionLabel: 'Update profile images',
+      enabled: hasTree && mediaLinked
+    }),
+    treeMaintenanceCard({
       icon: 'organise',
       title: 'Organise Media Files',
       description: 'Move media into the preferred folder structure, one folder per person, copy files shared by several people and archive files nobody uses.',
@@ -14000,6 +15170,15 @@ function renderTreeMaintenance() {
       status: treeMaintenanceValidationStatus(),
       open: (button) => treeMaintenanceOpenTool(button, openMediaValidationDialog, ['mediaValidation']),
       actionLabel: 'Scan media',
+      enabled: hasTree
+    }),
+    treeMaintenanceCard({
+      icon: 'sliders',
+      title: 'Find Media/Attachment Classifications',
+      description: 'Suggest a classification for each attachment by matching the titles and text of the sources that cite it against the keyword rules. Review and approve before anything changes.',
+      status: hasTree ? 'Matches source titles and text against the keyword rules.' : 'Open a GEDCOM to classify its attachments.',
+      open: (button) => treeMaintenanceOpenTool(button, openMediaClassificationDialog, []),
+      actionLabel: 'Open review',
       enabled: hasTree
     })
   );
@@ -14173,12 +15352,25 @@ const treeMaintenanceMenuButton = document.querySelector('#treeMaintenanceMenuBu
 if (treeMaintenanceMenuButton) {
   treeMaintenanceMenuButton.dataset.treeMaintenance = 'entry';
 }
+const administrationMenuButton = document.querySelector('#administrationMenuButton');
+if (administrationMenuButton) {
+  administrationMenuButton.disabled = false;
+}
 const settingsPanelElement = document.querySelector('#settingsPanel');
 if (settingsPanelElement) {
   settingsPanelElement.addEventListener('click', (event) => {
+    // Both dashboards replace the main panel, so both are opened from the same
+    // delegated handler: the menu's own close-on-click runs on a timeout, and
+    // opening here first keeps the order "close menu, then show page".
+    if (event.target.closest?.('#administrationMenuButton')) {
+      event.stopPropagation();
+      window.setTimeout(() => {
+        setSettingsOpen(false);
+        setAdministrationMode(true);
+      }, 0);
+      return;
+    }
     if (!event.target.closest?.('#treeMaintenanceMenuButton')) return;
-    // The menu's own close-on-click handler runs on a timeout; opening here
-    // first means the order is always "close menu, then show page".
     event.stopPropagation();
     window.setTimeout(openTreeMaintenanceFromMenu, 0);
   });
@@ -14192,13 +15384,8 @@ if (treeMaintenanceBackButton) {
 // Historic City Names List and Select Map Provider sit directly under Settings;
 // both drive exactly the state the legacy items use, so switching provider here
 // changes every place link in the app.
-const gazetteerTopMenuButton = document.querySelector('#gazetteerTopMenuButton');
-if (gazetteerTopMenuButton) {
-  gazetteerTopMenuButton.addEventListener('click', () => {
-    setSettingsOpen(false);
-    window.KinshipHistoricalGazetteer?.openDialog?.();
-  });
-}
+// Settings > Administration owns the Historic City Names List now (module 27);
+// the old menu entry and its handler were removed with the move.
 if (typeof setPreferredMapProvider === 'function' && typeof preferredMapProvider === 'function') {
   const providerSelect = document.querySelector('#mapProviderTopSelect');
   const syncProvider = () => { if (providerSelect) providerSelect.value = preferredMapProvider(); };
@@ -14950,6 +16137,8 @@ function linkAttachmentToPerson(personId, relativePath) {
     state.additionalMedia.set(personId, additional);
     saveAdditionalMedia();
   }
+  // Linking an existing file from the media library is an addition too.
+  if (typeof activityMedia === 'function') activityMedia(relativePath, { personId });
   state.mediaLibraryCache = null;
   state.mediaLibraryCacheKey = '';
   if (state.treeMaintenanceMode) renderTreeMaintenance();
@@ -15345,6 +16534,7 @@ function setFavouritesMode(on) {
   // shell's visibility, so closing them is what makes leaving Favourites
   // restore the tree cleanly.
   if (on) {
+    setTreeWelcomeMode(false);
     if (state.reportsMode) setReportsMode(false);
     if (state.mediaLibraryMode) setMediaLibraryMode(false);
     if (state.mapMode) setMapMode(false);
@@ -15401,6 +16591,4999 @@ document.addEventListener('click', (event) => {
 
 // The favourites record is read as soon as the tree is known to the page.
 loadFavourites();
+// ---------------------------------------------------------------------------
+// 22b. Recent activity log
+// ---------------------------------------------------------------------------
+// A bounded, structured audit trail for the Welcome dashboard. Two families of
+// entry live here:
+//
+//   GEDCOM activity  - what changed in the tree (people, events, sources, media)
+//   Research activity - what was done in the Research Centre (tasks, backlog,
+//                       brick walls, notable events, biographies)
+//
+// A GEDCOM has no reliable global timestamp (CHAN/_MODI is optional and often
+// absent), so changes are recorded as the app makes them rather than inferred by
+// scanning the file. The log is capped and de-duplicated per entity, so it can
+// never grow without bound and rendering it never rescans the tree.
+//
+// One entry looks like:
+//   {
+//     type: 'media-added',          // stable id, see activityTypes
+//     family: 'gedcom',             // 'gedcom' | 'research'
+//     entityId: 'I123/photo.jpg',   // the thing that changed
+//     entityType: 'media',          // media | person | event | source | task | ...
+//     title: 'Portrait of SExample11',  // what to show in the list
+//     personId: 'I123',             // optional
+//     sourceId: 'S12',              // optional
+//     thumbnail: 'photo.jpg',       // optional media path
+//     timestamp: 1720000000000,     // epoch ms
+//     metadata: {}                  // anything extra the caller needs
+//   }
+
+const activityLimit = 200;
+
+// Every activity type, with the family it belongs to and the label shown in the
+// dashboard list. Adding a type here is all the UI needs to display it.
+const activityTypes = {
+  'person-created': { family: 'gedcom', label: 'Person Created' },
+  'person-updated': { family: 'gedcom', label: 'Person Updated' },
+  'event-added': { family: 'gedcom', label: 'Life Event Added' },
+  'event-updated': { family: 'gedcom', label: 'Life Event Updated' },
+  'source-added': { family: 'gedcom', label: 'Source Added' },
+  'source-updated': { family: 'gedcom', label: 'Source Updated' },
+  'media-added': { family: 'gedcom', label: 'Media Added' },
+  'task-added': { family: 'research', label: 'Research Task Added' },
+  'task-completed': { family: 'research', label: 'Research Task Completed' },
+  'task-reopened': { family: 'research', label: 'Research Task Reopened' },
+  'backlog-added': { family: 'research', label: 'Research Backlog Added' },
+  'backlog-removed': { family: 'research', label: 'Research Backlog Removed' },
+  'brick-wall-added': { family: 'research', label: 'Brick Wall Marked' },
+  'brick-wall-removed': { family: 'research', label: 'Brick Wall Resolved' },
+  'notable-event-added': { family: 'research', label: 'Notable Event Added' },
+  'biography-added': { family: 'research', label: 'Biography Added' },
+  'note-added': { family: 'research', label: 'Research Note Added' },
+  'opportunity-resolved': { family: 'research', label: 'Research Opportunity Resolved' },
+  'journal-added': { family: 'research', label: 'Journal Entry Added' },
+  'journal-updated': { family: 'research', label: 'Journal Entry Updated' },
+  'journal-deleted': { family: 'research', label: 'Journal Entry Deleted' },
+  'hypothesis-added': { family: 'research', label: 'Hypothesis Added' },
+  'hypothesis-updated': { family: 'research', label: 'Hypothesis Updated' },
+  'hypothesis-verified': { family: 'research', label: 'Hypothesis Verified' },
+  'hypothesis-rejected': { family: 'research', label: 'Hypothesis Rejected' }
+};
+
+// Newest first. Kept in insertion order: a new entry is unshifted to the front,
+// so the array is always ordered and nothing is sorted per render.
+let activityLog = [];
+let activityLoadedKey = '';
+
+// History is per GEDCOM, keyed by file name, so two trees never share a trail.
+// It is stored through the app's selections layer (localStorage plus the helper's
+// kinship-selections.json), never inside the GEDCOM file itself.
+const activityStorageKey = 'kinship-atlas:activity-log:v1';
+
+function activityTreeKey() {
+  return state.fileName || '(no tree)';
+}
+
+// Loads the trail for the tree that is open, once per tree. Returns the entries.
+function activityLoad() {
+  const key = activityTreeKey();
+  if (activityLoadedKey === key) return activityLog;
+  activityLoadedKey = key;
+  activityLog = [];
+  let saved = null;
+  try { saved = readSelection(activityStorageKey); } catch { saved = null; }
+  const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? saved.trees : {};
+  const rows = Array.isArray(trees[key]) ? trees[key] : [];
+  // Keep only well-formed entries of a known type, newest first by timestamp.
+  activityLog = rows
+    .filter((entry) => entry && activityTypes[entry.type] && entry.entityId)
+    .sort((left, right) => (Number(right.timestamp) || 0) - (Number(left.timestamp) || 0))
+    .slice(0, activityLimit);
+  return activityLog;
+}
+
+// Persists the whole log for this tree. Bounded by activityLimit, so the stored
+// value can never grow without limit.
+function activitySave() {
+  let saved = null;
+  try { saved = readSelection(activityStorageKey); } catch { saved = null; }
+  const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? { ...saved.trees } : {};
+  trees[activityTreeKey()] = activityLog.map((entry) => ({ ...entry }));
+  const record = { version: 1, trees };
+  let ok = false;
+  try { ok = storeSelection(activityStorageKey, record) !== false; } catch { ok = false; }
+  return ok;
+}
+
+function activityRecord(entry) {
+  if (!entry || !activityTypes[entry.type]) return;
+  const entityId = entry.entityId || entry.personId || '';
+  const timestamp = Number(entry.timestamp) || Date.now();
+  // De-duplicate by type + entity: editing a person twice keeps one row, at the
+  // newer time, instead of filling the log with repeats.
+  if (entityId) {
+    activityLog = activityLog.filter((item) => !(item.type === entry.type && item.entityId === entityId));
+  }
+  activityLog.unshift({
+    type: entry.type,
+    family: activityTypes[entry.type].family,
+    entityId,
+    entityType: entry.entityType || '',
+    title: String(entry.title || entityId),
+    personId: entry.personId || '',
+    sourceId: entry.sourceId || '',
+    thumbnail: entry.thumbnail || '',
+    timestamp,
+    metadata: entry.metadata || {}
+  });
+  if (activityLog.length > activityLimit) activityLog.length = activityLimit;
+  // Persist immediately: the trail must survive a refresh or a close, not just a
+  // re-render. Saves are small (bounded at 200 entries) and happen only on change.
+  activitySave();
+}
+
+function activityReset() {
+  activityLog = [];
+  activityLoadedKey = '';
+  activitySave();
+}
+
+// Recent entries, newest first, optionally filtered by family or type set.
+function activityRecent({ family = '', types = null, limit = 5 } = {}) {
+  // Reading always goes through the loader so a freshly opened tree shows its own
+  // history rather than whatever was in memory.
+  activityLoad();
+  const rows = [];
+  for (const entry of activityLog) {
+    if (family && entry.family !== family) continue;
+    if (types && !types.includes(entry.type)) continue;
+    rows.push(entry);
+    if (rows.length >= limit) break;
+  }
+  return rows;
+}
+
+function activityEntries(types) {
+  return activityRecent({ types, limit: activityLimit });
+}
+
+// ---- GEDCOM activity helpers (thin, so call sites stay readable) ----
+
+function activityPerson(personId, { created = false } = {}) {
+  const person = state.people.get(personId);
+  if (!person) return;
+  activityRecord({
+    type: created ? 'person-created' : 'person-updated',
+    entityType: 'person',
+    entityId: personId,
+    personId,
+    title: person.name,
+    metadata: { lifespan: typeof lifespan === 'function' ? (lifespan(person) || '') : '' }
+  });
+}
+
+function activityEvent(personId, label, { updated = false, eventKey = '' } = {}) {
+  const person = state.people.get(personId);
+  if (!person) return;
+  activityRecord({
+    type: updated ? 'event-updated' : 'event-added',
+    entityType: 'event',
+    entityId: `${personId}:${eventKey || label}`,
+    personId,
+    title: label,
+    metadata: { person: person.name }
+  });
+  // A biography is its own research milestone, not just another life event.
+  if (!updated && /biograph/i.test(label)) {
+    activityRecord({
+      type: 'biography-added',
+      entityType: 'event',
+      entityId: `bio:${personId}`,
+      personId,
+      title: 'Biography',
+      metadata: { person: person.name }
+    });
+  }
+}
+
+function activitySource(source) {
+  if (!source) return;
+  activityRecord({
+    type: 'source-added',
+    entityType: 'source',
+    entityId: source.id,
+    sourceId: source.id,
+    title: source.title || source.id,
+    metadata: { author: source.author || '' }
+  });
+}
+
+// Media is identified by its path, which is stable across a session.
+function activityMedia(path, { personId = '', mediaType = '', title = '' } = {}) {
+  const clean = String(path || '').trim();
+  if (!clean) return;
+  const person = personId ? state.people.get(personId) : null;
+  activityRecord({
+    type: 'media-added',
+    entityType: 'media',
+    entityId: clean,
+    personId: personId || '',
+    thumbnail: clean,
+    title: title || clean.split(/[\\/]/).pop() || clean,
+    metadata: { mediaType: mediaType || (state.mediaTypes.get(clean) || ''), person: person ? person.name : '' }
+  });
+}
+
+// ---- Research activity helpers ----
+
+function activityResearch(type, personId, title, metadata = {}) {
+  const person = state.people.get(personId) || null;
+  activityRecord({
+    type,
+    entityType: type.startsWith('task') ? 'task' : type.startsWith('backlog') ? 'backlog' : type.startsWith('brick') ? 'brick-wall' : 'research',
+    entityId: `${personId}:${title}:${type}`,
+    personId,
+    title: title || (person ? person.name : personId),
+    metadata: { person: person ? person.name : personId, ...metadata }
+  });
+}
+// ---------------------------------------------------------------------------
+// 23. Research Centre core (research and queue scores, opportunities, sources)
+// ---------------------------------------------------------------------------
+// These helpers take plain person/family facts and the source catalogue, and
+// return numbers, lists and URLs. They hold no state and touch no DOM, so the
+// browser page (module 24) and the Node tests share exactly one implementation
+// of the Research Score, the Queue Score, the opportunities, the suggested
+// tasks and the search links.
+
+// ---------- Configuration (weights, thresholds, categories) ----------
+
+function defaultResearchConfig() {
+  return {
+    // Research Score weights, as percentages that sum to 100.
+    weights: {
+      birthEvent: 15, deathEvent: 15, marriageEvent: 10, parentsLinked: 10, childrenLinked: 5,
+      birthLocation: 5, deathLocation: 5, sources: 10, media: 5, profileImage: 5, biography: 5,
+      occupation: 3, residence: 3, researchTasks: 4
+    },
+    // Research Queue Score factors, as points that sum to 100.
+    queue: {
+      lowResearchScore: 25, favourite: 10, brickWall: 15, missingBirth: 8, missingDeath: 8,
+      missingParents: 6, missingSources: 8, missingProfileImage: 3, missingBiography: 3,
+      openTasks: 4, highPriority: 6, recentActivity: 2, backlogStatus: 2
+    },
+    // Extra points for a recorded priority.
+    queueBoost: { critical: 15, high: 10, medium: 4, low: 0 },
+    // A queue score at or above this is labelled "Research Immediately".
+    urgentThreshold: 80,
+    // People counted in "What should I research next?".
+    nextLimit: 8
+  };
+}
+
+// Colour bands for the research score ring. The classes live in styles.css so a
+// theme can restyle them; nothing here decides a colour.
+const researchScoreBands = [
+  { max: 25, key: 'red', label: 'Very incomplete' },
+  { max: 50, key: 'orange', label: 'Incomplete' },
+  { max: 75, key: 'yellow', label: 'Partly complete' },
+  { max: 90, key: 'light-green', label: 'Nearly complete' },
+  { max: 100, key: 'green', label: 'Complete' }
+];
+
+const researchPriorities = ['critical', 'high', 'medium', 'low'];
+const researchPriorityLabels = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
+const researchStatuses = ['backlog', 'in-progress', 'waiting', 'completed', 'brick-wall'];
+const researchStatusLabels = {
+  backlog: 'Backlog', 'in-progress': 'In Progress', waiting: 'Waiting', completed: 'Completed', 'brick-wall': 'Brick Wall'
+};
+
+// The opportunity catalogue, in the order the page lists it. Each entry names
+// the group it belongs to and the source event type its search links target.
+const researchOpportunityTypes = [
+  { id: 'missing-birth', label: 'Missing Birth Events', short: 'Birth updates', group: 'Events', sourceEvent: 'birth', task: 'Find the birth record' },
+  { id: 'missing-birth-place', label: 'Missing Birth Locations', short: 'Birth places', group: 'Places', sourceEvent: 'birth', task: 'Find the birth place' },
+  { id: 'missing-death', label: 'Missing Death Events', short: 'Death updates', group: 'Events', sourceEvent: 'death', task: 'Find the death record' },
+  { id: 'missing-death-place', label: 'Missing Death Locations', short: 'Death places', group: 'Places', sourceEvent: 'death', task: 'Find the death place' },
+  { id: 'missing-marriage', label: 'Missing Marriage Events', short: 'Marriages', group: 'Events', sourceEvent: 'marriage', task: 'Find the marriage record' },
+  { id: 'missing-parents', label: 'Missing Parents', short: 'Parents', group: 'Relationships', sourceEvent: '', task: 'Identify the parents' },
+  { id: 'missing-children', label: 'Missing Children', short: 'Children', group: 'Relationships', sourceEvent: '', task: 'Identify the children' },
+  { id: 'missing-sources', label: 'Missing Sources', short: 'Sources', group: 'Evidence', sourceEvent: '', task: 'Attach sources' },
+  { id: 'missing-media', label: 'Missing Media', short: 'Media', group: 'Evidence', sourceEvent: '', task: 'Attach documents or photographs' },
+  { id: 'missing-profile-image', label: 'Missing Profile Images', short: 'Profile images', group: 'Evidence', sourceEvent: '', task: 'Add a profile image' },
+  { id: 'missing-occupation', label: 'Missing Occupations', short: 'Occupations', group: 'Facts', sourceEvent: 'occupation', task: 'Find an occupation' },
+  { id: 'missing-biography', label: 'Missing Biographies', short: 'Biographies', group: 'Facts', sourceEvent: '', task: 'Write a short biography' },
+  { id: 'missing-residence', label: 'Missing Residence Records', short: 'Residences', group: 'Facts', sourceEvent: 'residence', task: 'Find a residence record' },
+  { id: 'missing-burial', label: 'Missing Burial Information', short: 'Burials', group: 'Facts', sourceEvent: 'burial', task: 'Find the burial or cemetery record' },
+  { id: 'missing-immigration', label: 'Missing Immigration Events', short: 'Immigration', group: 'Migrations', sourceEvent: 'immigration', task: 'Locate immigration records' },
+  { id: 'missing-naturalisation', label: 'Missing Naturalisation Events', short: 'Naturalisation', group: 'Migrations', sourceEvent: 'naturalisation', task: 'Find the naturalisation record' },
+  { id: 'missing-census', label: 'Missing Census Records', short: 'Census', group: 'Records', sourceEvent: 'census', task: 'Find a census entry' },
+  { id: 'missing-military', label: 'Missing Military Service', short: 'Military', group: 'Records', sourceEvent: 'military', task: 'Check for military service' },
+  { id: 'missing-probate', label: 'Missing Probate Records', short: 'Probate', group: 'Records', sourceEvent: 'probate', task: 'Look for a will or probate' },
+  { id: 'missing-obituary', label: 'Missing Obituaries', short: 'Obituaries', group: 'Records', sourceEvent: 'obituary', task: 'Search newspapers for an obituary' }
+];
+
+// Task wording for each opportunity, used by the suggested-task list.
+const researchSuggestionMap = {
+  'missing-birth': 'Find Birth Record',
+  'missing-birth-place': 'Find Birth Location',
+  'missing-death': 'Find Death Record',
+  'missing-death-place': 'Find Death Location',
+  'missing-marriage': 'Find Marriage Record',
+  'missing-parents': 'Identify parents',
+  'missing-sources': 'Attach sources',
+  'missing-census': 'Search census records',
+  'missing-immigration': 'Locate immigration record',
+  'missing-naturalisation': 'Find naturalisation record',
+  'missing-profile-image': 'Add profile image',
+  'missing-biography': 'Add biography',
+  'missing-occupation': 'Find occupation',
+  'missing-residence': 'Find residence records',
+  'missing-burial': 'Find burial record',
+  'missing-military': 'Check military service',
+  'missing-probate': 'Look for probate',
+  'missing-obituary': 'Search for an obituary',
+  'missing-media': 'Attach a document or photograph'
+};
+
+// ---------- Small helpers ----------
+
+function researchClamp(value, min = 0, max = 100) {
+  if (!Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, value));
+}
+
+// Fresh, unshared copy of the default configuration, merged with anything a
+// saved preference supplied. Unknown keys are ignored, so an old record can
+// never break the page.
+function researchNormalizeConfig(saved) {
+  const config = defaultResearchConfig();
+  const merge = (target, source) => {
+    if (!source || typeof source !== 'object') return target;
+    for (const key of Object.keys(target)) {
+      const value = Number(source[key]);
+      if (Number.isFinite(value) && value >= 0) target[key] = value;
+    }
+    return target;
+  };
+  if (saved && typeof saved === 'object') {
+    merge(config.weights, saved.weights);
+    merge(config.queue, saved.queue);
+    merge(config.queueBoost, saved.queueBoost);
+    const threshold = Number(saved.urgentThreshold);
+    if (Number.isFinite(threshold)) config.urgentThreshold = researchClamp(threshold, 0, 100);
+    const limit = Number(saved.nextLimit);
+    if (Number.isFinite(limit) && limit > 0) config.nextLimit = Math.min(50, Math.round(limit));
+  }
+  return config;
+}
+
+function researchScoreBand(score) {
+  const value = researchClamp(Math.round(Number(score) || 0));
+  return researchScoreBands.find((band) => value <= band.max) || researchScoreBands[researchScoreBands.length - 1];
+}
+
+/**
+ * The first four-digit year in a date string, as a number, or null.
+ * @param {string|number|null|undefined} value A GEDCOM date such as "4 MAR 1845".
+ * @returns {number|null} The year, or null when no year is recorded.
+ */
+function researchYear(value) {
+  const match = /(\d{4})/.exec(String(value || ''));
+  return match ? Number(match[1]) : null;
+}
+
+// Text containing at least one letter, so a year alone never counts as a place
+// or a biography.
+function researchHasText(value) {
+  return /[a-z]/i.test(String(value || ''));
+}
+
+// Ids are stored without @ signs, matching state.people keys.
+function researchCleanId(value) {
+  return String(value ?? '').trim().replace(/^@|@$/g, '');
+}
+
+// ---------- Living people ----------
+
+// Someone is treated as potentially living when no death is recorded and their
+// birth year is within this many years of the current year. Research must not
+// assume a death that may not have happened yet; a birth far enough in the past
+// is treated as likely deceased, so death research is offered normally.
+const researchLivingAgeYears = 90;
+
+// True when no death exists and the birth is recent enough that the person may
+// still be alive. `referenceYear` is injectable so tests do not depend on today.
+// A person with no birth year is not assumed living: there is no evidence of
+// age, so the death checks stay as they were.
+function researchIsPotentiallyLiving(facts, referenceYear = new Date().getFullYear()) {
+  if (facts?.death || researchHasText(facts?.deathDate)) return false;
+  const birthYear = researchYear(facts?.birthDate);
+  if (!birthYear) return false;
+  return referenceYear - birthYear <= researchLivingAgeYears;
+}
+
+// Opportunity categories that make no sense for a person who may still be
+// alive: nothing is missing about a death that has not happened yet.
+const researchDeathOpportunities = new Set([
+  'missing-death', 'missing-death-place', 'missing-burial', 'missing-probate', 'missing-obituary'
+]);
+
+// Someone born after this year is very unlikely to have a military service
+// record worth chasing (and may not have been old enough to serve), so military
+// research is never suggested for them. A birth on or before the year still
+// qualifies: 1930 is inside the last conflict, after it is not.
+const researchMilitaryLatestBirthYear = 1930;
+
+// True when military service is worth researching for this person: only when a
+// birth year is known and it is not after the cutoff. A person with no birth
+// year is not assumed to be modern, so the check stays as it was for them.
+function researchMilitaryApplies(facts) {
+  const birthYear = researchYear(facts?.birthDate);
+  if (!birthYear) return true;
+  return birthYear <= researchMilitaryLatestBirthYear;
+}
+
+// Immigration is only worth suggesting when the person's recorded life crosses a
+// border: born in one country and died in another. Someone born and dying in the
+// same country was not necessarily an immigrant at all, and someone with no
+// death country has no evidence of a move. Same-country or unknown cases are
+// skipped, so the opportunity and task do not appear for them. The countries
+// come from the person's own recorded places, never from a guess.
+function researchImmigrationApplies(facts) {
+  const birthCountry = String(facts?.birthCountry || '').trim().toLocaleLowerCase();
+  const deathCountry = String(facts?.deathCountry || '').trim().toLocaleLowerCase();
+  if (!birthCountry || !deathCountry) return false;
+  return birthCountry !== deathCountry;
+}
+
+// Score criteria that only apply once a death is recorded or the person is old
+// enough that a death is expected. These drop out of the denominator for a
+// potentially living person instead of counting as zero.
+const researchDeathCriteria = new Set(['deathEvent', 'deathLocation']);
+
+// ---------- Facts ----------
+
+// Everything the scores and opportunities need, read once per person:
+//   { personId, sex, events, birth, death, birthPlace, deathPlace,
+//     birthCountry, deathCountry, married, parents, children, partners,
+//     sources, media, profileImage, biography, occupation, residence, burial,
+//     immigration, naturalisation, census, military, probate, obituary }
+// `relations` may be supplied from the tree's kinship graph so that large trees
+// are not rescanned for every person. `countries` lets the caller opt into place
+// to country resolution; the core keeps that as a plain callback so it stays
+// testable without the app's place tables.
+function researchFacts(person, { relations = null, biography = '', profileImage = null, media = null, countryOf = null } = {}) {
+  const events = {};
+  for (const event of person?.events || []) {
+    if (!event) continue;
+    const tag = String(event.type || '').toUpperCase();
+    if (!events[tag]) events[tag] = [];
+    events[tag].push(event);
+  }
+  // The first recorded value of one field (the date by default) across the
+  // given event tags.
+  const firstValue = (tags, field = 'date') => {
+    for (const tag of tags || []) {
+      for (const event of events[tag] || []) {
+        const value = field ? event[field] : '';
+        if (value && String(value).trim()) return value;
+      }
+    }
+    return '';
+  };
+  const hasEvent = (tags) => (tags || []).some((tag) => (events[tag] || []).length > 0);
+  const parents = relations ? relations.parents || [] : [];
+  const children = relations ? relations.children || [] : [];
+  const partners = relations ? relations.partners || [] : [];
+  return {
+    personId: person?.id || '',
+    sex: person?.sex || '',
+    events: { ...events },
+    birthDate: firstValue(['BIRT']),
+    birthPlace: firstValue(['BIRT'], 'place'),
+    deathDate: firstValue(['DEAT']),
+    deathPlace: firstValue(['DEAT'], 'place'),
+    // Resolved only when the caller passes a resolver: it is a text search per place.
+    birthCountry: typeof countryOf === 'function' ? countryOf(firstValue(['BIRT'], 'place')) : '',
+    deathCountry: typeof countryOf === 'function' ? countryOf(firstValue(['DEAT'], 'place')) : '',
+    birth: hasEvent(['BIRT']),
+    death: hasEvent(['DEAT']),
+    married: hasEvent(['MARR']) || partners.length > 0,
+    parents: parents.length,
+    children: children.length,
+    partners: partners.length,
+    sources: person?.sourceIds?.length || 0,
+    media: media === null ? (person?.mediaPaths?.length || 0) : media,
+    profileImage: Boolean(profileImage),
+    biography: researchHasText(biography),
+    occupation: hasEvent(['OCCU']),
+    residence: hasEvent(['RESI']),
+    burial: hasEvent(['BURI', 'CREM']),
+    immigration: hasEvent(['IMMI', 'EMIG']),
+    naturalisation: hasEvent(['NATU']),
+    census: hasEvent(['CENS']),
+    military: hasEvent(['MILT']) || (events.EVEN || []).some((event) => /military/i.test(event.detail || '')),
+    probate: hasEvent(['PROB', 'WILL']),
+    obituary: false
+  };
+}
+
+// ---------- Scores ----------
+
+// Research Score: profile completeness, 0-100, rounded to a whole percent.
+// Returns the score plus the points earned by each criterion, so a page can
+// explain the number without recalculating it.
+//
+// For a potentially living person the death criteria are not applicable: they
+// are removed from both the earned points and the total possible points, and the
+// remaining criteria are re-normalised, so the score is a true percentage of
+// what can be known rather than being dragged down by an absent death.
+// `options.referenceYear` lets a test pin the "current year".
+function researchScoreFor(facts, config = defaultResearchConfig(), options = {}) {
+  const w = config.weights;
+  const living = researchIsPotentiallyLiving(facts, options.referenceYear);
+  const criteria = {
+    birthEvent: w.birthEvent,
+    deathEvent: w.deathEvent,
+    marriageEvent: w.marriageEvent,
+    parentsLinked: w.parentsLinked,
+    childrenLinked: w.childrenLinked,
+    birthLocation: w.birthLocation,
+    deathLocation: w.deathLocation,
+    sources: w.sources,
+    media: w.media,
+    profileImage: w.profileImage,
+    biography: w.biography,
+    occupation: w.occupation,
+    residence: w.residence,
+    researchTasks: 0
+  };
+  const earned = {
+    birthEvent: facts.birth ? w.birthEvent : 0,
+    deathEvent: facts.death ? w.deathEvent : 0,
+    marriageEvent: facts.married ? w.marriageEvent : 0,
+    parentsLinked: facts.parents > 0 ? w.parentsLinked : 0,
+    childrenLinked: facts.children > 0 ? w.childrenLinked : 0,
+    birthLocation: researchHasText(facts.birthPlace) ? w.birthLocation : 0,
+    deathLocation: researchHasText(facts.deathPlace) ? w.deathLocation : 0,
+    sources: facts.sources > 0 ? w.sources : 0,
+    media: facts.media > 0 ? w.media : 0,
+    profileImage: facts.profileImage ? w.profileImage : 0,
+    biography: facts.biography ? w.biography : 0,
+    occupation: facts.occupation ? w.occupation : 0,
+    residence: facts.residence ? w.residence : 0,
+    researchTasks: 0
+  };
+  let possible = 0;
+  let points = 0;
+  for (const key of Object.keys(criteria)) {
+    if (living && researchDeathCriteria.has(key)) continue;
+    possible += criteria[key];
+    points += earned[key];
+  }
+  const percent = possible > 0 ? (points / possible) * 100 : 0;
+  return { score: researchClamp(Math.round(percent)), criteria: earned, possible, earnedPoints: points, living, normalized: living };
+}
+
+// Research Queue Score: how soon this person should be researched, 0-100.
+// `options` carries what is not in the person record:
+//   { config, researchScore, favourite, brickWall, openTasks, priority,
+//     recentActivity, status }
+function researchQueueScoreFor(facts, options = {}) {
+  const config = options.config || defaultResearchConfig();
+  const q = config.queue;
+  const researchScore = Number.isFinite(options.researchScore)
+    ? options.researchScore
+    : researchScoreFor(facts, config, { referenceYear: options.referenceYear }).score;
+  const status = options.status || 'none';
+  const priority = options.priority || '';
+  // A person who may still be alive is never pushed up the queue for having no
+  // death record: there is nothing to find yet.
+  const living = researchIsPotentiallyLiving(facts, options.referenceYear);
+  const raw =
+    (q.lowResearchScore * (100 - researchScore)) / 100 +
+    (options.favourite ? q.favourite : 0) +
+    (options.brickWall || status === 'brick-wall' ? q.brickWall : 0) +
+    (facts.birth ? 0 : q.missingBirth) +
+    (facts.death || living ? 0 : q.missingDeath) +
+    (facts.parents > 0 ? 0 : q.missingParents) +
+    (facts.sources > 0 ? 0 : q.missingSources) +
+    (facts.profileImage ? 0 : q.missingProfileImage) +
+    (facts.biography ? 0 : q.missingBiography) +
+    (options.openTasks ? q.openTasks : 0) +
+    (priority === 'critical' || priority === 'high' ? q.highPriority : 0) +
+    (options.recentActivity ? q.recentActivity : 0) +
+    (status === 'backlog' || status === 'in-progress' || status === 'waiting' ? q.backlogStatus : 0) +
+    (Number(config.queueBoost[priority]) || 0);
+  return researchClamp(Math.round(raw));
+}
+
+// The instruction the dashboard shows beside a queue score.
+function researchPriorityRecommendation(queueScore, threshold = 80) {
+  const value = Number(queueScore) || 0;
+  if (value >= threshold) return 'Research Immediately';
+  if (value >= threshold - 15) return 'Research Soon';
+  if (value >= 50) return 'Schedule Research';
+  if (value >= 30) return 'Review Later';
+  return 'Low Priority';
+}
+
+// One line explaining which facts push a person up the queue.
+function researchSuggestion(facts, options = {}) {
+  if (options.brickWall) return 'Brick wall: needs a research strategy.';
+  if (researchIsPotentiallyLiving(facts, options.referenceYear)) {
+    return 'Possibly living: death records are not expected, so only the documented facts are checked.';
+  }
+  const missing = [];
+  if (!facts.birth) missing.push('birth event');
+  if (!facts.death) missing.push('death event');
+  if (!facts.parents) missing.push('parents');
+  if (!facts.sources) missing.push('sources');
+  if (!facts.profileImage) missing.push('profile image');
+  if (!facts.biography) missing.push('biography');
+  if (!missing.length) return 'Profile is well documented; look for corroborating records.';
+  return `Missing ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ` and ${missing.length - 3} more` : ''}.`;
+}
+
+// ---------- Opportunities ----------
+
+// True when the person matches one opportunity category.
+// A potentially living person never matches a death category, and naturalisation
+// is only offered when the recorded countries show a move between them.
+// `options.referenceYear` lets a test pin the "current year".
+function researchMatchesOpportunity(facts, typeId, options = {}) {
+  const living = researchIsPotentiallyLiving(facts, options.referenceYear);
+  if (living && researchDeathOpportunities.has(typeId)) return false;
+  switch (typeId) {
+    case 'missing-birth': return !facts.birth;
+    case 'missing-birth-place': return !researchHasText(facts.birthPlace);
+    case 'missing-death': return !facts.death;
+    case 'missing-death-place': return !researchHasText(facts.deathPlace);
+    case 'missing-marriage': return !facts.married;
+    case 'missing-parents': return facts.parents === 0;
+    case 'missing-children': return facts.children === 0;
+    case 'missing-sources': return facts.sources === 0;
+    case 'missing-media': return facts.media === 0;
+    case 'missing-profile-image': return !facts.profileImage;
+    case 'missing-occupation': return !facts.occupation;
+    case 'missing-biography': return !facts.biography;
+    case 'missing-residence': return !facts.residence;
+    case 'missing-burial': return !facts.burial;
+    case 'missing-immigration': return !facts.immigration && researchImmigrationApplies(facts);
+    case 'missing-naturalisation': return !facts.naturalisation && researchNaturalisationApplies(facts);
+    case 'missing-census': return !facts.census;
+    case 'missing-military': return !facts.military && researchMilitaryApplies(facts);
+    case 'missing-probate': return !facts.probate;
+    // GEDCOM has no obituary event, so anyone without burial information is a
+    // candidate for an obituary search.
+    case 'missing-obituary': return !facts.obituary && !facts.burial;
+    default: return false;
+  }
+}
+
+// Naturalisation is only worth suggesting for someone recorded as moving
+// between countries: born in one, died in another. Most immigrants never
+// naturalised, so the bare absence of a NATU record is not a research gap. The
+// countries come from the person's own recorded places (facts.birthCountry and
+// facts.deathCountry), never from a guess.
+function researchNaturalisationApplies(facts) {
+  const birthCountry = String(facts?.birthCountry || '').trim().toLocaleLowerCase();
+  const deathCountry = String(facts?.deathCountry || '').trim().toLocaleLowerCase();
+  if (!birthCountry || !deathCountry) return false;
+  return birthCountry !== deathCountry;
+}
+
+// Suggested tasks for a person entering the backlog: one task per missing
+// area, most important first, at most `limit`. A potentially living person gets
+// no death-related suggestions, and every task carries a stable id so the
+// workspace can accept them one at a time.
+function researchSuggestedTasks(facts, { limit = 6, brickWall = false, referenceYear } = {}) {
+  const tasks = [];
+  for (const type of researchOpportunityTypes) {
+    if (!researchMatchesOpportunity(facts, type.id, { referenceYear })) continue;
+    const label = researchSuggestionMap[type.id];
+    if (!label) continue;
+    // The task carries what is missing, what to do about it and which event
+    // editor (if any) is the relevant place to look.
+    tasks.push({
+      id: type.id,
+      label,
+      opportunity: type.id,
+      detail: type.task || '',
+      eventType: type.sourceEvent || ''
+    });
+    if (tasks.length >= limit) break;
+  }
+  if (brickWall && !tasks.length) {
+    tasks.push({
+      id: 'brick-wall',
+      label: 'Write a research strategy',
+      opportunity: '',
+      detail: 'Record what has been tried, what evidence is still missing and where to search next.',
+      eventType: ''
+    });
+  }
+  return tasks;
+}
+
+// Recently born, recently died or still living: these are the people where new
+// records are most likely to appear.
+function researchIsRecent(facts, referenceYear = new Date().getFullYear()) {
+  const birth = researchYear(facts.birthDate);
+  const death = researchYear(facts.deathDate);
+  if (death && referenceYear - death <= 30) return true;
+  if (birth && referenceYear - birth <= 110 && !death) return true;
+  return false;
+}
+
+// ---------- Search URLs and source recommendations ----------
+
+// Fills a source's url template from a search context. An empty placeholder is
+// replaced with nothing; separators left dangling by that are tidied, and when
+// no value at all was available an empty string is returned so the caller can
+// fall back to the source's plain url.
+function researchFillUrlTemplate(template, context = {}) {
+  const values = {};
+  for (const [key, value] of Object.entries(context || {})) values[key.toUpperCase()] = String(value ?? '').trim();
+  const used = new Set();
+  const filled = String(template || '').replace(/\{([A-Z]+)\}/g, (match, key) => {
+    const value = values[key] || '';
+    if (value) used.add(key);
+    return value;
+  });
+  if (!used.size) return '';
+  return filled
+    .replace(/\?&/g, '?')
+    .replace(/&&+/g, '&')
+    .replace(/[?&]$/, '');
+}
+
+// The search context for one person: name parts, years and the country/place
+// to search in. Empty values simply drop out of the generated URL.
+function researchSearchContext(facts, person = {}, country = '') {
+  const given = String(person?.givenName || '').trim();
+  const surname = String(person?.surname || '').trim();
+  const fullName = [given, surname].filter(Boolean).join(' ') || String(person && person.name || '').trim();
+  const birthYear = researchYear(facts && facts.birthDate) || '';
+  const deathYear = researchYear(facts && facts.deathDate) || '';
+  return {
+    FIRSTNAME: given,
+    SURNAME: surname,
+    GIVEN: given,
+    FULLNAME: fullName,
+    BIRTHYEAR: birthYear,
+    DEATHYEAR: deathYear,
+    YEAR: birthYear || deathYear,
+    PLACE: String((facts && facts.birthPlace) || country || '').trim(),
+    COUNTRY: country
+  };
+}
+
+// The launch URL for one source: its search template filled from the context,
+// or its plain url when nothing could be filled in.
+function researchSourceUrl(source, context = {}) {
+  if (!source) return '';
+  return researchFillUrlTemplate(source.searchUrl, context) || source.url || '';
+}
+
+// Sources ranked for one person: a country match first, then an event-type
+// match, then priority. A source disabled in the library never appears, and a
+// country-specific source is dropped for a person from another country.
+function researchRecommendSources(person, facts, { sources = [], country = '', eventType = '', disabled = [], limit = 6 } = {}) {
+  const isDisabled = new Set(disabled.map((id) => String(id).toLowerCase()));
+  const wantedCountry = String(country || '').trim().toLowerCase();
+  const wantedEvent = String(eventType || '').trim().toLowerCase();
+  const scored = [];
+  for (const source of sources) {
+    if (!source || !source.id || isDisabled.has(String(source.id).toLowerCase())) continue;
+    const countries = (source.countries || []).map((entry) => String(entry).toLowerCase());
+    const global = countries.includes('global');
+    const countryMatch = Boolean(wantedCountry) && countries.includes(wantedCountry);
+    if (wantedCountry && !countryMatch && !global) continue;
+    const events = (source.eventTypes || []).map((entry) => String(entry).toLowerCase());
+    const eventMatch = Boolean(wantedEvent) && events.includes(wantedEvent);
+    if (wantedEvent && !eventMatch && !events.includes('all') && !(wantedEvent === 'obituary' && events.includes('death'))) continue;
+    const rank = (countryMatch ? 300 : 0) + (eventMatch ? 200 : 0) + (Number(source.priority) || 0) + (global ? 10 : 0);
+    scored.push({ source, rank });
+  }
+  scored.sort((left, right) => right.rank - left.rank || String(left.source.name).localeCompare(String(right.source.name)));
+  return scored.slice(0, limit).map((entry) => entry.source);
+}
+
+// Reads the source catalogue from the page. Data-driven: a missing file simply
+// yields no sources, and nothing else assumes one exists.
+function researchSourceCatalogue() {
+  const catalogue = window.KINSHIP_RESEARCH_SOURCES;
+  const list = Array.isArray(catalogue?.sources) ? catalogue.sources : [];
+  return list.filter((source) => source && typeof source.id === 'string' && typeof source.name === 'string');
+}
+
+// The country a person should be searched in, taken from the recorded places
+// through the app's own flag alias table.
+function researchCountryForFacts(facts) {
+  const birth = typeof countryFlagForPlace === 'function' ? countryFlagForPlace(facts.birthPlace) : null;
+  const death = typeof countryFlagForPlace === 'function' ? countryFlagForPlace(facts.deathPlace) : null;
+  return birth?.country || death?.country || '';
+}
+// ---------------------------------------------------------------------------
+// 23b. Research journal and hypotheses
+// ---------------------------------------------------------------------------
+// Two per-person records that are NOT facts:
+//
+//   Journal     - work already done ("checked FamilySearch, nothing found")
+//   Hypotheses  - theories not yet proven ("SExample11 may be Johann's son", 60%)
+//
+// Tasks stay in the Research Centre record (future work). These two live in their
+// own store so the journal can grow without bloating the research record, and so a
+// journal survives even for a person who is not in the backlog.
+//
+// Persistence follows the activity log: one selections key, split by GEDCOM file
+// name, never written into the GEDCOM itself. Both lists are per person and
+// bounded, so a large tree cannot make them unbounded.
+
+const researchJournalStorageKey = 'kinship-atlas:research-journal:v1';
+
+// The journal entry types, in the order the editor offers them.
+const journalEntryTypes = [
+  { id: 'note', label: 'Research Note' },
+  { id: 'search', label: 'Search Attempt' },
+  { id: 'evidence', label: 'Evidence Review' },
+  { id: 'archive', label: 'Archive Visit' },
+  { id: 'source-review', label: 'Source Review' },
+  { id: 'discovery', label: 'Discovery' },
+  { id: 'brick-wall', label: 'Brick Wall Analysis' },
+  { id: 'general', label: 'General Note' }
+];
+
+const hypothesisStatuses = [
+  { id: 'open', label: 'Open' },
+  { id: 'likely', label: 'Likely' },
+  { id: 'verified', label: 'Verified' },
+  { id: 'rejected', label: 'Rejected' }
+];
+
+// personId -> { journal: [entry], hypotheses: [hypothesis] }
+let researchJournal = new Map();
+let researchJournalLoadedKey = '';
+
+function researchJournalTreeKey() {
+  return state.fileName || '(no tree)';
+}
+
+function journalEntryId() {
+  return `jnl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function hypothesisId() {
+  return `hyp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+// One journal entry, normalised from anything a saved file might hold.
+function journalNormalizeEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').trim();
+  const personId = String(raw.personId || '').trim();
+  if (!id || !personId) return null;
+  const type = journalEntryTypes.some((entry) => entry.id === raw.type) ? raw.type : 'note';
+  return {
+    id,
+    personId,
+    date: String(raw.date || '').slice(0, 10),
+    type,
+    title: String(raw.title || '').slice(0, 200),
+    notes: String(raw.notes || '').slice(0, 8000),
+    tags: Array.isArray(raw.tags) ? raw.tags.map((tag) => String(tag).slice(0, 40)).filter(Boolean).slice(0, 20) : [],
+    sources: Array.isArray(raw.sources) ? raw.sources.map((id) => String(id).slice(0, 40)).filter(Boolean).slice(0, 40) : [],
+    timestamp: Number(raw.timestamp) || Date.now()
+  };
+}
+
+function hypothesisNormalize(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').trim();
+  const personId = String(raw.personId || '').trim();
+  if (!id || !personId) return null;
+  const confidence = Number(raw.confidence);
+  return {
+    id,
+    personId,
+    title: String(raw.title || '').slice(0, 200),
+    description: String(raw.description || '').slice(0, 8000),
+    confidence: Number.isFinite(confidence) ? Math.min(100, Math.max(0, Math.round(confidence))) : 50,
+    supporting: String(raw.supporting || '').slice(0, 4000),
+    contradicting: String(raw.contradicting || '').slice(0, 4000),
+    status: hypothesisStatuses.some((entry) => entry.id === raw.status) ? raw.status : 'open',
+    timestamp: Number(raw.timestamp) || Date.now()
+  };
+}
+
+function researchJournalLoad() {
+  const key = researchJournalTreeKey();
+  if (researchJournalLoadedKey === key) return researchJournal;
+  researchJournalLoadedKey = key;
+  researchJournal = new Map();
+  let saved = null;
+  try { saved = readSelection(researchJournalStorageKey); } catch { saved = null; }
+  const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? saved.trees : {};
+  const people = trees[key] && typeof trees[key] === 'object' ? trees[key] : {};
+  for (const [personId, record] of Object.entries(people)) {
+    const journal = (Array.isArray(record?.journal) ? record.journal : []).map(journalNormalizeEntry).filter(Boolean);
+    const hypotheses = (Array.isArray(record?.hypotheses) ? record.hypotheses : []).map(hypothesisNormalize).filter(Boolean);
+    if (journal.length || hypotheses.length) researchJournal.set(personId, { journal, hypotheses });
+  }
+  return researchJournal;
+}
+
+function researchJournalSave() {
+  let saved = null;
+  try { saved = readSelection(researchJournalStorageKey); } catch { saved = null; }
+  const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? { ...saved.trees } : {};
+  const people = {};
+  for (const [personId, record] of researchJournal) {
+    if (!record.journal.length && !record.hypotheses.length) continue;
+    people[personId] = {
+      journal: record.journal.map((entry) => ({ ...entry })),
+      hypotheses: record.hypotheses.map((entry) => ({ ...entry }))
+    };
+  }
+  trees[researchJournalTreeKey()] = people;
+  let ok = false;
+  try { ok = storeSelection(researchJournalStorageKey, { version: 1, trees }) !== false; } catch { ok = false; }
+  return ok;
+}
+
+// The record for a person, created on demand when something is added.
+function researchJournalFor(personId, { create = false } = {}) {
+  researchJournalLoad();
+  const existing = researchJournal.get(personId);
+  if (existing || !create) return existing || null;
+  const blank = { journal: [], hypotheses: [] };
+  researchJournal.set(personId, blank);
+  return blank;
+}
+
+// ---- Journal entries ----
+
+function journalEntries(personId) {
+  const record = researchJournalFor(personId);
+  if (!record) return [];
+  // Newest entry date first, then most recently written.
+  return [...record.journal].sort((left, right) => String(right.date).localeCompare(String(left.date))
+    || right.timestamp - left.timestamp);
+}
+
+function journalSaveEntry(personId, entry) {
+  const record = researchJournalFor(personId, { create: true });
+  const normalized = journalNormalizeEntry({ ...entry, personId });
+  if (!record || !normalized) return null;
+  const index = record.journal.findIndex((item) => item.id === normalized.id);
+  if (index >= 0) record.journal[index] = normalized;
+  else record.journal.push(normalized);
+  researchJournalSave();
+  if (typeof activityResearch === 'function') {
+    activityResearch(index >= 0 ? 'journal-updated' : 'journal-added', personId, normalized.title || normalized.type);
+  }
+  return normalized;
+}
+
+function journalDeleteEntry(personId, entryId) {
+  const record = researchJournalFor(personId);
+  if (!record) return false;
+  const before = record.journal.length;
+  const removed = record.journal.find((item) => item.id === entryId);
+  record.journal = record.journal.filter((item) => item.id !== entryId);
+  if (record.journal.length === before) return false;
+  researchJournalSave();
+  if (typeof activityResearch === 'function' && removed) {
+    activityResearch('journal-deleted', personId, removed.title || removed.type);
+  }
+  return true;
+}
+
+// Every journal entry in the tree, newest first, for the Research Centre panel.
+function journalRecent(limit = 10) {
+  researchJournalLoad();
+  const rows = [];
+  for (const [personId, record] of researchJournal) {
+    for (const entry of record.journal) rows.push({ personId, entry });
+  }
+  return rows.sort((left, right) => String(right.entry.date).localeCompare(String(left.entry.date))
+    || right.entry.timestamp - left.entry.timestamp).slice(0, limit);
+}
+
+// ---- Hypotheses ----
+
+function hypothesesFor(personId) {
+  const record = researchJournalFor(personId);
+  if (!record) return [];
+  return [...record.hypotheses].sort((left, right) => right.timestamp - left.timestamp);
+}
+
+function hypothesisSave(personId, hypothesis) {
+  const record = researchJournalFor(personId, { create: true });
+  const normalized = hypothesisNormalize({ ...hypothesis, personId });
+  if (!record || !normalized) return null;
+  const index = record.hypotheses.findIndex((item) => item.id === normalized.id);
+  const previous = index >= 0 ? record.hypotheses[index] : null;
+  if (index >= 0) record.hypotheses[index] = normalized;
+  else record.hypotheses.push(normalized);
+  researchJournalSave();
+  if (typeof activityResearch === 'function') {
+    // A status change is its own milestone; otherwise it is an add or an update.
+    let type = index >= 0 ? 'hypothesis-updated' : 'hypothesis-added';
+    if (normalized.status !== (previous?.status || '')) {
+      if (normalized.status === 'verified') type = 'hypothesis-verified';
+      else if (normalized.status === 'rejected') type = 'hypothesis-rejected';
+    }
+    activityResearch(type, personId, normalized.title || 'Hypothesis');
+  }
+  return normalized;
+}
+
+function hypothesisDelete(personId, id) {
+  const record = researchJournalFor(personId);
+  if (!record) return false;
+  const before = record.hypotheses.length;
+  record.hypotheses = record.hypotheses.filter((item) => item.id !== id);
+  if (record.hypotheses.length === before) return false;
+  researchJournalSave();
+  if (typeof activityResearch === 'function') activityResearch('hypothesis-updated', personId, 'Hypothesis removed');
+  return true;
+}
+
+// Counts for the dashboard, computed from the loaded (cached) store only.
+function journalSummary() {
+  researchJournalLoad();
+  let entries = 0;
+  let hypotheses = 0;
+  let open = 0;
+  for (const record of researchJournal.values()) {
+    entries += record.journal.length;
+    hypotheses += record.hypotheses.length;
+    open += record.hypotheses.filter((item) => item.status === 'open' || item.status === 'likely').length;
+  }
+  return { entries, hypotheses, open };
+}
+// ---------------------------------------------------------------------------
+// 24. Research Centre: the page (dashboard, opportunities, backlog, board)
+// ---------------------------------------------------------------------------
+// The Research Centre turns the open tree into a research plan. It is
+// opportunity-driven: opening the page shows counts and summaries only, and a
+// list of people appears only when the researcher drills into a category,
+// searches, or opens the backlog.
+//
+//   Dashboard      summary tiles, the research backlog strip, statistics and
+//                  "What should I research next?"
+//   Opportunities  grouped counts of missing information; clicking a row lists
+//                  the people affected, one page at a time.
+//   Backlog        only the people the researcher added, with filters and sorting.
+//   Board          a person-based kanban: one card per person, never per task.
+//   Brick walls    flagged ancestors with notes and a research strategy.
+//   Sources        the data-driven source library, with enable/disable and
+//                  priority overrides saved with the tree.
+//   Workspace      everything about one person: scores, gaps, tasks, notes,
+//                  sources, links and history.
+//   Completed      finished research, kept for the record.
+//   Statistics     averages and counts for the whole tree.
+//
+// Scores, opportunities, suggested tasks and source links are defined once in
+// 23-research-core.js and shared with the Node tests. This module owns the DOM,
+// storage (through the selections framework, keyed by person id only) and the
+// page itself.
+
+// ---------- Storage
+// One record per installation, holding the app-level settings plus a section
+// per tree (keyed by file name), so two trees never share notes or backlog
+// entries. Records refer to people by id only.
+
+const researchStorageKey = 'kinship-atlas:research-centre:v1';
+const researchSortOptions = new Set(['queue-desc', 'queue-asc', 'score-asc', 'score-desc', 'priority', 'added-desc', 'updated-desc', 'surname', 'given', 'birth', 'death', 'missing-desc']);
+
+// ---------- Records ----------
+
+let researchMode = false;
+let researchLoaded = false;
+let researchTab = 'dashboard';
+let researchRecords = new Map();
+let researchCustomSources = [];
+let researchDisabledSources = new Set();
+let researchPriorityOverrides = new Map();
+let researchConfig = defaultResearchConfig();
+let researchSort = 'queue-desc';
+let researchFilters = { search: '', status: '', priority: '', favourites: false, brickWall: false };
+let researchDrill = { typeId: '', shown: 0 };
+let researchWorkspaceId = '';
+let researchCache = { token: '', value: null };
+
+function researchBlankRecord(personId) {
+  return {
+    personId, addedDate: new Date().toISOString(), updatedDate: new Date().toISOString(),
+    status: 'backlog', priority: 'medium', researchScore: 0, queueScore: 0,
+    notes: '', strategy: '', brickWall: false, researchTasks: [], activity: [],
+    // Suggestion ids the researcher dismissed (the dismiss-all action). Kept so a
+    // dismissed suggestion does not reappear on the next render.
+    ignoredSuggestions: []
+  };
+}
+
+// Accepts every shape a research record could have been saved in and returns a
+// clean record, so a hand-edited or older selections file cannot throw.
+function researchNormalizeRecord(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const personId = researchCleanId(raw.personId ?? raw.id);
+  if (!personId) return null;
+  const record = researchBlankRecord(personId);
+  const status = String(raw.status || '').toLowerCase().replace(/\s+/g, '-');
+  if (researchStatuses.includes(status)) record.status = status;
+  const priority = String(raw.priority || '').toLowerCase();
+  if (researchPriorities.includes(priority)) record.priority = priority;
+  if (typeof raw.addedDate === 'string' && raw.addedDate) record.addedDate = raw.addedDate;
+  if (typeof raw.updatedDate === 'string' && raw.updatedDate) record.updatedDate = raw.updatedDate;
+  record.researchScore = researchClamp(Number(raw.researchScore) || 0);
+  record.queueScore = researchClamp(Number(raw.queueScore) || 0);
+  record.notes = typeof raw.notes === 'string' ? raw.notes : '';
+  record.strategy = typeof raw.strategy === 'string' ? raw.strategy : '';
+  record.brickWall = Boolean(raw.brickWall) || record.status === 'brick-wall';
+  if (record.brickWall && record.status !== 'brick-wall' && record.status !== 'completed') record.status = 'brick-wall';
+  record.researchTasks = (Array.isArray(raw.researchTasks) ? raw.researchTasks : [])
+    .map((task, index) => {
+      if (!task || typeof task !== 'object') return null;
+      const label = String(task.label || task.text || '').trim();
+      if (!label) return null;
+      return {
+        id: String(task.id || `task-${index}`), label,
+        done: Boolean(task.done),
+        createdDate: typeof task.createdDate === 'string' ? task.createdDate : '',
+        doneDate: typeof task.doneDate === 'string' ? task.doneDate : '',
+        opportunity: typeof task.opportunity === 'string' ? task.opportunity : ''
+      };
+    })
+    .filter(Boolean);
+  record.activity = (Array.isArray(raw.activity) ? raw.activity : [])
+    .filter((entry) => entry && typeof entry === 'object' && entry.text)
+    .slice(-200)
+    .map((entry) => ({ date: typeof entry.date === 'string' ? entry.date : '', text: String(entry.text) }));
+  record.ignoredSuggestions = (Array.isArray(raw.ignoredSuggestions) ? raw.ignoredSuggestions : [])
+    .filter((id) => typeof id === 'string');
+  return record;
+}
+
+function researchNormalizeSource(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '');
+  const name = String(raw.name || '').trim();
+  if (!id || !name) return null;
+  return {
+    id, name,
+    url: String(raw.url || '').trim(),
+    searchUrl: String(raw.searchUrl || '').trim(),
+    profileUrl: String(raw.profileUrl || '').trim(),
+    countries: Array.isArray(raw.countries) ? raw.countries.map(String) : ['Global'],
+    regions: Array.isArray(raw.regions) ? raw.regions.map(String) : [],
+    eventTypes: Array.isArray(raw.eventTypes) ? raw.eventTypes.map((entry) => String(entry).toLowerCase()) : ['all'],
+    categories: Array.isArray(raw.categories) ? raw.categories.map(String) : ['Custom'],
+    access: ['free', 'paid', 'mixed'].includes(raw.access) ? raw.access : 'mixed',
+    priority: Number.isFinite(Number(raw.priority)) ? Number(raw.priority) : 50,
+    description: String(raw.description || ''),
+    custom: true
+  };
+}
+
+function researchTreeSection() {
+  return state.fileName || '(no tree)';
+}
+
+function loadResearchCentre() {
+  let saved = null;
+  try { saved = readSelection(researchStorageKey); } catch { saved = null; }
+  researchConfig = researchNormalizeConfig(saved?.config);
+  researchSort = researchSortOptions.has(saved?.sort) ? saved.sort : 'queue-desc';
+  const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? saved.trees : {};
+  const list = Array.isArray(trees[researchTreeSection()]) ? trees[researchTreeSection()] : [];
+  researchRecords = new Map();
+  for (const raw of list) {
+    const record = researchNormalizeRecord(raw);
+    if (record && !researchRecords.has(record.personId)) researchRecords.set(record.personId, record);
+  }
+  researchCustomSources = (Array.isArray(saved?.sources?.custom) ? saved.sources.custom : []).map(researchNormalizeSource).filter(Boolean);
+  researchDisabledSources = new Set((Array.isArray(saved?.sources?.disabled) ? saved.sources.disabled : []).map((id) => String(id).toLowerCase()));
+  researchPriorityOverrides = new Map();
+  const overrides = saved?.sources?.priority && typeof saved.sources.priority === 'object' ? saved.sources.priority : {};
+  for (const [id, value] of Object.entries(overrides)) {
+    const priority = Number(value);
+    if (Number.isFinite(priority)) researchPriorityOverrides.set(String(id).toLowerCase(), priority);
+  }
+  researchLoaded = true;
+  researchInvalidate();
+  syncResearchCentreControls();
+}
+
+function saveResearchCentre() {
+  let saved = null;
+  try { saved = readSelection(researchStorageKey); } catch { saved = null; }
+  const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? { ...saved.trees } : {};
+  trees[researchTreeSection()] = [...researchRecords.values()].map((record) => ({ ...record }));
+  const record = {
+    version: 1,
+    config: researchConfig,
+    sort: researchSort,
+    sources: {
+      custom: researchCustomSources.map((source) => ({ ...source })),
+      disabled: [...researchDisabledSources],
+      priority: Object.fromEntries(researchPriorityOverrides)
+    },
+    trees
+  };
+  let ok = false;
+  try { ok = storeSelection(researchStorageKey, record) !== false; } catch { ok = false; }
+  return ok;
+}
+
+function researchRecordsMap() {
+  if (!researchLoaded) loadResearchCentre();
+  return researchRecords;
+}
+
+function researchRecord(personId) {
+  return researchRecordsMap().get(researchCleanId(personId)) || null;
+}
+
+function researchIsInBacklog(personId) {
+  return Boolean(researchRecord(personId));
+}
+
+function researchLog(record, text) {
+  record.activity = [...(record.activity || []), { date: new Date().toISOString(), text }].slice(-200);
+  record.updatedDate = new Date().toISOString();
+}
+
+// ---------- Tree analysis (cached) ----------
+
+// Text that counts as a recorded biography. A Biography event counts as soon as
+// it exists, because its title and story are the biography; any other event note
+// with real text counts too.
+function researchBiographyText(person) {
+  const notes = [];
+  for (const event of person?.events || []) {
+    const kind = String(event.type || '').toUpperCase();
+    if (kind === 'EVEN' && /^biography$/i.test(event.detail || '')) {
+      if (event.title) notes.push(event.title);
+      if (researchHasText((event.notes || []).join(' '))) notes.push(event.notes.join(' '));
+      continue;
+    }
+    for (const note of event.notes || []) if (researchHasText(note)) notes.push(note);
+  }
+  for (const field of person?.fields || []) {
+    if (String(field.tag).toUpperCase() === 'NOTE' && researchHasText(field.value)) notes.push(field.value);
+  }
+  return notes.join(' ').slice(0, 2000);
+}
+
+// True when a recorded media path looks like a picture the browser can draw.
+function researchIsImagePath(path) {
+  return /\.(avif|bmp|gif|jpe?g|png|webp)$/i.test(String(path || ''));
+}
+
+function researchProfileImagePath(person) {
+  const preferred = state.primaryMedia.get(person.id);
+  if (preferred && researchIsImagePath(preferred)) return preferred;
+  return person.mediaPaths.find((path) => researchIsImagePath(path)) || '';
+}
+
+// A cheap change signature for the whole tree. Any edit, favourite change or
+// media selection changes it, which is what drops the cached analysis.
+function researchTreeSignature() {
+  let events = 0;
+  for (const person of state.people.values()) events += person.events.length;
+  return [
+    state.fileName, state.people.size, state.families.size, state.sources.size,
+    state.primaryMedia.size, state.mediaTypes.size, state.gedcomDirty ? 1 : 0, events,
+    typeof favouriteCount === 'function' ? favouriteCount() : 0,
+    researchRecords.size
+  ].join('|');
+}
+
+function researchInvalidate() {
+  researchCache = { token: '', value: null };
+}
+
+// Facts for one person, reusing the tree's kinship graph. The country resolver
+// is the app's own place lookup, so the naturalisation rule reads the same
+// country names the flags and reports do.
+function researchFactsFor(person, graph) {
+  const relations = {
+    parents: [...(graph?.parents.get(person.id) || [])],
+    children: [...(graph?.children.get(person.id) || [])],
+    partners: [...(graph?.partners.get(person.id) || [])]
+  };
+  const profileImage = researchProfileImagePath(person);
+  return researchFacts(person, {
+    relations,
+    biography: researchBiographyText(person),
+    profileImage: Boolean(profileImage),
+    countryOf: researchCountryName
+  });
+}
+
+// A place's country, using the app's own flag alias table, or '' when the place
+// names no known country. A bare country name ("Germany", "Scotland") is matched
+// literally, because the qualified place lookup only understands fuller places.
+function researchCountryName(place) {
+  const flag = typeof countryFlagForPlace === 'function' ? countryFlagForPlace(place) : null;
+  return flag?.country || researchRawCountryAlias(place);
+}
+
+// The app's flag table is a list of [alias, flagCode, countryName] tuples and the
+// place lookup expects places to arrive already qualified. A bare country name
+// in a bare "Germany" field therefore has to be matched against the table
+// literally, taking the country name from the third element.
+function researchRawCountryAlias(place) {
+  const text = String(place || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (!text) return '';
+  const table = Array.isArray(typeof countryFlagAliases !== 'undefined' ? countryFlagAliases : null)
+    ? countryFlagAliases
+    : [];
+  const match = table.find(([alias]) => String(alias || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() === text);
+  return match ? match[2] || '' : '';
+}
+
+// The whole-tree analysis the Research Centre draws from. Everything that needs
+// every person is computed here once and reused until the tree changes:
+//   scores      Map personId -> { research, queue, band, facts }
+//   counts      Map opportunityId -> number of people affected
+//   statistics  averages and totals
+//   next        the highest queue scores, already sorted and limited
+function researchAnalysis() {
+  const token = researchTreeSignature();
+  if (researchCache.value && researchCache.token === token) return researchCache.value;
+  const config = researchConfig;
+  const graph = kinshipGraph();
+  const scores = new Map();
+  const counts = new Map(researchOpportunityTypes.map((type) => [type.id, 0]));
+  const records = researchRecordsMap();
+  let scoreTotal = 0;
+  let queueTotal = 0;
+  let noSources = 0;
+  let noImages = 0;
+  let noBirth = 0;
+  let noDeath = 0;
+  let noMarriage = 0;
+  let noBiography = 0;
+  let noOccupation = 0;
+  let noResidence = 0;
+  let livingCount = 0;
+  const ranked = [];
+
+  for (const person of state.people.values()) {
+    const facts = researchFactsFor(person, graph);
+    const living = researchIsPotentiallyLiving(facts);
+    const { score } = researchScoreFor(facts, config);
+    const record = records.get(person.id) || null;
+    const openTasks = record ? record.researchTasks.filter((task) => !task.done).length : 0;
+    const recentActivity = record && record.updatedDate
+      ? (Date.now() - Date.parse(record.updatedDate)) < 30 * 86400000
+      : false;
+    const queue = researchQueueScoreFor(facts, {
+      config,
+      researchScore: score,
+      favourite: typeof isFavourite === 'function' && isFavourite(person.id),
+      brickWall: Boolean(record?.brickWall),
+      openTasks,
+      priority: record?.priority || '',
+      recentActivity,
+      status: record?.status || 'none'
+    });
+    scores.set(person.id, { research: score, queue, band: researchScoreBand(score), facts, record, living });
+    scoreTotal += score;
+    queueTotal += queue;
+    if (living) livingCount += 1;
+    if (!facts.sources) noSources += 1;
+    if (!facts.profileImage) noImages += 1;
+    if (!facts.birth) noBirth += 1;
+    // A person who may still be alive is not counted as missing a death.
+    if (!facts.death && !living) noDeath += 1;
+    if (!facts.married) noMarriage += 1;
+    if (!facts.biography) noBiography += 1;
+    if (!facts.occupation) noOccupation += 1;
+    if (!facts.residence) noResidence += 1;
+    for (const type of researchOpportunityTypes) {
+      if (researchMatchesOpportunity(facts, type.id)) counts.set(type.id, counts.get(type.id) + 1);
+    }
+    ranked.push({ personId: person.id, research: score, queue });
+  }
+
+  ranked.sort((left, right) => right.queue - left.queue || left.research - right.research);
+  const brickWalls = [...records.values()].filter((record) => record.brickWall || record.status === 'brick-wall').length;
+  const value = {
+    token,
+    scores,
+    counts,
+    ranked,
+    next: ranked.slice(0, config.nextLimit),
+    statistics: {
+      people: state.people.size,
+      averageResearch: state.people.size ? Math.round(scoreTotal / state.people.size) : 0,
+      averageQueue: state.people.size ? Math.round(queueTotal / state.people.size) : 0,
+      noSources, noImages, noBirth, noDeath, noMarriage, noBiography, noOccupation, noResidence,
+      brickWalls, livingCount,
+      backlog: [...records.values()].filter((record) => record.status === 'backlog').length,
+      inProgress: [...records.values()].filter((record) => record.status === 'in-progress').length,
+      waiting: [...records.values()].filter((record) => record.status === 'waiting').length,
+      completed: [...records.values()].filter((record) => record.status === 'completed').length,
+      active: [...records.values()].filter((record) => record.status !== 'completed').length
+    }
+  };
+  researchCache = { token, value };
+  return value;
+}
+
+// The people matching one opportunity, computed on demand: the dashboard only
+// ever shows counts, so a 100,000-person tree is never turned into a list until
+// the researcher asks for it.
+function researchOpportunityPeople(typeId, limit = Infinity) {
+  const type = researchOpportunityTypes.find((entry) => entry.id === typeId);
+  if (!type) return [];
+  const graph = kinshipGraph();
+  const matches = [];
+  for (const person of state.people.values()) {
+    if (matches.length >= limit) break;
+    const facts = researchFactsFor(person, graph);
+    if (researchMatchesOpportunity(facts, typeId)) matches.push(person);
+  }
+  matches.sort((left, right) => left.name.localeCompare(right.name, undefined, { sensitivity: 'base' }));
+  return matches;
+}
+
+// ---------- Sources (catalogue + preferences) ----------
+
+// The catalogue the page works with: the data file, then any sources the
+// researcher added, with saved priority overrides applied.
+function researchSources() {
+  const base = researchSourceCatalogue().map((source) => ({
+    ...source,
+    countries: Array.isArray(source.countries) ? source.countries : [],
+    regions: Array.isArray(source.regions) ? source.regions : [],
+    eventTypes: Array.isArray(source.eventTypes) ? source.eventTypes : ['all'],
+    categories: Array.isArray(source.categories) ? source.categories : []
+  }));
+  const custom = researchCustomSources.map((source) => ({ ...source }));
+  const seen = new Set();
+  const merged = [];
+  for (const source of [...base, ...custom]) {
+    const key = String(source.id).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const override = researchPriorityOverrides.get(key);
+    merged.push({ ...source, priority: Number.isFinite(override) ? override : source.priority, disabled: researchDisabledSources.has(key) });
+  }
+  return merged;
+}
+
+function researchSourcesForPerson(personId) {
+  const person = state.people.get(personId);
+  if (!person) return [];
+  const facts = researchFactsFor(person, kinshipGraph());
+  const country = researchCountryForFacts(facts);
+  // The recommended event type follows the first major gap in the record.
+  // A person who may still be alive is never pointed at death records.
+  const living = researchIsPotentiallyLiving(facts);
+  let eventType = '';
+  if (!facts.birth) eventType = 'birth';
+  else if (!facts.death && !living) eventType = 'death';
+  else if (!facts.obituary && !facts.burial && !living) eventType = 'obituary';
+  return researchRecommendSources(person, facts, {
+    sources: researchSources().filter((source) => !source.disabled),
+    country,
+    eventType,
+    limit: 6
+  });
+}
+
+function researchSearchLinksFor(personId) {
+  const person = state.people.get(personId);
+  if (!person) return [];
+  const facts = researchFactsFor(person, kinshipGraph());
+  const context = researchSearchContext(facts, person, researchCountryForFacts(facts));
+  return researchSources()
+    .filter((source) => !source.disabled)
+    .map((source) => ({ source, url: researchSourceUrl(source, context) }))
+    .filter((entry) => entry.url);
+}
+
+// ---------- Backlog actions ----------
+
+// Adds a person to the research backlog, capturing both scores at that moment
+// so the researcher can see how the profile looked when work began. Suggested
+// tasks are offered in the workspace; nothing is created until accepted.
+function researchAddToBacklog(personId, { status = 'backlog' } = {}) {
+  const person = state.people.get(researchCleanId(personId));
+  if (!person) return null;
+  const records = researchRecordsMap();
+  const existing = records.get(person.id);
+  if (existing) return existing;
+  const analysis = researchAnalysis();
+  const entry = analysis.scores.get(person.id);
+  const record = researchBlankRecord(person.id);
+  record.status = researchStatuses.includes(status) ? status : 'backlog';
+  record.priority = status === 'brick-wall' ? 'high' : 'medium';
+  record.brickWall = record.status === 'brick-wall';
+  record.researchScore = entry?.research ?? 0;
+  record.queueScore = entry?.queue ?? 0;
+  researchLog(record, 'Added to the research backlog.');
+  records.set(person.id, record);
+  if (typeof activityResearch === 'function') {
+    activityResearch(record.brickWall ? 'brick-wall-added' : 'backlog-added', person.id, person.name);
+  }
+  const saved = saveResearchCentre();
+  researchInvalidate();
+  syncResearchCentreControls();
+  const suffix = saved ? '' : ' This browser could not remember it after closing.';
+  showToast(`${person.name} added to the research backlog.${suffix}`);
+  return record;
+}
+
+// Removes a person from the active backlog. Completed history is kept: the
+// researcher can still find them under Completed research.
+function researchRemoveFromBacklog(personId) {
+  const records = researchRecordsMap();
+  const record = records.get(researchCleanId(personId));
+  if (!record) return false;
+  const person = state.people.get(record.personId);
+  records.delete(record.personId);
+  saveResearchCentre();
+  researchInvalidate();
+  if (researchWorkspaceId === record.personId) researchWorkspaceId = '';
+  if (typeof activityResearch === 'function') activityResearch('backlog-removed', record.personId, person?.name || record.personId);
+  syncResearchCentreControls();
+  showToast(`${person?.name || 'This person'} removed from the research backlog.`);
+  return true;
+}
+
+function researchSetStatus(personId, status) {
+  const record = researchRecord(personId);
+  if (!record || !researchStatuses.includes(status) || record.status === status) return false;
+  record.status = status;
+  if (status === 'brick-wall') record.brickWall = true;
+  researchLog(record, `Status changed to ${researchStatusLabels[status]}.`);
+  saveResearchCentre();
+  researchInvalidate();
+  renderResearchCentre();
+  return true;
+}
+
+function researchSetPriority(personId, priority) {
+  const record = researchRecord(personId);
+  if (!record || !researchPriorities.includes(priority) || record.priority === priority) return false;
+  record.priority = priority;
+  researchLog(record, `Priority set to ${researchPriorityLabels[priority]}.`);
+  saveResearchCentre();
+  researchInvalidate();
+  renderResearchCentre();
+  return true;
+}
+
+function researchSetNotes(personId, notes) {
+  const record = researchRecord(personId);
+  if (!record) return false;
+  if (record.notes === notes) return true;
+  record.notes = String(notes || '');
+  record.updatedDate = new Date().toISOString();
+  saveResearchCentre();
+  return true;
+}
+
+function researchSetStrategy(personId, strategy) {
+  const record = researchRecord(personId);
+  if (!record) return false;
+  if (record.strategy === strategy) return true;
+  record.strategy = String(strategy || '');
+  record.updatedDate = new Date().toISOString();
+  saveResearchCentre();
+  return true;
+}
+
+function researchToggleBrickWall(personId) {
+  const record = researchRecord(personId);
+  const person = state.people.get(researchCleanId(personId));
+  if (!record || !person) return false;
+  record.brickWall = !record.brickWall;
+  if (record.brickWall && record.status !== 'completed') record.status = 'brick-wall';
+  if (typeof activityResearch === 'function') {
+    activityResearch(record.brickWall ? 'brick-wall-added' : 'brick-wall-removed', record.personId,
+      (state.people.get(record.personId) || {}).name || record.personId);
+  }
+  if (!record.brickWall && record.status === 'brick-wall') record.status = 'backlog';
+  researchLog(record, record.brickWall ? 'Flagged as a brick wall.' : 'Brick wall flag removed.');
+  saveResearchCentre();
+  researchInvalidate();
+  syncResearchCentreControls();
+  if (researchMode) renderResearchCentre();
+  showToast(record.brickWall ? `${person.name} flagged as a brick wall.` : `${person.name} is no longer a brick wall.`);
+  return record.brickWall;
+}
+
+function researchToggleTask(personId, taskId) {
+  const record = researchRecord(personId);
+  if (!record) return false;
+  const task = record.researchTasks.find((entry) => entry.id === taskId);
+  if (!task) return false;
+  task.done = !task.done;
+  task.doneDate = task.done ? new Date().toISOString() : '';
+  researchLog(record, `${task.done ? 'Completed' : 'Reopened'} task: ${task.label}.`);
+  if (typeof activityResearch === 'function') {
+    activityResearch(task.done ? 'task-completed' : 'task-reopened', personId, task.label);
+  }
+  saveResearchCentre();
+  researchInvalidate();
+  renderResearchCentre();
+  return task.done;
+}
+
+// A stable key for a task label, so the same gap suggested twice is recognised
+// as one task. The em dash separates the action from the gap description and is
+// ignored, as is case and punctuation: "Find an occupation — missing occupations"
+// and "Find an occupation" compare equal.
+function researchTaskKey(label) {
+  return String(label || '').split('—')[0].toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+// Every task a person already has that was created for a particular gap. Older
+// tasks carry only the label, so the label's action words are matched too.
+function researchTaskForOpportunity(record, type) {
+  if (!record) return null;
+  const action = researchTaskKey(researchSuggestionMap[type.id] || type.task);
+  const label = String(type.label || '').toLocaleLowerCase();
+  return (record.researchTasks || []).find((task) => task.opportunity === type.id
+    || (action && researchTaskKey(task.label) === action)
+    || (task.label || '').toLocaleLowerCase().includes(label)) || null;
+}
+
+// Adds a task for one gap. The gap id is stored on the task so the Missing
+// Information list and the task list can never disagree, and a duplicate is
+// refused rather than silently created.
+function researchAddTask(personId, label, opportunity = '') {
+  const record = researchRecord(personId);
+  const text = String(label || '').trim();
+  if (!record || !text) return false;
+  const key = researchTaskKey(text);
+  const duplicate = (record.researchTasks || []).some((task) => (opportunity && task.opportunity === opportunity)
+    || (key && researchTaskKey(task.label) === key && !task.done));
+  if (duplicate) return false;
+  const type = opportunity ? researchOpportunityTypes.find((entry) => entry.id === opportunity) : null;
+  record.researchTasks.push({
+    id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    label: text, done: false, createdDate: new Date().toISOString(), doneDate: '',
+    opportunity: opportunity || '',
+    detail: type?.task || '',
+    eventType: type?.sourceEvent || ''
+  });
+  researchLog(record, `Added task: ${text}.`);
+  if (typeof activityResearch === 'function') activityResearch('task-added', personId, text);
+  saveResearchCentre();
+  researchInvalidate();
+  renderResearchCentre();
+  return true;
+}
+
+function researchDeleteTask(personId, taskId) {
+  const record = researchRecord(personId);
+  if (!record) return false;
+  const before = record.researchTasks.length;
+  record.researchTasks = record.researchTasks.filter((task) => task.id !== taskId);
+  if (record.researchTasks.length === before) return false;
+  saveResearchCentre();
+  researchInvalidate();
+  renderResearchCentre();
+  return true;
+}
+
+// Accepts the suggested tasks (all of them, or the ids given) for one person.
+// Accepting one suggestion removes it from the list that renders, because the
+// task now exists; the counts follow automatically from researchInvalidate.
+function researchAcceptSuggestions(personId, ids = null) {
+  const record = researchRecord(personId);
+  const person = state.people.get(researchCleanId(personId));
+  if (!record || !person) return 0;
+  const facts = researchFactsFor(person, kinshipGraph());
+  const suggestions = researchSuggestedTasks(facts, { limit: 8, brickWall: record.brickWall });
+  const wanted = ids ? new Set(ids) : null;
+  let added = 0;
+  const existing = new Set(record.researchTasks.map((task) => task.label.toLowerCase()));
+  for (const suggestion of suggestions) {
+    if (wanted && !wanted.has(suggestion.id)) continue;
+    if (existing.has(suggestion.label.toLowerCase())) continue;
+    record.researchTasks.push({
+      id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      label: suggestion.label, done: false, createdDate: new Date().toISOString(), doneDate: '',
+      // The detail (and any event type the suggestion already carries) is kept on
+      // the task so the card can say what is missing and offer to open the event,
+      // instead of only repeating the label.
+      opportunity: suggestion.opportunity,
+      detail: suggestion.detail || '',
+      eventType: suggestion.eventType || ''
+    });
+    added += 1;
+  }
+  if (added) {
+    // A task accepted from the list is no longer a pending suggestion.
+    record.ignoredSuggestions = (record.ignoredSuggestions || []).filter((id) => !(wanted ? wanted.has(id) : true));
+    researchLog(record, added === 1 ? 'Accepted 1 suggested task.' : `Accepted ${added} suggested tasks.`);
+    saveResearchCentre();
+    researchInvalidate();
+    renderResearchCentre();
+  }
+  return added;
+}
+
+// ---------- Research tasks ----------
+
+// A task card: what to do, its status, the sources worth trying, ready-made
+// search links and a button that opens the event the task is about. The event
+// type comes from the opportunity the task was created for.
+function researchTaskCard(task, personId, facts) {
+  // Defensive defaults: a task saved by an older version (or a hand-written one)
+  // may have no id or label, and a card must still render and behave.
+  if (!task.id) task.id = `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  if (!task.label) task.label = 'Research task';
+  const item = document.createElement('li');
+  item.className = `research-task-card${task.done ? ' is-done' : ''}`;
+  const head = document.createElement('div');
+  head.className = 'research-task-card-head';
+  const label = document.createElement('label');
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = task.done;
+  box.dataset.researchTaskToggle = task.id;
+  box.dataset.personId = personId;
+  const name = document.createElement('span');
+  name.className = 'research-task-name';
+  name.textContent = task.label;
+  label.append(box, name);
+  const status = document.createElement('span');
+  status.className = `research-task-status${task.done ? ' is-done' : ''}`;
+  status.textContent = task.done ? 'Done' : 'Open';
+  // The priority shown is the task's own when it was set, otherwise the person's
+  // backlog priority, which is what actually orders the research.
+  const record = typeof researchRecord === 'function' ? researchRecord(personId) : null;
+  const priorityKey = task.priority || record?.priority || 'medium';
+  const priority = document.createElement('span');
+  priority.className = `research-flag research-flag-${priorityKey}`;
+  priority.textContent = `Priority: ${researchPriorityLabels[priorityKey] || priorityKey}`;
+  head.append(label, priority, status);
+  item.append(head);
+
+  // Only tasks created from an opportunity carry a gap; hand-written tasks have
+  // no metadata line at all (the label already says what to do).
+  if (task.opportunity) {
+    const meta = document.createElement('p');
+    meta.className = 'research-task-meta';
+    meta.textContent = `Gap: ${researchOpportunityLabel(task.opportunity)}`;
+    if (task.detail) meta.textContent += ` — ${task.detail}`;
+    item.append(meta);
+  }
+
+  // Suggested sources and pre-filled links for this task's record type.
+  const eventType = researchTaskEventType(task);
+  const sources = researchSourcesForTask(task, eventType);
+  if (sources.length) {
+    const sourceBlock = document.createElement('div');
+    sourceBlock.className = 'research-task-sources';
+    const heading = document.createElement('span');
+    heading.className = 'research-task-sources-label';
+    heading.textContent = 'Suggested sources';
+    sourceBlock.append(heading);
+    for (const source of sources) {
+      const link = document.createElement('a');
+      link.href = researchSourceUrl(source, researchSearchContext(facts, state.people.get(personId) || {}, researchCountryForFacts(facts)));
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.className = 'research-task-source';
+      link.textContent = source.name;
+      link.title = source.description || source.name;
+      sourceBlock.append(link);
+    }
+    item.append(sourceBlock);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'research-task-actions';
+  // The button label is part of the specification, so it keeps its title case.
+  if (eventType) {
+    actions.append(researchButton('Open Relevant Event', {
+      className: 'button button-secondary research-task-open-event',
+      title: researchTaskEventTitle(task, eventType),
+      data: { researchOpenEvent: task.id, personId, eventType }
+    }));
+  }
+  actions.append(researchButton('Delete', {
+    className: 'button button-secondary research-task-delete',
+    title: 'Delete this task',
+    data: { researchTaskDelete: task.id, personId }
+  }));
+  item.append(actions);
+  return item;
+}
+
+// The human name of an opportunity id.
+function researchOpportunityLabel(opportunityId) {
+  const type = researchOpportunityTypes.find((entry) => entry.id === opportunityId);
+  return type ? type.label : opportunityId;
+}
+
+// Which life event a task is about, so "Open Relevant Event" knows where to go.
+// Only tasks whose gap maps onto a real GEDCOM event get a button; the others
+// (sources, media, parents) have no event to open.
+function researchTaskEventType(task) {
+  // explicit metadata wins, then the opportunity the task was created for,
+  // then the task's own label ("/Find an occupation" -> OCCU), so every task that
+  // names a record type gets the button, however it was created or saved.
+  const byLabel = researchTaskEventTypeFromLabel(task.label);
+  if (task.eventType && researchTaskEventKeyValid(task.eventType)) return task.eventType;
+  const opportunity = researchOpportunityTypes.find((entry) => entry.id === task.opportunity);
+  if (opportunity?.sourceEvent) return opportunity.sourceEvent;
+  return byLabel;
+}
+
+function researchTaskEventKeyValid(eventType) {
+  return Boolean(lifeEventTypes.find((entry) => entry.key === eventType || entry.tag === eventType));
+}
+
+// Matches the words a task label uses ("Find an occupation", "Add a profile
+// image", "Open the marriage event") to the life event it is about. Profile
+// images are media, not an event, so they report 'profile-image'.
+const researchTaskEventLabelPatterns = [
+  [/profile image|portrait/i, 'profile-image'],
+  [/\bbirth\b/i, 'BIRT'], [/\bdeath\b/i, 'DEAT'], [/marriage/i, 'MARR'], [/divorce/i, 'DIV'],
+  [/occupation/i, 'OCCU'], [/biograph|life story/i, 'BIO'], [/residence|address/i, 'RESI'],
+  [/burial|cemetery|grave/i, 'BURI'], [/census/i, 'CENS'], [/military|service record/i, 'MILT'],
+  [/immigration|arrival|passenger/i, 'IMMI'], [/emigration|departure/i, 'EMIG'],
+  [/naturali[sz]ation/i, 'NATU'], [/probate|will\b/i, 'PROB'], [/obituary/i, 'DEAT'],
+  [/education|school/i, 'EDUC'], [/baptism|christening/i, 'BAPM']
+];
+
+function researchTaskEventTypeFromLabel(label) {
+  const text = String(label || '');
+  if (!text) return '';
+  for (const [pattern, key] of researchTaskEventLabelPatterns) if (pattern.test(text)) return key;
+  return '';
+}
+
+function researchTaskEventTitle(task, eventType) {
+  if (eventType === 'profile-image') return 'Open the media / profile image screen';
+  const config = lifeEventTypes.find((entry) => entry.key === eventType || entry.tag === eventType);
+  return config ? `Open the ${config.label} event` : `Open the ${eventType} event`;
+}
+
+// The sources worth trying for one task, by record type and the person's country.
+// Falls back to the general recommendation list when the task names no event.
+function researchSourcesForTask(task, eventType) {
+  const person = state.people.get(researchWorkspaceId);
+  if (!person) return [];
+  const facts = researchFactsFor(person, kinshipGraph());
+  const country = researchCountryForFacts(facts);
+  const sources = researchSources().filter((source) => !source.disabled);
+  // "all" is a wildcard in the source catalogue, so asking for it would return
+  // the general list for tasks that do name a record type. Pass the event only
+  // when there is one; otherwise undefined keeps the mixed recommendation.
+  return researchRecommendSources(person, facts, { sources, country, eventType: eventType || undefined, limit: 4 });
+}
+
+// ---------- Rendering helpers ----------
+
+function researchElements() {
+  return {
+    view: document.querySelector('#researchCentreView'),
+    content: document.querySelector('#researchCentreContent'),
+    tabs: document.querySelector('#researchCentreTabs'),
+    title: document.querySelector('#researchCentreTitle'),
+    subtitle: document.querySelector('#researchCentreSubtitle'),
+    fileName: document.querySelector('#researchCentreFileName')
+  };
+}
+
+// The circular Research Score indicator. The band class only selects a colour
+// from styles.css; the ring itself is a conic gradient of the arc.
+function researchScoreRing(score, { size = 46, label = true, title = '' } = {}) {
+  const value = researchClamp(Math.round(Number(score) || 0));
+  const band = researchScoreBand(value);
+  const ring = document.createElement('span');
+  ring.className = `research-ring research-ring-${band.key}${size >= 72 ? ' research-ring-large' : ''}`;
+  ring.style.setProperty('--research-ring-angle', `${value * 3.6}deg`);
+  ring.setAttribute('role', 'img');
+  ring.setAttribute('aria-label', `Research Score ${value}%`);
+  if (title) ring.title = title;
+  if (label) {
+    const text = document.createElement('span');
+    text.className = 'research-ring-value';
+    text.textContent = `${value}%`;
+    ring.append(text);
+  }
+  return ring;
+}
+
+// The Research Score badge on the person record: a compact ring that opens that
+// person's Research Centre workspace. Works while no tree is open (the score is
+// then simply 0%) and is rebuilt on every details render, so it always agrees
+// with the rest of the page.
+function researchScoreBadge(personId) {
+  if (!personId) return null;
+  const entry = researchAnalysis().scores.get(personId);
+  const score = entry?.research ?? 0;
+  const queue = entry?.queue ?? 0;
+  const band = researchScoreBand(score);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = `detail-research-score research-ring-${band.key}`;
+  button.dataset.researchScoreOpen = personId;
+  button.title = `Research Score ${score}% (${band.label}). Research Queue Score ${queue}. Open this person's research workspace.`;
+  button.setAttribute('aria-label', `Research Score ${score}%. Open the research workspace`);
+  const ring = researchScoreRing(score, { size: 30 });
+  ring.setAttribute('aria-hidden', 'true');
+  const label = document.createElement('span');
+  label.className = 'detail-research-score-label';
+  label.textContent = 'Research';
+  button.append(ring, label);
+  return button;
+}
+
+// A small labelled number, used for both scores wherever they appear together.
+function researchScorePair(personId, { compact = false } = {}) {
+  const entry = researchAnalysis().scores.get(personId);
+  const wrap = document.createElement('span');
+  wrap.className = `research-score-pair${compact ? ' is-compact' : ''}`;
+  const research = document.createElement('span');
+  research.className = 'research-score-chip';
+  research.title = 'Research Score: how complete this profile is';
+  research.append(document.createTextNode('Research '), strongText(`${entry?.research ?? 0}%`));
+  const queue = document.createElement('span');
+  queue.className = 'research-score-chip research-score-chip-queue';
+  queue.title = 'Research Queue Score: how urgently this person should be researched';
+  queue.append(document.createTextNode('Queue '), strongText(`${entry?.queue ?? 0}`));
+  wrap.append(research, queue);
+  if (entry?.record?.brickWall) {
+    const brick = document.createElement('span');
+    brick.className = 'research-flag research-flag-brick';
+    brick.textContent = 'Brick wall';
+    wrap.append(brick);
+  }
+  if (entry?.record?.priority && entry.record.priority !== 'medium') {
+    const priority = document.createElement('span');
+    priority.className = `research-flag research-flag-${entry.record.priority}`;
+    priority.textContent = researchPriorityLabels[entry.record.priority];
+    wrap.append(priority);
+  }
+  return wrap;
+}
+
+function strongText(text) {
+  const strong = document.createElement('strong');
+  strong.textContent = String(text);
+  return strong;
+}
+
+function researchButton(label, { icon = '', className = 'button button-secondary', title = '', data = {}, onClick = null } = {}) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = className;
+  if (title) button.title = title;
+  for (const [key, value] of Object.entries(data)) button.dataset[key] = value;
+  if (icon) setButtonContent(button, icon, label);
+  else button.textContent = label;
+  if (onClick) button.addEventListener('click', onClick);
+  return button;
+}
+
+function researchSection(title, note = '') {
+  const section = document.createElement('section');
+  section.className = 'research-section';
+  const heading = document.createElement('div');
+  heading.className = 'research-section-heading';
+  const h = document.createElement('h2');
+  h.textContent = title;
+  heading.append(h);
+  if (note) {
+    const p = document.createElement('p');
+    p.textContent = note;
+    heading.append(p);
+  }
+  section.append(heading);
+  return section;
+}
+
+function researchEmptyState(title, note, icon = 'book') {
+  const box = document.createElement('div');
+  box.className = 'research-empty';
+  const badge = document.createElement('span');
+  badge.className = 'research-empty-icon';
+  badge.setAttribute('aria-hidden', 'true');
+  badge.append(createButtonIcon(icon));
+  const h = document.createElement('h2');
+  h.textContent = title;
+  const p = document.createElement('p');
+  p.textContent = note;
+  box.append(badge, h, p);
+  return box;
+}
+
+// A person card used by drill-downs, the backlog and the "next" panel. It is
+// deliberately short: name, lifespan, scores and the two actions.
+function researchPersonCard(person, { showActions = true } = {}) {
+  const card = document.createElement('article');
+  card.className = 'research-person-card';
+  card.dataset.researchPerson = person.id;
+  const head = document.createElement('div');
+  head.className = 'research-person-head';
+  head.append(researchScoreRing(researchAnalysis().scores.get(person.id)?.research ?? 0, { size: 40 }));
+  const text = document.createElement('div');
+  text.className = 'research-person-text';
+  const name = document.createElement('button');
+  name.type = 'button';
+  name.className = 'research-person-name';
+  name.textContent = person.name;
+  name.dataset.researchOpenPerson = person.id;
+  name.title = `Open ${person.name} in the tree`;
+  const life = document.createElement('span');
+  life.className = 'research-person-life';
+  life.textContent = [lifespan(person) || 'Dates not recorded', person.id ? `@${person.id}@` : ''].filter(Boolean).join(' · ');
+  text.append(name, life);
+  head.append(text);
+  card.append(head, researchScorePair(person.id, { compact: true }));
+  if (showActions) {
+    const actions = document.createElement('div');
+    actions.className = 'research-person-actions';
+    // A person who is not in the backlog gets the add action here; only someone
+    // already in it has a workspace to open.
+    if (researchIsInBacklog(person.id)) {
+      actions.append(researchButton('Open workspace', {
+        className: 'button button-secondary research-card-action',
+        data: { researchWorkspace: person.id }
+      }));
+    } else {
+      actions.append(researchButton('Add to backlog', {
+        className: 'button button-secondary research-card-action',
+        data: { researchBacklogAdd: person.id }
+      }));
+    }
+    actions.append(researchButton('Open in tree', {
+      className: 'button button-secondary research-card-action',
+      data: { researchOpenPerson: person.id }
+    }));
+    card.append(actions);
+  }
+  return card;
+}
+
+// Paged list: the drill-down shows one page of people, never the whole tree.
+const researchPageSize = 40;
+
+function researchPagedList(container, people, { emptyTitle, emptyNote, shown } = {}) {
+  if (!people.length) {
+    container.append(researchEmptyState(emptyTitle || 'Nobody found', emptyNote || 'No people match this category in the open tree.'));
+    return;
+  }
+  const limit = Math.max(researchPageSize, shown || researchPageSize);
+  const visible = people.slice(0, limit);
+  const grid = document.createElement('div');
+  grid.className = 'research-person-grid';
+  for (const person of visible) grid.append(researchPersonCard(person));
+  container.append(grid);
+  if (people.length > visible.length) {
+    const more = document.createElement('div');
+    more.className = 'research-more-row';
+    more.append(researchButton(`Show ${Math.min(researchPageSize, people.length - visible.length)} more`, {
+      className: 'button button-secondary',
+      data: { researchMore: String(visible.length) },
+      title: `${people.length.toLocaleString()} people in total`
+    }));
+    const count = document.createElement('span');
+    count.className = 'research-more-count';
+    count.textContent = `Showing ${visible.length.toLocaleString()} of ${people.length.toLocaleString()}`;
+    more.append(count);
+    container.append(more);
+  }
+}
+
+// ---------- Dashboard ----------
+
+function renderResearchDashboard(container) {
+  const analysis = researchAnalysis();
+  const stats = analysis.statistics;
+  const heading = researchSection('Research Opportunities', 'Counts only: open a category to see the people it affects.');
+  const opportunityGrid = document.createElement('div');
+  opportunityGrid.className = 'research-opportunity-grid';
+  const shownOpportunities = researchOpportunityTypes.filter((type) => (analysis.counts.get(type.id) || 0) > 0);
+  if (!shownOpportunities.length) {
+    opportunityGrid.append(researchEmptyState('No gaps found', 'Every person in this tree has the recorded facts the Research Centre looks for.', 'saved'));
+  }
+  for (const type of shownOpportunities) {
+    const count = analysis.counts.get(type.id) || 0;
+    const tile = document.createElement('button');
+    tile.type = 'button';
+    tile.className = 'research-opportunity';
+    tile.dataset.researchDrill = type.id;
+    tile.title = `Show the ${count.toLocaleString()} people affected`;
+    const label = document.createElement('span');
+    label.className = 'research-opportunity-label';
+    label.textContent = type.label;
+    const value = document.createElement('strong');
+    value.className = 'research-opportunity-count';
+    value.textContent = count.toLocaleString();
+    tile.append(label, value);
+    opportunityGrid.append(tile);
+  }
+  heading.append(opportunityGrid);
+  container.append(heading);
+
+  // Recent journal entries: work already done, newest first.
+  if (typeof journalRecent === 'function') {
+    const journalSection = researchSection('Recent Journal Entries', 'The latest research notes across this tree.');
+    const recent = journalRecent(10);
+    if (!recent.length) {
+      journalSection.append(researchEmptyState('No journal entries', 'Open a person’s record and add a journal entry to record what you have already checked.', 'note'));
+    } else {
+      const list = document.createElement('ul');
+      list.className = 'research-journal-list';
+      for (const { personId, entry } of recent) {
+        const item = document.createElement('li');
+        item.className = 'research-journal-item';
+        const person = state.people.get(personId);
+        const who = document.createElement('button');
+        who.type = 'button';
+        who.className = 'research-notable-person';
+        who.textContent = person ? person.name : personId;
+        who.addEventListener('click', () => { if (person) researchOpenWorkspace(personId); });
+        const meta = document.createElement('span');
+        meta.className = 'research-journal-meta';
+        const typeLabel = (journalEntryTypes.find((t) => t.id === entry.type) || {}).label || entry.type;
+        meta.textContent = `${entry.date || ''} · ${typeLabel}${entry.title ? ` · ${entry.title}` : ''}`;
+        item.append(who, meta);
+        list.append(item);
+      }
+      journalSection.append(list);
+    }
+    container.append(journalSection);
+  }
+
+  // Recent Notable Events: the latest few marked events, with a link to the tab.
+  const notable = notableEventsSorted(notableEventsAll()).slice(0, 8);
+  const notableSection = researchSection('Recent Notable Events', 'The most recent life events marked as notable across this tree.');
+  if (notable.length) {
+    const list = document.createElement('ul');
+    list.className = 'research-notable-recent';
+    for (const row of notable) {
+      const item = document.createElement('li');
+      const personButton = document.createElement('button');
+      personButton.type = 'button';
+      personButton.className = 'research-notable-person';
+      personButton.textContent = row.person.name;
+      personButton.addEventListener('click', () => importantNavigateToPerson(row.person.id));
+      const text = document.createElement('span');
+      text.className = 'research-notable-recent-text';
+      text.textContent = `${row.typeLabel}${row.event.date ? ` · ${row.event.date}` : ''}${row.description ? ` — ${row.description.slice(0, 90)}` : ''}`;
+      item.append(personButton, text);
+      list.append(item);
+    }
+    notableSection.append(list);
+  } else {
+    notableSection.append(researchEmptyState('No notable events yet', 'Mark a life event as notable in its editor to see it here.', 'star'));
+  }
+  const notableAll = researchButton('View all Notable Events', { className: 'button button-secondary', data: { researchTab: 'notable' } });
+  notableSection.append(notableAll);
+  container.append(notableSection);
+
+  const backlog = researchSection('Research Backlog', 'People you chose to research, not everyone who is incomplete.');
+  const backlogRow = document.createElement('div');
+  backlogRow.className = 'research-stat-row';
+  const backlogTiles = [
+    { label: 'Active targets', value: stats.active, tab: 'backlog' },
+    { label: 'In progress', value: stats.inProgress, tab: 'board' },
+    { label: 'Waiting', value: stats.waiting, tab: 'board' },
+    { label: 'Brick walls', value: stats.brickWalls, tab: 'brick-walls' },
+    { label: 'Completed', value: stats.completed, tab: 'completed' }
+  ];
+  for (const tile of backlogTiles) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'research-stat-tile';
+    button.dataset.researchTab = tile.tab;
+    const value = document.createElement('strong');
+    value.textContent = tile.value.toLocaleString();
+    const label = document.createElement('span');
+    label.textContent = tile.label;
+    button.append(value, label);
+    backlogRow.append(button);
+  }
+  backlog.append(backlogRow);
+  container.append(backlog);
+
+  const next = researchSection('What should I research next?', 'The highest queue scores in this tree.');
+  const nextList = document.createElement('ol');
+  nextList.className = 'research-next-list';
+  if (!analysis.next.length) {
+    next.append(researchEmptyState('Nothing to prioritise', 'Open a GEDCOM to score the people in it.', 'search'));
+  }
+  for (const entry of analysis.next) {
+    const person = state.people.get(entry.personId);
+    if (!person) continue;
+    const item = document.createElement('li');
+    item.className = 'research-next-item';
+    const rank = document.createElement('span');
+    rank.className = 'research-next-rank';
+    rank.textContent = String(nextList.children.length + 1);
+    const body = document.createElement('div');
+    body.className = 'research-next-body';
+    const name = document.createElement('button');
+    name.type = 'button';
+    name.className = 'research-next-name';
+    name.textContent = person.name;
+    name.dataset.researchOpenPerson = person.id;
+    const meta = document.createElement('span');
+    meta.className = 'research-next-meta';
+    meta.textContent = `${researchPriorityRecommendation(entry.queue, researchConfig.urgentThreshold)} · Queue ${entry.queue} · Research ${entry.research}%`;
+    body.append(name, meta);
+    const ring = researchScoreRing(entry.research, { size: 40 });
+    item.append(rank, body, ring);
+    nextList.append(item);
+  }
+  next.append(nextList);
+  container.append(next);
+}
+
+function researchStatisticsSection(analysis) {
+  const stats = analysis.statistics;
+  const section = researchSection('Research Statistics', 'Averages across every person in the open tree.');
+  const grid = document.createElement('dl');
+  grid.className = 'research-statistics';
+  const tiles = [
+    { label: 'Average research score', value: `${stats.averageResearch}%` },
+    { label: 'Average queue score', value: String(stats.averageQueue) },
+    { label: 'People with no sources', value: stats.noSources },
+    { label: 'People missing images', value: stats.noImages },
+    { label: 'People missing birth', value: stats.noBirth },
+    { label: 'People missing death', value: stats.noDeath },
+    { label: 'People missing marriage', value: stats.noMarriage },
+    { label: 'People missing biography', value: stats.noBiography },
+    { label: 'People missing occupation', value: stats.noOccupation },
+    { label: 'People missing residence', value: stats.noResidence },
+    { label: 'Brick walls', value: stats.brickWalls },
+    { label: 'Backlog', value: stats.active },
+    { label: 'Completed research', value: stats.completed }
+  ];
+  for (const tile of tiles) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'research-statistic';
+    const term = document.createElement('dt');
+    term.textContent = tile.label;
+    const value = document.createElement('dd');
+    value.textContent = typeof tile.value === 'number' ? tile.value.toLocaleString() : tile.value;
+    wrapper.append(term, value);
+    grid.append(wrapper);
+  }
+  section.append(grid);
+  return section;
+}
+
+// ---------- Opportunities (drill-down) ----------
+
+function renderResearchOpportunities(container) {
+  const analysis = researchAnalysis();
+  if (researchDrill.typeId) {
+    const type = researchOpportunityTypes.find((entry) => entry.id === researchDrill.typeId);
+    if (type) {
+      const section = researchSection(type.label, 'Only the people affected by this category are listed, page by page.');
+      const back = researchButton('All opportunities', {
+        className: 'button button-secondary research-back-inline',
+        data: { researchDrillBack: 'true' }
+      });
+      section.querySelector('.research-section-heading').append(back);
+      const people = researchOpportunityPeople(type.id);
+      researchPagedList(section, people, {
+        shown: researchDrill.shown,
+        emptyTitle: 'Nobody affected',
+        emptyNote: `No one in this tree is missing ${type.label.replace(/^Missing /, '').toLowerCase()}.`
+      });
+      container.append(section);
+      return;
+    }
+    researchDrill = { typeId: '', shown: 0 };
+  }
+  const section = researchSection('Research Opportunities', 'Click a category to see the people it affects.');
+  const groups = new Map();
+  for (const type of researchOpportunityTypes) {
+    if (!groups.has(type.group)) groups.set(type.group, []);
+    groups.get(type.group).push(type);
+  }
+  for (const [group, types] of groups) {
+    const groupBox = document.createElement('div');
+    groupBox.className = 'research-opportunity-group';
+    const h = document.createElement('h3');
+    h.textContent = group;
+    groupBox.append(h);
+    const list = document.createElement('div');
+    list.className = 'research-opportunity-list';
+    for (const type of types) {
+      const count = analysis.counts.get(type.id) || 0;
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'research-opportunity-row';
+      row.dataset.researchDrill = type.id;
+      row.disabled = count === 0;
+      const label = document.createElement('span');
+      label.textContent = type.label;
+      const value = document.createElement('strong');
+      value.textContent = count.toLocaleString();
+      row.append(label, value);
+      list.append(row);
+    }
+    groupBox.append(list);
+    section.append(groupBox);
+  }
+  container.append(section);
+}
+
+// ---------- Backlog ----------
+
+function researchBacklogPeople() {
+  const analysis = researchAnalysis();
+  const rows = [];
+  for (const record of researchRecordsMap().values()) {
+    const person = state.people.get(record.personId);
+    if (!person) continue;
+    if (record.status === 'completed' && researchTab === 'backlog') continue;
+    if (researchTab === 'completed' && record.status !== 'completed') continue;
+    if (researchTab === 'brick-walls' && !(record.brickWall || record.status === 'brick-wall')) continue;
+    const entry = analysis.scores.get(record.personId);
+    const facts = entry?.facts || researchFactsFor(person, kinshipGraph());
+    let missing = 0;
+    for (const type of researchOpportunityTypes) if (researchMatchesOpportunity(facts, type.id)) missing += 1;
+    rows.push({ person, record, facts, missing, research: entry?.research ?? record.researchScore, queue: entry?.queue ?? record.queueScore, band: researchScoreBand(entry?.research ?? 0) });
+  }
+  const filters = researchFilters;
+  const query = normalizeDirectoryName(filters.search.trim());
+  let shown = rows.filter((row) => {
+    if (filters.status && row.record.status !== filters.status) return false;
+    if (filters.priority && row.record.priority !== filters.priority) return false;
+    if (filters.favourites && !(typeof isFavourite === 'function' && isFavourite(row.person.id))) return false;
+    if (filters.brickWall && !row.record.brickWall) return false;
+    if (query && !normalizeDirectoryName(`${row.person.name} ${row.person.givenName} ${row.person.surname} ${row.person.id}`).includes(query)) return false;
+    return true;
+  });
+  const direction = researchSort.endsWith('-asc') ? 1 : -1;
+  const byName = (a, b) => a.person.name.localeCompare(b.person.name, undefined, { sensitivity: 'base' });
+  const birthYear = (row) => researchYear(row.record.birthDate || row.person.events?.find((event) => event.type === 'BIRT')?.date || '');
+  const deathYear = (row) => researchYear(row.person.events?.find((event) => event.type === 'DEAT')?.date || '');
+  const priorityRank = (row) => researchPriorities.length - researchPriorities.indexOf(row.record.priority);
+  const missingCount = (row) => row.missing;
+  shown.sort((left, right) => {
+    switch (researchSort) {
+      case 'queue-asc': return left.queue - right.queue || byName(left, right);
+      case 'queue-desc': return right.queue - left.queue || byName(left, right);
+      case 'score-asc': return left.research - right.research || byName(left, right);
+      case 'score-desc': return right.research - left.research || byName(left, right);
+      case 'priority': return priorityRank(right) - priorityRank(left) || right.queue - left.queue || byName(left, right);
+      case 'added-desc': return String(right.record.addedDate).localeCompare(String(left.record.addedDate)) || byName(left, right);
+      case 'updated-desc': return String(right.record.updatedDate).localeCompare(String(left.record.updatedDate)) || byName(left, right);
+      case 'surname': return direction * (left.person.surname || '').localeCompare(right.person.surname || '', undefined, { sensitivity: 'base' }) || byName(left, right);
+      case 'given': return direction * (left.person.givenName || '').localeCompare(right.person.givenName || '', undefined, { sensitivity: 'base' }) || byName(left, right);
+      case 'birth': return (birthYear(left) ?? 9999) - (birthYear(right) ?? 9999) || byName(left, right);
+      case 'death': return (deathYear(left) ?? 9999) - (deathYear(right) ?? 9999) || byName(left, right);
+      case 'missing-desc': return missingCount(right) - missingCount(left) || right.queue - left.queue;
+      default: return byName(left, right);
+    }
+  });
+  return shown;
+}
+
+// A backlog card: the person, their scores, open task count and priority.
+function researchBacklogCard(row, { draggable = false } = {}) {
+  const { person, record } = row;
+  const card = document.createElement('article');
+  card.className = 'research-backlog-card';
+  card.dataset.researchPerson = person.id;
+  if (draggable) {
+    card.draggable = true;
+    card.dataset.researchDrag = person.id;
+  }
+  const head = document.createElement('div');
+  head.className = 'research-backlog-head';
+  head.append(researchScoreRing(row.research, { size: 40 }));
+  const text = document.createElement('div');
+  text.className = 'research-backlog-text';
+  const name = document.createElement('button');
+  name.type = 'button';
+  name.className = 'research-backlog-name';
+  name.textContent = person.name;
+  name.dataset.researchWorkspace = person.id;
+  name.title = `Open ${person.name}'s research workspace`;
+  const life = document.createElement('span');
+  life.className = 'research-backlog-life';
+  life.textContent = lifespan(person) || 'Dates not recorded';
+  text.append(name, life);
+  head.append(text);
+  card.append(head);
+  card.append(researchScorePair(person.id, { compact: true }));
+  const openTasks = record.researchTasks.filter((task) => !task.done).length;
+  const meta = document.createElement('p');
+  meta.className = 'research-backlog-meta';
+  meta.textContent = [
+    `${openTasks} open task${openTasks === 1 ? '' : 's'}`,
+    researchStatusLabels[record.status] || record.status,
+    researchPriorityLabels[record.priority] || record.priority
+  ].join(' · ');
+  card.append(meta);
+  if (record.notes) {
+    const note = document.createElement('p');
+    note.className = 'research-backlog-note';
+    note.textContent = record.notes.length > 140 ? `${record.notes.slice(0, 137)}…` : record.notes;
+    card.append(note);
+  }
+  const actions = document.createElement('div');
+  actions.className = 'research-backlog-actions';
+  actions.append(researchButton('Workspace', {
+    className: 'button button-secondary research-card-action',
+    data: { researchWorkspace: person.id }
+  }));
+  actions.append(researchButton('Remove', {
+    className: 'button button-secondary research-card-action',
+    title: `Remove ${person.name} from the research backlog`,
+    data: { researchRemoveFromBacklog: person.id }
+  }));
+  card.append(actions);
+  return card;
+}
+
+function researchToolbar({ sorts = true } = {}) {
+  const bar = document.createElement('div');
+  bar.className = 'research-toolbar';
+  const searchLabel = document.createElement('label');
+  searchLabel.className = 'research-search';
+  searchLabel.append(document.createTextNode('Search people '));
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.id = 'researchCentreSearch';
+  search.placeholder = 'Name, place or GEDCOM ID';
+  search.autocomplete = 'off';
+  search.value = researchFilters.search;
+  searchLabel.append(search);
+  bar.append(searchLabel);
+
+  const statusLabel = document.createElement('label');
+  statusLabel.className = 'research-filter';
+  statusLabel.append(document.createTextNode('Status '));
+  const status = document.createElement('select');
+  status.id = 'researchCentreStatusFilter';
+  status.append(new Option('All statuses', ''));
+  for (const key of researchStatuses) status.append(new Option(researchStatusLabels[key], key));
+  status.value = researchFilters.status;
+  statusLabel.append(status);
+  bar.append(statusLabel);
+
+  const priorityLabel = document.createElement('label');
+  priorityLabel.className = 'research-filter';
+  priorityLabel.append(document.createTextNode('Priority '));
+  const priority = document.createElement('select');
+  priority.id = 'researchCentrePriorityFilter';
+  priority.append(new Option('All priorities', ''));
+  for (const key of researchPriorities) priority.append(new Option(researchPriorityLabels[key], key));
+  priority.value = researchFilters.priority;
+  priorityLabel.append(priority);
+  bar.append(priorityLabel);
+
+  if (sorts) {
+    const sortLabel = document.createElement('label');
+    sortLabel.className = 'research-filter';
+    sortLabel.append(document.createTextNode('Sort by '));
+    const sort = document.createElement('select');
+    sort.id = 'researchCentreSort';
+    const options = [
+      ['queue-desc', 'Queue Score: highest first'], ['queue-asc', 'Queue Score: lowest first'],
+      ['score-asc', 'Research Score: lowest first'], ['score-desc', 'Research Score: highest first'],
+      ['priority', 'Priority'], ['added-desc', 'Recently added'], ['updated-desc', 'Recently updated'],
+      ['surname', 'Surname'], ['given', 'First name'], ['birth', 'Birth year'], ['death', 'Death year'],
+      ['missing-desc', 'Most missing information']
+    ];
+    for (const [value, label] of options) sort.append(new Option(label, value));
+    sort.value = researchSort;
+    sortLabel.append(sort);
+    bar.append(sortLabel);
+  }
+
+  const favourites = document.createElement('label');
+  favourites.className = 'research-check';
+  const favouriteInput = document.createElement('input');
+  favouriteInput.type = 'checkbox';
+  favouriteInput.id = 'researchCentreFavouritesFilter';
+  favouriteInput.checked = researchFilters.favourites;
+  favourites.append(favouriteInput, document.createTextNode(' Only favourites'));
+  bar.append(favourites);
+
+  const brick = document.createElement('label');
+  brick.className = 'research-check';
+  const brickInput = document.createElement('input');
+  brickInput.type = 'checkbox';
+  brickInput.id = 'researchCentreBrickFilter';
+  brickInput.checked = researchFilters.brickWall;
+  brick.append(brickInput, document.createTextNode(' Only brick walls'));
+  bar.append(brick);
+
+  const count = document.createElement('span');
+  count.className = 'research-toolbar-count';
+  bar.append(count);
+  return bar;
+}
+
+function renderResearchBacklog(container) {
+  const isCompleted = researchTab === 'completed';
+  const isBrickWalls = researchTab === 'brick-walls';
+  const section = researchSection(
+    isCompleted ? 'Completed Research' : isBrickWalls ? 'Research Brick Walls' : 'Research Backlog',
+    isCompleted
+      ? 'Research that is finished, kept for the record.'
+      : isBrickWalls
+        ? 'Ancestors you have marked as brick walls, with their notes and strategy.'
+        : 'Only the people you add here are listed. Incomplete people are never added automatically.'
+  );
+  const bar = researchToolbar();
+  section.append(bar);
+  if (!researchRecordsMap().size) {
+    section.append(researchEmptyState('The backlog is empty', 'Open a person record and choose Add To Research Backlog to start a research plan.'));
+    container.append(section);
+    return;
+  }
+  const rows = researchBacklogPeople();
+  const count = bar.querySelector('.research-toolbar-count');
+  if (count) count.textContent = `${rows.length.toLocaleString()} ${rows.length === 1 ? 'person' : 'people'}`;
+  if (!rows.length) {
+    section.append(researchEmptyState(
+      isCompleted ? 'Nothing completed yet' : isBrickWalls ? 'No brick walls flagged' : 'No backlog entries match these filters',
+      isCompleted ? 'Move a person to Completed on the Research Board when their research is finished.' : 'Adjust the filters above, or add people from their person record.'
+    ));
+    container.append(section);
+    return;
+  }
+  const grid = document.createElement('div');
+  grid.className = 'research-person-grid';
+  for (const row of rows) {
+    const card = researchBacklogCard(row);
+    if (isBrickWalls) {
+      const strategy = document.createElement('p');
+      strategy.className = 'research-backlog-strategy';
+      strategy.textContent = row.record.strategy ? `Strategy: ${row.record.strategy}` : 'No research strategy recorded yet. Open the workspace to write one.';
+      card.append(strategy);
+    }
+    grid.append(card);
+  }
+  section.append(grid);
+  container.append(section);
+}
+
+// ---------- Research Board (person-based kanban) ----------
+
+const researchBoardColumns = [
+  { status: 'backlog', title: 'Backlog' },
+  { status: 'in-progress', title: 'In Progress' },
+  { status: 'waiting', title: 'Waiting' },
+  { status: 'brick-wall', title: 'Brick Wall' },
+  { status: 'completed', title: 'Completed' }
+];
+
+function researchBoardRows(status) {
+  const analysis = researchAnalysis();
+  const rows = [];
+  for (const record of researchRecordsMap().values()) {
+    const person = state.people.get(record.personId);
+    if (!person) continue;
+    const column = record.status === 'brick-wall' || (record.brickWall && record.status !== 'completed') ? 'brick-wall' : record.status;
+    if (column !== status) continue;
+    const entry = analysis.scores.get(record.personId);
+    rows.push({ person, record, research: entry?.research ?? record.researchScore, queue: entry?.queue ?? record.queueScore });
+  }
+  rows.sort((left, right) => right.queue - left.queue || left.person.name.localeCompare(right.person.name));
+  return rows;
+}
+
+// One card per person, never one per task: moving a person moves their whole
+// workspace, and the tasks stay inside it.
+function renderResearchBoard(container) {
+  const section = researchSection('Research Board', 'One card per person. Drag a card to move that person between columns.');
+  const board = document.createElement('div');
+  board.className = 'research-board';
+  for (const column of researchBoardColumns) {
+    const rows = researchBoardRows(column.status);
+    const lane = document.createElement('section');
+    lane.className = `research-board-column research-board-column-${column.status}`;
+    lane.dataset.researchColumn = column.status;
+    const head = document.createElement('header');
+    head.className = 'research-board-column-head';
+    const title = document.createElement('h3');
+    title.textContent = column.title;
+    const count = document.createElement('span');
+    count.className = 'research-board-count';
+    count.textContent = rows.length.toLocaleString();
+    head.append(title, count);
+    lane.append(head);
+    const body = document.createElement('div');
+    body.className = 'research-board-cards';
+    if (!rows.length) {
+      const empty = document.createElement('p');
+      empty.className = 'research-board-empty';
+      empty.textContent = 'Nobody here yet';
+      body.append(empty);
+    }
+    for (const row of rows) body.append(researchBacklogCard(row, { draggable: true }));
+    lane.append(body);
+    board.append(lane);
+  }
+  section.append(board);
+  container.append(section);
+}
+
+// ---------- Research Workspace ----------
+
+function renderResearchWorkspace(container) {
+  const record = researchRecord(researchWorkspaceId);
+  const person = state.people.get(researchWorkspaceId);
+  if (!person) {
+    researchWorkspaceId = '';
+    container.append(researchEmptyState('No research workspace open', 'Choose a person from the backlog or the board to open their workspace.'));
+    return;
+  }
+  const analysis = researchAnalysis();
+  const entry = analysis.scores.get(person.id);
+  const facts = entry?.facts || researchFactsFor(person, kinshipGraph());
+  const research = entry?.research ?? record?.researchScore ?? 0;
+  const queue = entry?.queue ?? record?.queueScore ?? 0;
+  const inBacklog = Boolean(record);
+
+  const section = researchSection(person.name, inBacklog
+    ? 'Everything about this person’s research in one place.'
+    : 'This person is not in the backlog yet. Add them to record notes, tasks and sources.');
+  const back = researchButton(inBacklog ? 'Back to backlog' : 'Back to opportunities', {
+    className: 'button button-secondary research-back-inline',
+    data: { researchWorkspaceClose: 'true' }
+  });
+  section.querySelector('.research-section-heading').append(back);
+
+  // Overview: ring, scores, recommendation and the record's own state.
+  const overview = document.createElement('div');
+  overview.className = 'research-workspace-overview';
+  overview.append(researchScoreRing(research, { size: 84, title: `${person.name} research score` }));
+  const overviewText = document.createElement('div');
+  overviewText.className = 'research-workspace-overview-text';
+  const name = document.createElement('h3');
+  name.textContent = person.name;
+  const life = document.createElement('p');
+  life.className = 'research-workspace-life';
+  life.textContent = [lifespan(person) || 'Dates not recorded', `GEDCOM @${person.id}@`].filter(Boolean).join(' · ');
+  const queueLine = document.createElement('p');
+  queueLine.className = 'research-workspace-queue';
+  queueLine.textContent = `Research Queue Score ${queue} · ${researchPriorityRecommendation(queue, researchConfig.urgentThreshold)}`;
+  overviewText.append(name, life, queueLine);
+  // A potentially living person is scored only on what can be known, and the
+  // workspace says so, so an absent death is never mistaken for a gap.
+  if (researchIsPotentiallyLiving(facts)) {
+    const livingNote = document.createElement('p');
+    livingNote.className = 'research-workspace-living';
+    livingNote.textContent = 'Possibly living: no death is recorded and the birth year is recent. Death, burial, probate and obituary research is not suggested, and the Research Score leaves those criteria out.';
+    overviewText.append(livingNote);
+  }
+  overview.append(overviewText);
+  const controls = document.createElement('div');
+  controls.className = 'research-workspace-controls';
+  if (inBacklog) {
+    const statusLabel = document.createElement('label');
+    statusLabel.className = 'research-filter';
+    statusLabel.append(document.createTextNode('Status '));
+    const status = document.createElement('select');
+    status.dataset.researchStatusFor = person.id;
+    for (const key of researchStatuses) status.append(new Option(researchStatusLabels[key], key));
+    status.value = record.status;
+    statusLabel.append(status);
+    const priorityLabel = document.createElement('label');
+    priorityLabel.className = 'research-filter';
+    priorityLabel.append(document.createTextNode('Priority '));
+    const priority = document.createElement('select');
+    priority.dataset.researchPriorityFor = person.id;
+    for (const key of researchPriorities) priority.append(new Option(researchPriorityLabels[key], key));
+    priority.value = record.priority;
+    priorityLabel.append(priority);
+    controls.append(statusLabel, priorityLabel);
+    controls.append(researchButton(record.brickWall ? 'Remove brick wall flag' : 'Flag as brick wall', {
+      className: 'button button-secondary',
+      data: { researchBrickToggle: person.id }
+    }));
+  }
+  controls.append(researchButton('Open in tree', {
+    className: 'button button-secondary',
+    data: { researchOpenPerson: person.id }
+  }));
+  if (inBacklog) {
+    controls.append(researchButton('Remove from backlog', {
+      className: 'button button-secondary research-danger',
+      data: { researchRemoveFromBacklog: person.id }
+    }));
+  } else {
+    controls.append(researchButton('Add to backlog', {
+      className: 'button button-primary',
+      data: { researchBacklogAdd: person.id }
+    }));
+  }
+  overview.append(controls);
+  section.append(overview);
+
+  // Research tasks. A person outside the backlog has no record yet, so the task
+  // list is empty and the form is not offered until they are added.
+  const recordTasks = record?.researchTasks || [];
+  const tasks = researchSection('Research Tasks', 'One checklist per person.');
+  const taskList = document.createElement('ul');
+  taskList.className = 'research-task-list';
+  if (!recordTasks.length) {
+    const none = document.createElement('li');
+    none.className = 'research-gap-none';
+    none.textContent = inBacklog
+      ? 'No tasks yet. Accept the suggestions below or add your own.'
+      : 'Add this person to the backlog to keep a task list.';
+    taskList.append(none);
+  }
+  for (const task of recordTasks) {
+    taskList.append(researchTaskCard(task, person.id, facts));
+  }
+  tasks.append(taskList);
+  if (inBacklog) {
+    const addForm = document.createElement('form');
+    addForm.className = 'research-task-add';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = 'Add a research task';
+    input.dataset.researchTaskInput = person.id;
+    input.setAttribute('aria-label', 'New research task');
+    addForm.append(input, researchButton('Add task', { className: 'button button-primary', data: { researchTaskAdd: person.id } }));
+    addForm.addEventListener('submit', (event) => event.preventDefault());
+    taskList.append(addForm);
+  }
+
+  section.append(tasks);
+
+  // Notes and the brick-wall strategy.
+  const notes = researchSection('Research Notes', inBacklog
+    ? 'Saved with this tree. Nothing is written to the GEDCOM file.'
+    : 'Notes are kept once this person is in the backlog.');
+  const notesArea = document.createElement('textarea');
+  notesArea.className = 'research-notes';
+  notesArea.rows = 5;
+  notesArea.dataset.researchNotes = person.id;
+  notesArea.value = record?.notes || '';
+  notesArea.disabled = !inBacklog;
+  notesArea.placeholder = inBacklog ? 'What have you looked for? What did you find, and where?' : 'Add this person to the backlog to keep notes.';
+  notes.append(notesArea);
+  if (record?.brickWall) {
+    const strategyArea = document.createElement('textarea');
+    strategyArea.className = 'research-notes';
+    strategyArea.rows = 4;
+    strategyArea.dataset.researchStrategy = person.id;
+    strategyArea.value = record.strategy;
+    strategyArea.placeholder = 'Research strategy for this brick wall';
+    const label = document.createElement('label');
+    label.className = 'research-notes-label';
+    label.append(document.createTextNode('Research strategy'), strategyArea);
+    notes.append(label);
+  }
+  section.append(notes);
+
+  // Missing information, below the notes: a responsive card grid, one card per
+  // gap, each naming the gap, the record that would fill it and the action.
+  section.append(researchMissingInformation(facts, { canAddTask: inBacklog, personId: person.id }));
+
+  // Suggested sources and quick search links.
+  const sources = researchSection('Suggested Sources', 'Recommended from the source library for this person’s country and missing records.');
+  const recommended = researchSourcesForPerson(person.id);
+  if (!recommended.length) {
+    sources.append(researchEmptyState('No recommendation', 'Open the Sources tab and add a source for this country, or check the library is loaded.', 'book'));
+  } else {
+    const list = document.createElement('ul');
+    list.className = 'research-source-list';
+    const context = researchSearchContext(facts, person, researchCountryForFacts(facts));
+    for (const source of recommended) {
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = researchSourceUrl(source, context);
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = source.name;
+      link.title = source.description || source.name;
+      item.append(link);
+      const access = document.createElement('span');
+      access.className = `research-source-access research-source-access-${source.access}`;
+      access.textContent = source.access;
+      item.append(access);
+      list.append(item);
+    }
+    sources.append(list);
+  }
+  section.append(sources);
+
+  const links = researchSection('Research Links', 'Pre-filled searches built from the name, years and places in this record.');
+  const linksList = document.createElement('div');
+  linksList.className = 'research-link-buttons';
+  const searchLinks = researchSearchLinksFor(person.id);
+  if (!searchLinks.length) {
+    const none = document.createElement('p');
+    none.className = 'research-gap-none';
+    none.textContent = 'No source library available.';
+    linksList.append(none);
+  }
+  for (const { source, url } of searchLinks) {
+    const link = document.createElement('a');
+    link.className = 'button button-secondary research-link-button';
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = `Search ${source.name}`;
+    link.title = url;
+    linksList.append(link);
+  }
+  links.append(linksList);
+  section.append(links);
+
+  // The activity timeline is deliberately not rendered: it added clutter to the
+  // workspace. The record keeps `activity` (and researchLog still appends to it)
+  // so the history is available for a future view, but nothing shows it here.
+
+  const completed = recordTasks.filter((task) => task.done);
+  if (completed.length) {
+    const done = researchSection('Completed Tasks', 'Finished work on this person.');
+    const list = document.createElement('ul');
+    list.className = 'research-task-list';
+    for (const task of completed) {
+      const item = document.createElement('li');
+      item.className = 'research-task is-done';
+      item.textContent = task.label;
+      list.append(item);
+    }
+    done.append(list);
+    section.append(done);
+  }
+
+  container.append(section);
+}
+
+// Missing information as cards: one card per gap with the gap's name, the record
+// that would fill it and a suggested action. The grid auto-fills with as many
+// columns as the width allows, so a short profile needs one row and a thin
+// window needs one column.
+function researchMissingInformation(facts, { canAddTask = true, personId = '' } = {}) {
+  // A gap that already has a research task is no longer missing from the task
+  // list: it leaves Missing Information the moment it is converted, so the same
+  // task cannot be created twice from this screen.
+  const record = personId ? researchRecord(personId) : null;
+  const missing = researchOpportunityTypes
+    .filter((type) => researchMatchesOpportunity(facts, type.id))
+    .filter((type) => !researchTaskForOpportunity(record, type));
+  const section = researchSection('Missing Information', `${missing.length} ${missing.length === 1 ? 'gap' : 'gaps'} in this profile, each with a suggested action.`);
+  if (!missing.length) {
+    // "Display: No unresolved gaps currently tracked." — the exact wording the
+    // requirement asks for when every gap has become a task.
+    section.append(researchEmptyState('Nothing missing', 'No unresolved gaps currently tracked. Every gap in this profile is covered or has a research task.'));
+    return section;
+  }
+  const grid = document.createElement('div');
+  grid.className = 'research-gap-grid';
+  // Missing Information is now the only place suggestions live, so it owns the
+  // bulk action: create a task for every unresolved gap in one click.
+  if (canAddTask) {
+    const bar = document.createElement('div');
+    bar.className = 'research-gap-actions-bar';
+    bar.append(researchButton('Add All To Tasks', {
+      className: 'button button-primary',
+      title: `Create a research task for all ${missing.length} missing item${missing.length === 1 ? '' : 's'}`,
+      data: { researchAddAllGaps: 'true' }
+    }));
+    section.append(bar);
+  }
+  for (const type of missing) {
+    const card = document.createElement('article');
+    card.className = `research-gap-card research-gap-card-${type.group.toLowerCase()}`;
+    const head = document.createElement('div');
+    head.className = 'research-gap-card-head';
+    const title = document.createElement('h3');
+    title.textContent = type.label;
+    const group = document.createElement('span');
+    group.className = 'research-gap-card-group';
+    group.textContent = type.group;
+    head.append(title, group);
+    const detail = document.createElement('p');
+    detail.className = 'research-gap-card-detail';
+    detail.textContent = researchGapDetail(type, facts);
+    const actionLine = document.createElement('p');
+    actionLine.className = 'research-gap-card-action-line';
+    actionLine.textContent = `Suggested action: ${researchSuggestionMap[type.id] || type.task}`;
+    card.append(head, detail, actionLine);
+    // The action is always offered: for a preview it adds the person to the
+    // backlog first, so a task can never be lost.
+    const actions = document.createElement('div');
+    actions.className = 'research-gap-card-actions';
+    actions.append(researchButton('Add Task', {
+      className: 'button button-primary research-gap-action',
+      title: canAddTask
+        ? `Add "${researchSuggestionMap[type.id] || type.task}" to this person's task list`
+        : `Add this person to the backlog, with "${researchSuggestionMap[type.id] || type.task}" as a task`,
+      data: { researchTaskFromOpportunity: type.id }
+    }));
+    card.append(actions);
+    grid.append(card);
+  }
+  section.append(grid);
+  return section;
+}
+
+// One sentence saying what the record is missing, in the terms a researcher
+// would use when going to look for it.
+function researchGapDetail(type, facts) {
+  const years = [researchYear(facts.birthDate), researchYear(facts.deathDate)].filter(Boolean);
+  const span = years.length ? (years.length === 2 ? ` (${years[0]}-${years[1]})` : ` (${years[0]})`) : '';
+  const place = facts.birthPlace || facts.deathPlace || '';
+  switch (type.id) {
+    case 'missing-birth': return `No birth event is recorded${span}.`;
+    case 'missing-birth-place': return 'The birth event has no place; a register or baptism entry would give one.';
+    case 'missing-death': return 'No death event is recorded, so a death register, burial index or obituary may confirm the date.';
+    case 'missing-death-place': return 'The death event has no place; a burial record or notice would give one.';
+    case 'missing-marriage': return 'No marriage event or spouse is linked; a marriage register would link the couple.';
+    case 'missing-parents': return 'No parents are linked, so this family line stops here.';
+    case 'missing-children': return 'No children are linked to this person.';
+    case 'missing-sources': return 'Nothing in this profile cites a source, so the facts cannot be verified.';
+    case 'missing-media': return 'No photograph, document or other file is attached.';
+    case 'missing-profile-image': return 'No profile image is set, so the record shows initials.';
+    case 'missing-occupation': return 'No occupation is recorded; census and directory entries often name one.';
+    case 'missing-biography': return 'No biography or note is recorded for this person.';
+    case 'missing-residence': return `No residence events are recorded${place ? ` in ${place}` : ''}; electoral rolls and census returns place a family at an address.`;
+    case 'missing-burial': return 'No burial or cremation event is recorded, so the grave is not identified.';
+    case 'missing-immigration': return 'No immigration or emigration event is recorded, so a move between countries is undocumented.';
+    case 'missing-naturalisation': return 'No naturalisation event is recorded; citizenship files often give an exact place of origin.';
+    case 'missing-census': return 'No census entry is recorded, so household and address details are missing.';
+    case 'missing-military': return 'No military service is recorded; service files can confirm age, birthplace and next of kin.';
+    case 'missing-probate': return 'No will or probate record is recorded, so the estate and heirs are unknown.';
+    case 'missing-obituary': return 'No obituary is recorded; newspaper notices often name surviving relatives.';
+    default: return type.task;
+  }
+}
+
+// ---------- App wiring ----------
+
+// A person outside the backlog is previewed with the same layout; the add
+// action at the top turns the preview into a real workspace.
+function renderResearchPreview(container) {
+  renderResearchWorkspace(container);
+}
+
+// ---------- Sources tab ----------
+
+function renderResearchSources(container) {
+  const section = researchSection('Research Sources', 'A data-driven library: add, disable or re-prioritise a source without changing the application.');
+  const sources = researchSources();
+  if (!sources.length) {
+    section.append(researchEmptyState('No sources loaded', 'The source catalogue (data/research-sources.js) could not be read, so no recommendations can be made.'));
+    container.append(section);
+    return;
+  }
+  const summary = document.createElement('p');
+  summary.className = 'research-sources-summary';
+  const disabledCount = sources.filter((source) => source.disabled).length;
+  summary.textContent = `${sources.length.toLocaleString()} sources · ${disabledCount.toLocaleString()} disabled`;
+  section.append(summary);
+  const table = document.createElement('div');
+  table.className = 'research-source-table';
+  for (const source of sources) {
+    const row = document.createElement('article');
+    row.className = `research-source-row${source.disabled ? ' is-disabled' : ''}`;
+    const head = document.createElement('div');
+    head.className = 'research-source-head';
+    const name = document.createElement('a');
+    name.href = source.url || '#';
+    name.target = '_blank';
+    name.rel = 'noopener noreferrer';
+    name.textContent = source.name;
+    name.className = 'research-source-name';
+    head.append(name);
+    const access = document.createElement('span');
+    access.className = `research-source-access research-source-access-${source.access}`;
+    access.textContent = source.access;
+    head.append(access);
+    if (source.custom) {
+      const tag = document.createElement('span');
+      tag.className = 'research-flag';
+      tag.textContent = 'Custom';
+      head.append(tag);
+    }
+    row.append(head);
+    const description = document.createElement('p');
+    description.className = 'research-source-description';
+    description.textContent = source.description || '';
+    row.append(description);
+    const meta = document.createElement('p');
+    meta.className = 'research-source-meta';
+    meta.textContent = [
+      (source.countries || []).join(', ') || 'Global',
+      (source.eventTypes || []).join(', '),
+      `Priority ${source.priority}`
+    ].join(' · ');
+    row.append(meta);
+    const actions = document.createElement('div');
+    actions.className = 'research-source-actions';
+    actions.append(researchButton(source.disabled ? 'Enable' : 'Disable', {
+      className: 'button button-secondary research-card-action',
+      data: { researchSourceToggle: source.id }
+    }));
+    const priority = document.createElement('input');
+    priority.type = 'number';
+    priority.min = '0';
+    priority.max = '100';
+    priority.value = String(source.priority);
+    priority.className = 'research-source-priority';
+    priority.dataset.researchSourcePriority = source.id;
+    priority.setAttribute('aria-label', `Priority for ${source.name}`);
+    actions.append(priority);
+    if (source.custom) {
+      actions.append(researchButton('Remove', {
+        className: 'button button-secondary research-card-action',
+        data: { researchSourceRemove: source.id }
+      }));
+    }
+    row.append(actions);
+    table.append(row);
+  }
+  section.append(table);
+
+  const addForm = document.createElement('form');
+  addForm.className = 'research-source-add';
+  addForm.addEventListener('submit', (event) => event.preventDefault());
+  const fields = [
+    ['id', 'Source ID', 'text', 'my-archive'],
+    ['name', 'Name', 'text', 'My local archive'],
+    ['url', 'Website URL', 'url', 'https://'],
+    ['searchUrl', 'Search URL template', 'text', 'https://example.org/search?q={FULLNAME}'],
+    ['countries', 'Countries (comma separated)', 'text', 'Australia, Global'],
+    ['eventTypes', 'Event types (comma separated)', 'text', 'birth, death, all'],
+    ['priority', 'Priority (0-100)', 'number', '50']
+  ];
+  for (const [key, label, type, placeholder] of fields) {
+    const field = document.createElement('label');
+    field.className = 'research-source-field';
+    field.append(document.createTextNode(label));
+    const input = document.createElement('input');
+    input.type = type;
+    input.name = key;
+    input.placeholder = placeholder;
+    if (type === 'number') { input.min = '0'; input.max = '100'; input.value = placeholder; }
+    field.append(input);
+    addForm.append(field);
+  }
+  addForm.append(researchButton('Add source', { className: 'button button-primary', data: { researchSourceAdd: 'true' } }));
+  section.append(addForm);
+  container.append(section);
+}
+
+function researchAddSourceFromForm(form) {
+  if (!form) return false;
+  const data = new FormData(form);
+  const source = researchNormalizeSource({
+    id: data.get('id'),
+    name: data.get('name'),
+    url: data.get('url'),
+    searchUrl: data.get('searchUrl'),
+    countries: String(data.get('countries') || '').split(',').map((entry) => entry.trim()).filter(Boolean),
+    eventTypes: String(data.get('eventTypes') || '').split(',').map((entry) => entry.trim()).filter(Boolean),
+    priority: Number(data.get('priority')) || 50,
+    description: 'Added from the Research Centre.'
+  });
+  if (!source) { showToast('A source needs an ID and a name.'); return false; }
+  if (researchCustomSources.some((entry) => entry.id === source.id)) {
+    showToast(`A source with the id "${source.id}" already exists.`);
+    return false;
+  }
+  researchCustomSources.push(source);
+  saveResearchCentre();
+  renderResearchCentre();
+  showToast(`${source.name} added to the source library.`);
+  return true;
+}
+
+// "Open Relevant Event": goes to the tree with the person selected and opens the
+// editor for the event the task is about. A profile-image task opens the media
+// section of that person instead, since there is no event to edit.
+function researchOpenEvent(personId, eventType) {
+  const id = researchCleanId(personId);
+  const person = state.people.get(id);
+  if (!person) return false;
+  // Every other full-page view is closed first, so the tree can be shown.
+  if (researchMode) setResearchCentreMode(false);
+  setFocus(id, false);
+  const config = lifeEventTypes.find((entry) => entry.key === eventType || entry.tag === eventType) || null;
+  const match = eventType === 'profile-image' ? null : person.events.find((entry) => entry.type === eventType || (config && entry.type === config.tag));
+  if (match) {
+    openLifeEventEditor(person, match);
+    return true;
+  }
+  // No event of that type yet: select the person and say so. For a profile image
+  // the media section of the record is where a portrait is chosen.
+  setTimeout(() => {
+    const card = document.querySelector('.event-item[data-event-ordinal], .event-item[data-family-id]');
+    card?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, 60);
+  showToast(eventType === 'profile-image'
+    ? `${person.name}: choose a profile image from the media section of their record.`
+    : `No ${config?.label || eventType} event yet: add one from ${person.name}'s record.`);
+  return true;
+}
+
+const researchTabs = [
+  { id: 'dashboard', label: 'Dashboard' },
+  { id: 'opportunities', label: 'Opportunities' },
+  { id: 'backlog', label: 'Backlog' },
+  { id: 'board', label: 'Research Board' },
+  { id: 'brick-walls', label: 'Brick Walls' },
+  { id: 'sources', label: 'Sources' },
+  { id: 'workspace', label: 'Workspace' },
+  { id: 'preview', label: 'Person' },
+  { id: 'completed', label: 'Completed' },
+  { id: 'notable', label: 'Notable Events' },
+  { id: 'statistics', label: 'Statistics' }
+];
+
+// ---------- Notable Events ----------
+
+// Every life event a user marked notable, across the whole tree, with the person
+// and research record it belongs to. Read straight from the parsed events, so it
+// is always in step with the GEDCOM that is open (including after a reload).
+let notableEventFilters = { person: '', from: '', to: '', type: '', favourites: false, backlog: false, brickWall: false, categories: [] };
+let notableEventSort = { key: 'date', direction: 'desc' };
+
+// The category filters offered above the table. Each names the event types it
+// matches, so several can be on at once and a row only needs to match one.
+const notableEventCategories = [
+  { id: 'biography', label: 'Biography', types: ['BIO'] },
+  { id: 'awards', label: 'Awards', types: ['AWARD'], matches: /award|certificate|honour|medal/i },
+  { id: 'military', label: 'Military', types: ['MILT'], matches: /military|service/i },
+  { id: 'immigration', label: 'Immigration', types: ['IMMI', 'EMIG', 'NATU'], matches: /immigration|arrival|departure|emigration|naturalisation|naturalization/i },
+  { id: 'education', label: 'Education', types: ['EDUC', 'GRAD'], matches: /education|graduation|school/i },
+  { id: 'occupation', label: 'Occupation', types: ['OCCU', 'RETI'], matches: /occupation|retirement/i }
+];
+
+// Which category a row belongs to, judged on the resolved event type first and
+// the type's label second (a typed EVEN such as "Military Service").
+function notableEventCategoryIds(row) {
+  const event = row.event;
+  // A typed EVEN (Military Service, Biography, Award…) must be resolved by its
+  // TYPE, not by its tag: several life event types share the tag 'EVEN', so
+  // matching on the tag alone would make every one of them look like the first
+  // entry in the list. Match the tag only for single-purpose events.
+  const byType = event.type === 'EVEN'
+    ? lifeEventTypes.find((entry) => entry.type && entry.type.toLocaleLowerCase() === String(event.detail || '').toLocaleLowerCase()) || null
+    : lifeEventTypes.find((entry) => entry.key === event.type || entry.tag === event.type) || null;
+  const label = `${row.typeLabel} ${event.detail || ''}`;
+  return notableEventCategories.filter((category) => (category.types.includes(event.type) && event.type !== 'EVEN')
+    || (byType && category.types.includes(byType.key))
+    || (category.matches && category.matches.test(label))).map((category) => category.id);
+}
+
+function notableEventsAll() {
+  const records = researchRecordsMap();
+  const rows = [];
+  for (const person of state.people.values()) {
+    for (const event of person.events || []) {
+      if (!event.notable && !event.notableFlag) continue;
+      const record = records.get(person.id) || null;
+      rows.push({
+        person, event, record,
+        date: event.date || '',
+        year: researchYear(event.date),
+        typeLabel: notableEventTypeLabel(event),
+        description: notableEventDescription(event),
+        categoryIds: notableEventCategoryIds({ person, event, typeLabel: notableEventTypeLabel(event) }),
+        favourites: Boolean(record?.favourite),
+        backlog: Boolean(record),
+        brickWall: Boolean(record?.brickWall)
+      });
+    }
+  }
+  return rows;
+}
+
+function notableEventTypeLabel(event) {
+  const config = lifeEventTypes.find((entry) => entry.key === event.type || entry.tag === event.type)
+    || lifeEventTypes.find((entry) => entry.type && entry.type.toLocaleLowerCase() === String(event.detail || '').toLocaleLowerCase());
+  if (event.type === 'EVEN' && event.detail) return event.detail;
+  return config?.label || eventNames[event.type] || event.type || 'Event';
+}
+
+function notableEventDescription(event) {
+  const text = [event.value, event.title, ...(event.notes || [])].filter(Boolean).join(' — ');
+  return text || event.place || '';
+}
+
+function notableEventsFiltered(rows = notableEventsAll()) {
+  const f = notableEventFilters;
+  const from = f.from ? Number(f.from) : null;
+  const to = f.to ? Number(f.to) : null;
+  const categories = Array.isArray(f.categories) ? f.categories : [];
+  return rows.filter((row) => (!f.person || row.person.id === f.person)
+    && (!f.type || row.typeLabel === f.type)
+    && (from === null || (row.year && row.year >= from))
+    && (to === null || (row.year && row.year <= to))
+    && (!f.favourites || row.favourites)
+    && (!f.backlog || row.backlog)
+    && (!f.brickWall || row.brickWall)
+    // Multiple categories are additive: a row matching any one of them is shown.
+    && (!categories.length || categories.some((id) => row.categoryIds.includes(id))));
+}
+
+function notableEventsSorted(rows) {
+  const { key, direction } = notableEventSort;
+  const factor = direction === 'asc' ? 1 : -1;
+  const compare = (a, b) => {
+    if (key === 'person') return a.person.name.localeCompare(b.person.name) * factor;
+    if (key === 'type') return a.typeLabel.localeCompare(b.typeLabel) * factor;
+    if (key === 'description') return a.description.localeCompare(b.description) * factor;
+    // Date: rows without a year always sort last.
+    if (!a.year && !b.year) return a.date.localeCompare(b.date);
+    if (!a.year) return 1;
+    if (!b.year) return -1;
+    return (a.year - b.year) * factor;
+  };
+  return [...rows].sort(compare);
+}
+
+function notableEventThumbnail(row) {
+  const thumb = document.createElement('span');
+  thumb.className = 'research-notable-thumb';
+  const path = row.event.mediaPaths?.[0] || row.person.mediaPaths?.[0] || '';
+  // resolveMediaFile + mediaUrl is the app's own path->image chain. This used to
+  // call a non-existent mediaUrlForPath(), which threw on the first row and left
+  // the whole Notable Events tab blank.
+  const file = path && typeof resolveMediaFile === 'function' ? resolveMediaFile(path) : null;
+  const url = file && typeof mediaUrl === 'function'
+    ? (typeof mediaThumbnailUrl === 'function' ? (mediaThumbnailUrl(file) || mediaUrl(file)) : mediaUrl(file))
+    : '';
+  if (url) {
+    const image = document.createElement('img');
+    image.src = url;
+    image.alt = '';
+    image.decoding = 'sync';
+    thumb.append(image);
+  } else {
+    thumb.textContent = (row.person.givenName || row.person.name || '?').slice(0, 1).toLocaleUpperCase();
+  }
+  return thumb;
+}
+
+// The Notable Events table: thumbnail, person, date, type, description and an
+// action that opens the event itself.
+function renderResearchNotable(container) {
+  const section = researchSection('Notable Events', 'Every life event marked as notable, from all people in this tree.');
+  const all = notableEventsAll();
+  const rows = notableEventsSorted(notableEventsFiltered(all));
+  const filters = document.createElement('div');
+  filters.className = 'research-notable-filters';
+  const personSelect = document.createElement('select');
+  personSelect.setAttribute('aria-label', 'Filter by person');
+  personSelect.append(new Option('All people', ''));
+  for (const row of [...all].sort((a, b) => a.person.name.localeCompare(b.person.name))) {
+    if (!personSelect.querySelector(`option[value="${CSS.escape(row.person.id)}"]`)) personSelect.append(new Option(row.person.name, row.person.id));
+  }
+  personSelect.value = notableEventFilters.person;
+  personSelect.addEventListener('change', () => { notableEventFilters.person = personSelect.value; renderResearchCentre(); });
+  const typeSelect = document.createElement('select');
+  typeSelect.setAttribute('aria-label', 'Filter by event type');
+  typeSelect.append(new Option('All event types', ''));
+  for (const label of [...new Set(all.map((row) => row.typeLabel))].sort()) typeSelect.append(new Option(label, label));
+  typeSelect.value = notableEventFilters.type;
+  typeSelect.addEventListener('change', () => { notableEventFilters.type = typeSelect.value; renderResearchCentre(); });
+  const dateInput = (value, label, key) => {
+    const input = document.createElement('input');
+    input.type = 'number'; input.min = '1000'; input.max = '2100'; input.placeholder = label; input.value = value || '';
+    input.setAttribute('aria-label', label);
+    input.addEventListener('change', () => { notableEventFilters[key] = input.value; renderResearchCentre(); });
+    return input;
+  };
+  const toggle = (key, label) => {
+    const wrap = document.createElement('label');
+    wrap.className = 'research-notable-filter-toggle';
+    const box = document.createElement('input');
+    box.type = 'checkbox'; box.checked = Boolean(notableEventFilters[key]);
+    box.addEventListener('change', () => { notableEventFilters[key] = box.checked; renderResearchCentre(); });
+    wrap.append(box, document.createTextNode(` ${label}`));
+    return wrap;
+  };
+  filters.append(personSelect, typeSelect, dateInput(notableEventFilters.from, 'From year', 'from'), dateInput(notableEventFilters.to, 'To year', 'to'),
+    toggle('favourites', 'Favourites'), toggle('backlog', 'Backlog'), toggle('brickWall', 'Brick wall'));
+  section.append(filters);
+
+  // Sort By: the four orderings the tab offers, applied immediately.
+  const sortRow = document.createElement('div');
+  sortRow.className = 'research-notable-sortrow';
+  const sortLabel = document.createElement('label');
+  sortLabel.className = 'research-notable-sort-label';
+  sortLabel.textContent = 'Sort by';
+  const sortSelect = document.createElement('select');
+  sortSelect.setAttribute('aria-label', 'Sort notable events');
+  const sortOptions = [
+    { id: 'newest', label: 'Newest First' },
+    { id: 'oldest', label: 'Oldest First' },
+    { id: 'type', label: 'Event Type' },
+    { id: 'person', label: 'Person Name' }
+  ];
+  for (const option of sortOptions) sortSelect.append(new Option(option.label, option.id));
+  const currentSort = notableEventSort.key === 'date'
+    ? (notableEventSort.direction === 'asc' ? 'oldest' : 'newest')
+    : notableEventSort.key;
+  sortSelect.value = currentSort;
+  sortSelect.addEventListener('change', () => {
+    notableEventSort = sortSelect.value === 'newest' ? { key: 'date', direction: 'desc' }
+      : sortSelect.value === 'oldest' ? { key: 'date', direction: 'asc' }
+        : { key: sortSelect.value, direction: 'asc' };
+    renderResearchCentre();
+  });
+  sortLabel.append(sortSelect);
+  sortRow.append(sortLabel);
+
+  // Category filters, additive, with a live count and a Clear action.
+  const activeCategories = Array.isArray(notableEventFilters.categories) ? notableEventFilters.categories : [];
+  const chipRow = document.createElement('div');
+  chipRow.className = 'research-notable-chips';
+  for (const category of notableEventCategories) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    const on = activeCategories.includes(category.id);
+    chip.className = `research-notable-chip${on ? ' is-on' : ''}`;
+    chip.textContent = category.label;
+    chip.setAttribute('aria-pressed', String(on));
+    chip.addEventListener('click', () => {
+      const set = new Set(Array.isArray(notableEventFilters.categories) ? notableEventFilters.categories : []);
+      if (set.has(category.id)) set.delete(category.id); else set.add(category.id);
+      notableEventFilters.categories = [...set];
+      renderResearchCentre();
+    });
+    chipRow.append(chip);
+  }
+  const count = document.createElement('span');
+  count.className = 'research-notable-filtercount';
+  count.textContent = activeCategories.length ? `${activeCategories.length} filter${activeCategories.length === 1 ? '' : 's'} active` : 'No filters active';
+  chipRow.append(count);
+  if (activeCategories.length) {
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'research-notable-clear';
+    clear.textContent = 'Clear filters';
+    clear.addEventListener('click', () => { notableEventFilters.categories = []; renderResearchCentre(); });
+    chipRow.append(clear);
+  }
+  sortRow.append(chipRow);
+  section.append(sortRow);
+
+  if (!rows.length) {
+    section.append(researchEmptyState('No notable events', all.length
+      ? 'No notable event matches these filters. Use Clear filters to see them all.'
+      : 'Open a life event on any person and switch on "Notable Event" to list it here.', 'star'));
+    container.append(section);
+    return;
+  }
+
+  const table = document.createElement('table');
+  table.className = 'research-notable-table';
+  const head = document.createElement('thead');
+  const headRow = document.createElement('tr');
+  const column = (key, label) => {
+    const th = document.createElement('th');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'research-notable-sort';
+    const active = notableEventSort.key === key;
+    button.textContent = `${label}${active ? (notableEventSort.direction === 'asc' ? ' ▲' : ' ▼') : ''}`;
+    button.setAttribute('aria-sort', active ? (notableEventSort.direction === 'asc' ? 'ascending' : 'descending') : 'none');
+    button.addEventListener('click', () => {
+      notableEventSort = active ? { key, direction: notableEventSort.direction === 'asc' ? 'desc' : 'asc' } : { key, direction: 'asc' };
+      renderResearchCentre();
+    });
+    th.append(button);
+    return th;
+  };
+  headRow.append(column('person', 'Person Name'), column('date', 'Event Date'), column('type', 'Event Type'), column('description', 'Description'), document.createElement('th'));
+  const thumbHead = document.createElement('th');
+  thumbHead.textContent = 'Thumbnail';
+  headRow.insertBefore(thumbHead, headRow.firstChild);
+  headRow.lastChild.textContent = 'Actions';
+  head.append(headRow);
+  const body = document.createElement('tbody');
+  for (const row of rows) {
+    const tr = document.createElement('tr');
+    const thumbCell = document.createElement('td');
+    thumbCell.append(notableEventThumbnail(row));
+    const personCell = document.createElement('td');
+    const personButton = document.createElement('button');
+    personButton.type = 'button';
+    personButton.className = 'research-notable-person';
+    personButton.textContent = row.person.name;
+    personButton.title = `Open ${row.person.name} in the tree`;
+    personButton.addEventListener('click', () => importantNavigateToPerson(row.person.id));
+    personCell.append(personButton);
+    const dateCell = document.createElement('td');
+    dateCell.textContent = row.event.date || '—';
+    const typeCell = document.createElement('td');
+    typeCell.textContent = row.typeLabel;
+    const descCell = document.createElement('td');
+    descCell.textContent = row.description || '—';
+    const actionsCell = document.createElement('td');
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'button button-secondary research-notable-open';
+    open.textContent = 'Open Event';
+    open.addEventListener('click', () => researchOpenEvent(row.person.id, row.event.type === 'EVEN' ? row.event.detail : row.event.type));
+    actionsCell.append(open);
+    tr.append(thumbCell, personCell, dateCell, typeCell, descCell, actionsCell);
+    body.append(tr);
+  }
+  table.append(head, body);
+  section.append(table);
+  container.append(section);
+}
+
+// Person Name click: the tree, with that person selected.
+function importantNavigateToPerson(personId) {
+  if (!state.people.has(personId)) return;
+  if (researchMode) setResearchCentreMode(false);
+  setFocus(personId, false);
+}
+
+function renderResearchTabs() {
+  const ui = researchElements();
+  if (!ui.tabs) return;
+  ui.tabs.replaceChildren();
+  for (const tab of researchTabs) {
+    // The Workspace tab exists only while someone is in the backlog; the Person
+    // tab only while a person outside the backlog is being previewed.
+    if (tab.id === 'workspace' && !(researchWorkspaceId && researchIsInBacklog(researchWorkspaceId))) continue;
+    if (tab.id === 'preview' && !(researchWorkspaceId && !researchIsInBacklog(researchWorkspaceId))) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `research-tab${researchTab === tab.id ? ' is-active' : ''}`;
+    button.dataset.researchTab = tab.id;
+    button.textContent = tab.label;
+    button.setAttribute('aria-selected', String(researchTab === tab.id));
+    button.setAttribute('role', 'tab');
+    ui.tabs.append(button);
+  }
+}
+
+function renderResearchCentre() {
+  const ui = researchElements();
+  if (!ui.view || !ui.content) return;
+  if (ui.fileName) ui.fileName.textContent = state.fileName || 'No tree loaded';
+  if (!state.people.size) {
+    renderResearchTabs();
+    ui.content.replaceChildren(researchEmptyState('Open a GEDCOM first', 'The Research Centre scores the tree that is open. Open a GEDCOM to see its research opportunities.'));
+    return;
+  }
+  if ((researchTab === 'workspace' || researchTab === 'preview') && !researchWorkspaceId) researchTab = 'backlog';
+  renderResearchTabs();
+  const container = document.createDocumentFragment();
+  // The switch is wrapped so a renderer that throws still replaces the content and
+  // reports the fault, instead of silently leaving the previous tab on screen.
+  try {
+    switch (researchTab) {
+      case 'opportunities': renderResearchOpportunities(container); break;
+      case 'backlog': case 'completed': case 'brick-walls': renderResearchBacklog(container); break;
+      case 'board': renderResearchBoard(container); break;
+      case 'sources': renderResearchSources(container); break;
+      case 'workspace': renderResearchWorkspace(container); break;
+      case 'preview': renderResearchPreview(container); break;
+      case 'statistics': container.append(researchStatisticsSection(researchAnalysis())); break;
+      case 'notable': renderResearchNotable(container); break;
+      default: renderResearchDashboard(container);
+    }
+  } catch (error) {
+    console.error('Research Centre tab failed to render:', researchTab, error);
+    container.append(researchEmptyState('This tab could not be shown',
+      `${researchTab} failed to render: ${error && error.message ? error.message : error}`));
+  }
+  ui.content.replaceChildren(container);
+  syncResearchCentreControls();
+}
+
+function researchSetTab(tab) {
+  // The Workspace and Person tabs need a person chosen; the plain tabs never do.
+  if (tab === 'workspace' && !(researchWorkspaceId && researchIsInBacklog(researchWorkspaceId))) tab = 'backlog';
+  if (tab === 'preview' && !(researchWorkspaceId && !researchIsInBacklog(researchWorkspaceId))) tab = 'opportunities';
+  if (!researchTabs.some((entry) => entry.id === tab)) return;
+  researchTab = tab;
+  if (tab !== 'opportunities') researchDrill = { typeId: '', shown: 0 };
+  renderResearchCentre();
+  const ui = researchElements();
+  // The tabs and heading are frozen; the scrolling pane is the content box.
+  if (ui.content) ui.content.scrollTop = 0;
+}
+
+// ---------- Page mode ----------
+
+function setResearchCentreMode(on) {
+  const ui = researchElements();
+  if (!ui.view) return;
+  if (on && !state.people.size) {
+    showToast('Open a GEDCOM first: the Research Centre works on the tree that is open.');
+    return;
+  }
+  if (on) {
+    setTreeWelcomeMode(false);
+    // Every other full-page view owns the shell's visibility, so each is closed
+    // first: that is what makes the shell reappear for this page.
+    if (state.reportsMode) setReportsMode(false);
+    if (state.mediaLibraryMode) setMediaLibraryMode(false);
+    if (state.mapMode) setMapMode(false);
+    if (state.pedigreeMode) setPedigreeMode(false);
+    if (state.treeMaintenanceMode) setTreeMaintenanceMode(false);
+    if (favouritesModeIsOn()) setFavouritesMode(false);
+  }
+  researchMode = Boolean(on);
+  ui.view.hidden = !on;
+  elements.appShell.hidden = Boolean(on);
+  if (on) {
+    if (!researchLoaded) loadResearchCentre();
+    renderResearchCentre();
+    ui.view.scrollTop = 0;
+  }
+  syncViewSwitch();
+  syncResearchCentreControls();
+}
+
+function researchCentreModeIsOn() {
+  return researchMode;
+}
+
+// Keeps the View dropdown and the person record's backlog button in step.
+function syncResearchCentreControls() {
+  const count = researchRecordsMap().size;
+  const option = document.querySelector('#viewSwitch option[value="research"]');
+  if (option) option.textContent = count ? `Research Centre (${count.toLocaleString()})` : 'Research Centre';
+  for (const button of document.querySelectorAll('[data-research-backlog-toggle]')) {
+    const personId = button.dataset.researchBacklogToggle;
+    const on = researchIsInBacklog(personId);
+    button.setAttribute('aria-pressed', String(on));
+    button.classList.toggle('is-in-backlog', on);
+    button.title = on ? 'Remove this person from the research backlog' : 'Add this person to the research backlog';
+    const label = button.querySelector('.research-backlog-toggle-label');
+    if (label) label.textContent = on ? 'Remove From Research Backlog' : 'Add To Research Backlog';
+  }
+}
+
+// Opens the Research Centre on one person: their workspace if they are already
+// in the backlog, otherwise a preview of that person with the add action.
+function researchOpenWorkspace(personId) {
+  if (!state.people.has(personId)) return;
+  researchWorkspaceId = personId;
+  researchTab = researchIsInBacklog(personId) ? 'workspace' : 'preview';
+  setResearchCentreMode(true);
+}
+
+// Opens a person in the tree, leaving the Research Centre cleanly.
+function researchOpenPerson(personId) {
+  if (!state.people.has(personId)) return;
+  setResearchCentreMode(false);
+  if (state.mapMode) setMapMode(false);
+  setFocus(personId, true);
+  renderDetails();
+}
+
+// ---------- Events (delegated, so a re-render cannot leave a stale listener) ----------
+
+document.addEventListener('click', (event) => {
+  const target = event.target;
+  const tab = target.closest?.('[data-research-tab]');
+  if (tab) { event.preventDefault(); researchSetTab(tab.dataset.researchTab); return; }
+  const drill = target.closest?.('[data-research-drill]');
+  if (drill) {
+    event.preventDefault();
+    researchDrill = { typeId: drill.dataset.researchDrill, shown: researchPageSize };
+    if (researchTab !== 'opportunities') researchTab = 'opportunities';
+    renderResearchCentre();
+    return;
+  }
+  if (target.closest?.('[data-research-drill-back]')) {
+    event.preventDefault();
+    researchDrill = { typeId: '', shown: 0 };
+    renderResearchCentre();
+    return;
+  }
+  const more = target.closest?.('[data-research-more]');
+  if (more) {
+    event.preventDefault();
+    researchDrill.shown = Number(more.dataset.researchMore) + researchPageSize;
+    renderResearchCentre();
+    return;
+  }
+  const openPerson = target.closest?.('[data-research-open-person]');
+  if (openPerson) { event.preventDefault(); researchOpenPerson(openPerson.dataset.researchOpenPerson); return; }
+  // The badge on the person record opens the Research Centre on that person.
+  const scoreBadge = target.closest?.('[data-research-score-open]');
+  if (scoreBadge) {
+    event.preventDefault();
+    researchOpenWorkspace(scoreBadge.dataset.researchScoreOpen);
+    return;
+  }
+  const workspace = target.closest?.('[data-research-workspace]');
+  if (workspace) {
+    event.preventDefault();
+    researchWorkspaceId = workspace.dataset.researchWorkspace;
+    researchTab = 'workspace';
+    renderResearchCentre();
+    return;
+  }
+  const addToBacklog = target.closest?.('[data-research-backlog-add]');
+  if (addToBacklog) {
+    event.preventDefault();
+    const personId = addToBacklog.dataset.researchBacklogAdd;
+    if (researchAddToBacklog(personId)) {
+      researchWorkspaceId = personId;
+      researchTab = 'workspace';
+    }
+    renderDetails();
+    renderResearchCentre();
+    return;
+  }
+  if (target.closest?.('[data-research-workspace-close]')) {
+    event.preventDefault();
+    researchWorkspaceId = '';
+    researchSetTab('backlog');
+    return;
+  }
+  const remove = target.closest?.('[data-research-remove-from-backlog]');
+  if (remove) { event.preventDefault(); researchRemoveFromBacklog(remove.dataset.researchRemoveFromBacklog); renderResearchCentre(); return; }
+  const brick = target.closest?.('[data-research-brick-toggle]');
+  if (brick) { event.preventDefault(); researchToggleBrickWall(brick.dataset.researchBrickToggle); return; }
+  const acceptAll = target.closest?.('[data-research-accept-all]');
+  if (acceptAll) {
+    event.preventDefault();
+    const added = researchAcceptSuggestions(acceptAll.dataset.researchAcceptAll);
+    showToast(added ? `${added} suggested task${added === 1 ? '' : 's'} added.` : 'No new suggested tasks to add.');
+    return;
+  }
+  // One suggestion at a time: it becomes a task and leaves the suggestion list.
+  const acceptOne = target.closest?.('[data-research-accept-suggestion]');
+  if (acceptOne) {
+    event.preventDefault();
+    const added = researchAcceptSuggestions(acceptOne.dataset.personId, [acceptOne.dataset.researchAcceptSuggestion]);
+    showToast(added ? 'Suggested task added.' : 'That task is already in the list.');
+    return;
+  }
+  // Dismiss all: every pending suggestion is dismissed and remembered, so it does
+  // not come back on the next render.
+  if (target.closest?.('[data-research-ignore-suggestions]')) {
+    event.preventDefault();
+    const personId = target.closest('[data-research-ignore-suggestions]').dataset.researchIgnoreSuggestions;
+    const record = researchRecord(personId);
+    if (record) {
+      const person = state.people.get(record.personId);
+      const facts = person ? researchFactsFor(person, kinshipGraph()) : null;
+      const pending = facts ? researchSuggestedTasks(facts, { limit: 8, brickWall: record.brickWall }).map((suggestion) => suggestion.id) : [];
+      record.ignoredSuggestions = [...new Set([...(record.ignoredSuggestions || []), ...pending])];
+      researchLog(record, 'Suggestions cleared.');
+      saveResearchCentre();
+      renderResearchCentre();
+    }
+    return;
+  }
+  // Add All To Tasks: one task per unresolved missing-information item.
+  const addAllGaps = target.closest?.('[data-research-add-all-gaps]');
+  if (addAllGaps) {
+    event.preventDefault();
+    const personId = researchWorkspaceId;
+    const person = personId ? state.people.get(personId) : null;
+    const facts = person ? researchFactsFor(person, kinshipGraph()) : null;
+    if (!facts) return;
+    if (!researchRecord(personId) && researchAddToBacklog(personId)) {
+      researchWorkspaceId = personId;
+      researchTab = 'workspace';
+    }
+    const gaps = researchOpportunityTypes
+      .filter((type) => researchMatchesOpportunity(facts, type.id))
+      .filter((type) => !researchTaskForOpportunity(researchRecord(personId), type));
+    let added = 0;
+    for (const type of gaps) {
+      const label = `${researchSuggestionMap[type.id] || type.task} — ${type.label.toLowerCase()}`;
+      if (researchAddTask(personId, label, type.id)) added += 1;
+    }
+    showToast(added
+      ? `${added} task${added === 1 ? '' : 's'} added. Missing information now shows no unresolved gaps.`
+      : 'Every missing item already has a task.');
+    renderDetails();
+    renderResearchCentre();
+    return;
+  }
+  const taskFromOpportunity = target.closest?.('[data-research-task-from-opportunity]');
+  if (taskFromOpportunity) {
+    event.preventDefault();
+    const typeId = taskFromOpportunity.dataset.researchTaskFromOpportunity;
+    const personId = researchWorkspaceId;
+    const type = researchOpportunityTypes.find((entry) => entry.id === typeId);
+    // The task names what is missing and what to do, never a placeholder.
+    const label = type
+      ? `${researchSuggestionMap[typeId] || type.task} — ${type.label.toLowerCase()}`
+      : 'Research a missing record';
+    // A person outside the backlog has no record yet: add them first so the task
+    // has somewhere to live, then carry on in their workspace.
+    if (!researchRecord(personId) && researchAddToBacklog(personId)) {
+      researchWorkspaceId = personId;
+      researchTab = 'workspace';
+    }
+    if (researchAddTask(personId, label, typeId)) showToast(`Task added: ${label}`);
+    else if (researchTaskForOpportunity(researchRecord(personId), type || { id: typeId, label: '' }))
+      showToast('That missing item already has a research task.');
+    renderDetails();
+    renderResearchCentre();
+    return;
+  }
+  const taskAdd = target.closest?.('[data-research-task-add]');
+  if (taskAdd) {
+    event.preventDefault();
+    const personId = taskAdd.dataset.researchTaskAdd;
+    const input = document.querySelector(`[data-research-task-input="${CSS.escape(personId)}"]`);
+    if (input && researchAddTask(personId, input.value)) input.value = '';
+    return;
+  }
+  const taskDelete = target.closest?.('[data-research-task-delete]');
+  if (taskDelete) {
+    event.preventDefault();
+    researchDeleteTask(taskDelete.dataset.personId, taskDelete.dataset.researchTaskDelete);
+    return;
+  }
+  // "Open Relevant Event" leaves the Research Centre and opens that person's
+  // record with the event the task is about selected.
+  const openEvent = target.closest?.('[data-research-open-event]');
+  if (openEvent) {
+    event.preventDefault();
+    researchOpenEvent(openEvent.dataset.personId, openEvent.dataset.eventType);
+    return;
+  }
+  const sourceToggle = target.closest?.('[data-research-source-toggle]');
+  if (sourceToggle) {
+    event.preventDefault();
+    const id = String(sourceToggle.dataset.researchSourceToggle).toLowerCase();
+    if (researchDisabledSources.has(id)) researchDisabledSources.delete(id);
+    else researchDisabledSources.add(id);
+    saveResearchCentre();
+    renderResearchCentre();
+    return;
+  }
+  const sourceRemove = target.closest?.('[data-research-source-remove]');
+  if (sourceRemove) {
+    event.preventDefault();
+    const id = String(sourceRemove.dataset.researchSourceRemove).toLowerCase();
+    researchCustomSources = researchCustomSources.filter((source) => source.id !== id);
+    saveResearchCentre();
+    renderResearchCentre();
+    return;
+  }
+  const sourceAdd = target.closest?.('[data-research-source-add]');
+  if (sourceAdd) {
+    event.preventDefault();
+    researchAddSourceFromForm(sourceAdd.closest('form'));
+    return;
+  }
+  const backlogToggle = target.closest?.('[data-research-backlog-toggle]');
+  if (backlogToggle) {
+    event.preventDefault();
+    event.stopPropagation();
+    const personId = backlogToggle.dataset.researchBacklogToggle;
+    const wasInBacklog = researchIsInBacklog(personId);
+    if (wasInBacklog) researchRemoveFromBacklog(personId);
+    else researchAddToBacklog(personId);
+    renderDetails();
+    // Adding someone to the backlog is the start of working on them, so open
+    // their workspace. Removing them must not yank the user into the Centre.
+    if (!wasInBacklog && researchIsInBacklog(personId)) researchOpenWorkspace(personId);
+    else if (researchMode) renderResearchCentre();
+    return;
+  }
+});
+
+document.addEventListener('change', (event) => {
+  const target = event.target;
+  if (!target) return;
+  if (target.id === 'researchCentreStatusFilter') { researchFilters.status = target.value; renderResearchCentre(); return; }
+  if (target.id === 'researchCentrePriorityFilter') { researchFilters.priority = target.value; renderResearchCentre(); return; }
+  if (target.id === 'researchCentreFavouritesFilter') { researchFilters.favourites = target.checked; renderResearchCentre(); return; }
+  if (target.id === 'researchCentreBrickFilter') { researchFilters.brickWall = target.checked; renderResearchCentre(); return; }
+  if (target.id === 'researchCentreSort') {
+    researchSort = researchSortOptions.has(target.value) ? target.value : 'queue-desc';
+    saveResearchCentre();
+    renderResearchCentre();
+    return;
+  }
+  if (target.matches?.('[data-research-task-toggle]')) {
+    researchToggleTask(target.dataset.personId, target.dataset.researchTaskToggle);
+    return;
+  }
+  if (target.matches?.('[data-research-status-for]')) {
+    researchSetStatus(target.dataset.researchStatusFor, target.value);
+    return;
+  }
+  if (target.matches?.('[data-research-priority-for]')) {
+    researchSetPriority(target.dataset.researchPriorityFor, target.value);
+    return;
+  }
+  if (target.matches?.('[data-research-source-priority]')) {
+    const id = String(target.dataset.researchSourcePriority).toLowerCase();
+    const value = Number(target.value);
+    if (Number.isFinite(value)) {
+      researchPriorityOverrides.set(id, researchClamp(value, 0, 100));
+      saveResearchCentre();
+      renderResearchCentre();
+    }
+  }
+});
+
+document.addEventListener('input', (event) => {
+  const target = event.target;
+  if (!target) return;
+  if (target.id === 'researchCentreSearch') {
+    researchFilters.search = target.value;
+    const focused = document.activeElement === target;
+    const position = target.selectionStart;
+    renderResearchCentre();
+    if (focused) {
+      const again = document.querySelector('#researchCentreSearch');
+      if (again) { again.focus(); try { again.setSelectionRange(position, position); } catch { /* not selectable */ } }
+    }
+    return;
+  }
+  if (target.matches?.('[data-research-notes]')) {
+    const record = researchRecord(target.dataset.researchNotes);
+    if (record) { record.notes = target.value; record.updatedDate = new Date().toISOString(); }
+    return;
+  }
+  if (target.matches?.('[data-research-strategy]')) {
+    const record = researchRecord(target.dataset.researchStrategy);
+    if (record) { record.strategy = target.value; record.updatedDate = new Date().toISOString(); }
+  }
+});
+
+// Notes are saved when the field loses focus, so typing does not write to
+// storage on every keystroke.
+document.addEventListener('focusout', (event) => {
+  const target = event.target;
+  if (!target?.matches) return;
+  if (target.matches('[data-research-notes]')) {
+    const record = researchRecord(target.dataset.researchNotes);
+    if (record) { record.notes = target.value; saveResearchCentre(); }
+    return;
+  }
+  if (target.matches('[data-research-strategy]')) {
+    const record = researchRecord(target.dataset.researchStrategy);
+    if (record) { record.strategy = target.value; saveResearchCentre(); }
+  }
+});
+
+// Drag a board card to move that person between columns.
+document.addEventListener('dragstart', (event) => {
+  const card = event.target.closest?.('[data-research-drag]');
+  if (!card) return;
+  event.dataTransfer?.setData('text/plain', card.dataset.researchDrag);
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+  card.classList.add('is-dragging');
+});
+
+document.addEventListener('dragend', (event) => {
+  event.target.closest?.('[data-research-drag]')?.classList.remove('is-dragging');
+  for (const lane of document.querySelectorAll('.research-board-column')) lane.classList.remove('is-drop-target');
+});
+
+document.addEventListener('dragover', (event) => {
+  const lane = event.target.closest?.('[data-research-column]');
+  if (!lane) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  for (const other of document.querySelectorAll('.research-board-column')) other.classList.toggle('is-drop-target', other === lane);
+});
+
+document.addEventListener('drop', (event) => {
+  const lane = event.target.closest?.('[data-research-column]');
+  if (!lane) return;
+  event.preventDefault();
+  const personId = event.dataTransfer?.getData('text/plain');
+  for (const other of document.querySelectorAll('.research-board-column')) other.classList.remove('is-drop-target');
+  if (personId) researchSetStatus(personId, lane.dataset.researchColumn);
+});
+
+// The page's own controls.
+const researchViewElement = document.querySelector('#researchCentreView');
+if (researchViewElement) {
+  researchViewElement.querySelector('#researchCentreBackButton')?.addEventListener('click', () => setResearchCentreMode(false));
+}
+
+// Public surface, matching the other view modules.
+window.KinshipResearch = {
+  open: () => setResearchCentreMode(true),
+  close: () => setResearchCentreMode(false),
+  refresh: renderResearchCentre,
+  addToBacklog: researchAddToBacklog,
+  removeFromBacklog: researchRemoveFromBacklog,
+  isInBacklog: researchIsInBacklog,
+  score: (personId) => researchAnalysis().scores.get(personId) || null,
+  // Exposed so the page's own rules can be checked from the console, and by the
+  // browser QA, without reaching into module scope.
+  matches: (facts, typeId) => researchMatchesOpportunity(facts, typeId),
+  suggestedTasks: (facts) => researchSuggestedTasks(facts, { limit: 20 }),
+  isLiving: (facts) => researchIsPotentiallyLiving(facts),
+  opportunities: () => [...researchAnalysis().counts.entries()],
+  sources: researchSources,
+  searchLinks: researchSearchLinksFor,
+  recommendedSources: researchSourcesForPerson,
+  invalidate: researchInvalidate
+};
+
+loadResearchCentre();
+// ---------------------------------------------------------------------------
+// 25. Media classification rules (keyword -> classification)
+// ---------------------------------------------------------------------------
+// A configurable dictionary used by the Maintenance > Find Media/Attachment
+// Classifications tool. Each rule maps a keyword or phrase to one of the media
+// classifications already in use, so a rule can never invent a classification
+// the Media Library does not understand.
+//
+// Rules are data, not code: they are edited in Settings > Administration, saved
+// with the app's selections framework, and can be imported and exported as JSON.
+// The built-in defaults are always present; a saved rule overrides a default with
+// the same id, and a saved rule marked deleted hides a default.
+//
+// Shape of one rule:
+//   { id, keyword, classification, priority, enabled, description }
+// Matching is case-insensitive on whole words, so "medal" does not match
+// "medallion" by accident and "death" does not match "deaths-head".
+
+const mediaClassificationStorageKey = 'kinship-atlas:media-classification-rules:v1';
+
+// Classifications a rule may target. These ids match mediaTypeOptions exactly.
+const mediaClassificationIds = [
+  'birth', 'building-house', 'census', 'certificate', 'death', 'directory', 'document',
+  'electoral-roll', 'family-photo', 'letter', 'map-plan', 'military-records', 'newspaper',
+  'other', 'petition', 'portrait', 'travel', 'wedding', 'will-probate'
+];
+
+// The starting dictionary. Priorities are deliberately spread so the more
+// specific phrase always wins over the general one ("death notice" over "death").
+const defaultMediaClassificationRules = [
+  { id: 'obituary', keyword: 'obituary', classification: 'death', priority: 100, enabled: true, description: 'An obituary is a death notice.' },
+  { id: 'death-notice', keyword: 'death notice', classification: 'death', priority: 100, enabled: true, description: 'Newspaper death notice.' },
+  { id: 'funeral-notice', keyword: 'funeral notice', classification: 'death', priority: 95, enabled: true, description: 'Funeral announcement.' },
+  { id: 'in-memoriam', keyword: 'in memoriam', classification: 'death', priority: 95, enabled: true, description: 'Memorial notice.' },
+  { id: 'cemetery', keyword: 'cemetery', classification: 'death', priority: 80, enabled: true, description: 'Cemetery record.' },
+  { id: 'headstone', keyword: 'headstone', classification: 'death', priority: 85, enabled: true, description: 'Grave photograph or transcription.' },
+  { id: 'death-certificate', keyword: 'death certificate', classification: 'death', priority: 98, enabled: true, description: 'Civil death registration.' },
+  { id: 'probate', keyword: 'probate', classification: 'will-probate', priority: 90, enabled: true, description: 'Probate grant.' },
+  { id: 'last-will', keyword: 'last will', classification: 'will-probate', priority: 92, enabled: true, description: 'Will document.' },
+  { id: 'birth-certificate', keyword: 'birth certificate', classification: 'birth', priority: 98, enabled: true, description: 'Civil birth registration.' },
+  { id: 'baptism', keyword: 'baptism', classification: 'birth', priority: 88, enabled: true, description: 'Baptism register entry.' },
+  { id: 'christening', keyword: 'christening', classification: 'birth', priority: 88, enabled: true, description: 'Christening register entry.' },
+  { id: 'marriage-certificate', keyword: 'marriage certificate', classification: 'wedding', priority: 98, enabled: true, description: 'Civil marriage registration.' },
+  { id: 'marriage', keyword: 'marriage', classification: 'wedding', priority: 70, enabled: true, description: 'Marriage record or photograph.' },
+  { id: 'wedding', keyword: 'wedding', classification: 'wedding', priority: 72, enabled: true, description: 'Wedding photograph or record.' },
+  { id: 'census', keyword: 'census', classification: 'census', priority: 90, enabled: true, description: 'Census return.' },
+  { id: 'electoral', keyword: 'electoral', classification: 'electoral-roll', priority: 88, enabled: true, description: 'Electoral roll.' },
+  { id: 'military', keyword: 'military', classification: 'military-records', priority: 80, enabled: true, description: 'Military service record.' },
+  { id: 'military service', keyword: 'military service', classification: 'military-records', priority: 92, enabled: true, description: 'Military service file.' },
+  { id: 'war-service', keyword: 'war service', classification: 'military-records', priority: 90, enabled: true, description: 'Wartime service record.' },
+  { id: 'enlistment', keyword: 'enlistment', classification: 'military-records', priority: 88, enabled: true, description: 'Enlistment papers.' },
+  { id: 'medal', keyword: 'medal', classification: 'certificate', priority: 85, enabled: true, description: 'A medal is an award.' },
+  { id: 'award', keyword: 'award', classification: 'certificate', priority: 80, enabled: true, description: 'Award or honour.' },
+  { id: 'certificate', keyword: 'certificate', classification: 'certificate', priority: 60, enabled: true, description: 'Generic certificate.' },
+  { id: 'newspaper', keyword: 'newspaper', classification: 'newspaper', priority: 70, enabled: true, description: 'Newspaper page or cutting.' },
+  { id: 'letter', keyword: 'letter', classification: 'letter', priority: 70, enabled: true, description: 'Correspondence.' },
+  { id: 'portrait', keyword: 'portrait', classification: 'portrait', priority: 85, enabled: true, description: 'Studio or formal portrait.' },
+  { id: 'photograph', keyword: 'photograph', classification: 'family-photo', priority: 50, enabled: true, description: 'Generic photograph.' },
+  { id: 'map', keyword: 'map', classification: 'map-plan', priority: 60, enabled: true, description: 'Map or plan.' },
+  { id: 'directory', keyword: 'directory', classification: 'directory', priority: 70, enabled: true, description: 'Trade or street directory.' },
+  { id: 'petition', keyword: 'petition', classification: 'petition', priority: 80, enabled: true, description: 'Petition or election record.' },
+  { id: 'election', keyword: 'election', classification: 'petition', priority: 78, enabled: true, description: 'Election record.' },
+
+  // Travel. Long-haul journeys, emigration voyages and holidays rarely have their
+  // own event, so the documents that mark them are classified together here.
+  { id: 'passenger-list', keyword: 'passenger list', classification: 'travel', priority: 96, enabled: true, description: 'Passenger manifest or list.' },
+  { id: 'passenger-manifest', keyword: 'passenger manifest', classification: 'travel', priority: 96, enabled: true, description: 'Passenger manifest.' },
+  { id: 'passenger', keyword: 'passenger', classification: 'travel', priority: 90, enabled: true, description: 'Passenger record.' },
+  { id: 'passport', keyword: 'passport', classification: 'travel', priority: 94, enabled: true, description: 'Passport.' },
+  { id: 'visa', keyword: 'visa', classification: 'travel', priority: 92, enabled: true, description: 'Visa or travel permit.' },
+  { id: 'itinerary', keyword: 'itinerary', classification: 'travel', priority: 92, enabled: true, description: 'Travel itinerary.' },
+  { id: 'travel-diary', keyword: 'travel diary', classification: 'travel', priority: 94, enabled: true, description: 'Diary kept while travelling.' },
+  { id: 'travel', keyword: 'travel', classification: 'travel', priority: 80, enabled: true, description: 'Travel document or photograph.' },
+  { id: 'trip', keyword: 'trip', classification: 'travel', priority: 75, enabled: true, description: 'Trip record or photograph.' },
+  { id: 'holiday', keyword: 'holiday', classification: 'travel', priority: 78, enabled: true, description: 'Holiday photograph or document.' },
+  { id: 'vacation', keyword: 'vacation', classification: 'travel', priority: 78, enabled: true, description: 'Holiday photograph or document.' },
+  { id: 'voyage', keyword: 'voyage', classification: 'travel', priority: 85, enabled: true, description: 'Sea voyage record.' },
+  { id: 'journey', keyword: 'journey', classification: 'travel', priority: 75, enabled: true, description: 'Journey account.' },
+  { id: 'cruise', keyword: 'cruise', classification: 'travel', priority: 88, enabled: true, description: 'Cruise document or photograph.' },
+  { id: 'expedition', keyword: 'expedition', classification: 'travel', priority: 85, enabled: true, description: 'Expedition record.' },
+  { id: 'flight', keyword: 'flight', classification: 'travel', priority: 72, enabled: true, description: 'Flight record or ticket.' },
+  { id: 'ticket', keyword: 'ticket', classification: 'travel', priority: 65, enabled: true, description: 'Travel ticket.' },
+  { id: 'boarding-pass', keyword: 'boarding pass', classification: 'travel', priority: 88, enabled: true, description: 'Boarding pass.' },
+  { id: 'arrival', keyword: 'arrival', classification: 'travel', priority: 70, enabled: true, description: 'Arrival record.' },
+  { id: 'departure', keyword: 'departure', classification: 'travel', priority: 70, enabled: true, description: 'Departure record.' },
+  { id: 'tour', keyword: 'tour', classification: 'travel', priority: 60, enabled: true, description: 'Tour document or photograph.' }
+];
+
+let mediaClassificationRules = null;
+
+// A rule's keyword is matched on whole words, case-insensitively. Everything
+// else in the text is ignored, so a keyword in a long source description still
+// matches without the rule having to spell out the surrounding words.
+function mediaClassificationMatches(keyword, text) {
+  const needle = String(keyword || '').trim().toLocaleLowerCase();
+  if (!needle) return false;
+  const haystack = ` ${String(text || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+  // A multi-word keyword may contain punctuation in the source; collapse both
+  // sides to single spaces before the whole-word test.
+  const phrase = ` ${needle.replace(/[^a-z0-9]+/g, ' ').trim()} `;
+  return haystack.includes(phrase);
+}
+
+// Every enabled rule that matches, best first: highest priority, then the
+// longest keyword (so "military service" beats "military").
+function mediaClassificationMatchesFor(text, rules = mediaClassificationRules || defaultMediaClassificationRules) {
+  return rules
+    .filter((rule) => rule.enabled !== false)
+    .filter((rule) => mediaClassificationMatches(rule.keyword, text))
+    .sort((left, right) => (Number(right.priority) || 0) - (Number(left.priority) || 0)
+      || String(right.keyword).length - String(left.keyword).length);
+}
+
+// The single classification a piece of text suggests, with the rule that
+// decided it, or null when nothing matches.
+function mediaClassificationFor(text, rules = mediaClassificationRules || defaultMediaClassificationRules) {
+  const matches = mediaClassificationMatchesFor(text, rules);
+  if (!matches.length) return null;
+  const rule = matches[0];
+  return { classification: rule.classification, rule, matches };
+}
+
+// Accepts anything a saved or imported rule might look like and returns a clean
+// rule, or null when it could not be used. A rule that names a classification
+// the library does not have is rejected rather than silently ignored.
+function mediaClassificationNormalizeRule(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const keyword = String(raw.keyword || '').trim();
+  const classification = String(raw.classification || '').trim().toLocaleLowerCase();
+  if (!keyword || !mediaClassificationIds.includes(classification)) return null;
+  return {
+    id: String(raw.id || keyword.toLocaleLowerCase().replace(/[^a-z0-9]+/g, '-')).slice(0, 60),
+    keyword,
+    classification,
+    priority: Number.isFinite(Number(raw.priority)) ? Math.min(1000, Math.max(0, Math.round(Number(raw.priority)))) : 50,
+    enabled: raw.enabled !== false,
+    description: String(raw.description || '').slice(0, 300)
+  };
+}
+
+// The effective rule set: defaults, then saved overrides by id, minus anything a
+// saved record deleted. Sorted for display by priority then keyword.
+function mediaClassificationEffectiveRules(saved = null) {
+  const record = saved && typeof saved === 'object' ? saved : {};
+  const overrides = new Map();
+  for (const raw of Array.isArray(record.rules) ? record.rules : []) {
+    const rule = mediaClassificationNormalizeRule(raw);
+    if (rule) overrides.set(rule.id, rule);
+  }
+  const deleted = new Set(Array.isArray(record.deleted) ? record.deleted.map(String) : []);
+  const merged = new Map();
+  for (const rule of defaultMediaClassificationRules) {
+    if (deleted.has(rule.id)) continue;
+    merged.set(rule.id, overrides.get(rule.id) || { ...rule });
+  }
+  for (const [id, rule] of overrides) {
+    if (!merged.has(id)) merged.set(id, rule);
+  }
+  return [...merged.values()].sort((left, right) => right.priority - left.priority
+    || left.keyword.localeCompare(right.keyword, undefined, { sensitivity: 'base' }));
+}
+
+// Parses an imported rule file. Accepts either a bare array or { rules: [...] },
+// and reports how many entries could not be used.
+function mediaClassificationImportRules(text) {
+  let parsed;
+  try { parsed = JSON.parse(String(text || '')); } catch { return { rules: [], rejected: 0, error: 'The file is not valid JSON.' }; }
+  const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.rules) ? parsed.rules : null;
+  if (!list) return { rules: [], rejected: 0, error: 'The file must contain a list of rules.' };
+  const rules = [];
+  let rejected = 0;
+  for (const entry of list) {
+    const rule = mediaClassificationNormalizeRule(entry);
+    if (rule) rules.push(rule);
+    else rejected += 1;
+  }
+  return { rules, rejected, error: '' };
+}
+// ---------------------------------------------------------------------------
+// 26. Media classification tool (Maintenance > Find Media/Attachment Classifications)
+// ---------------------------------------------------------------------------
+// For every attachment linked to a person, look at the sources recorded against
+// the events (and the person) that carry it, read each source's title, author
+// and text, and match those words against the keyword rules in module 25. The
+// result is a suggestion, never a silent change: the tool shows the current and
+// suggested classification, the keyword that matched and why, and the user
+// decides which to apply.
+//
+// Everything here reads the open tree and state.mediaTypes only; it writes a
+// classification only when the user approves it, and keeps a snapshot of the
+// previous values so the change can be undone.
+
+let mediaClassificationLoaded = false;
+let mediaClassificationRuleState = { rules: [], deleted: [] };
+
+function mediaClassificationRulesCurrent() {
+  return mediaClassificationRuleState.rules.length || mediaClassificationRuleState.deleted.length
+    ? mediaClassificationRuleState.rules
+    : defaultMediaClassificationRules;
+}
+
+function loadMediaClassificationRules() {
+  let saved = null;
+  try { saved = readSelection(mediaClassificationStorageKey); } catch { saved = null; }
+  const record = saved && typeof saved === 'object' ? saved : {};
+  const overrides = (Array.isArray(record.rules) ? record.rules : []).map(mediaClassificationNormalizeRule).filter(Boolean);
+  const deleted = (Array.isArray(record.deleted) ? record.deleted : []).map(String);
+  // Store overrides only for rules that differ from the built-in defaults, so a
+  // saved record stays small and a future default change still applies.
+  const defaults = new Map(defaultMediaClassificationRules.map((rule) => [rule.id, rule]));
+  mediaClassificationRuleState = {
+    rules: overrides.filter((rule) => !defaults.has(rule.id) || JSON.stringify(defaults.get(rule.id)) !== JSON.stringify(rule)),
+    deleted
+  };
+  mediaClassificationLoaded = true;
+  return mediaClassificationRuleState;
+}
+
+function saveMediaClassificationRules() {
+  let saved = false;
+  try {
+    saved = storeSelection(mediaClassificationStorageKey, {
+      version: 1,
+      rules: mediaClassificationRuleState.rules,
+      deleted: mediaClassificationRuleState.deleted
+    }) !== false;
+  } catch { saved = false; }
+  return saved;
+}
+
+// The rule set as shown in Administration: defaults merged with overrides.
+function mediaClassificationAllRules() {
+  if (!mediaClassificationLoaded) loadMediaClassificationRules();
+  return mediaClassificationEffectiveRules({
+    rules: mediaClassificationRuleState.rules,
+    deleted: mediaClassificationRuleState.deleted
+  });
+}
+
+// Saves one rule: a default id is stored as an override, a new rule is appended.
+function mediaClassificationSaveRule(rule) {
+  if (!mediaClassificationLoaded) loadMediaClassificationRules();
+  const clean = mediaClassificationNormalizeRule(rule);
+  if (!clean) return false;
+  const defaults = new Set(defaultMediaClassificationRules.map((entry) => entry.id));
+  const existing = mediaClassificationRuleState.rules.findIndex((entry) => entry.id === clean.id);
+  if (existing >= 0) mediaClassificationRuleState.rules[existing] = clean;
+  else if (!defaults.has(clean.id) || JSON.stringify(defaultMediaClassificationRules.find((entry) => entry.id === clean.id)) !== JSON.stringify(clean)) {
+    mediaClassificationRuleState.rules.push(clean);
+  }
+  mediaClassificationRuleState.deleted = mediaClassificationRuleState.deleted.filter((id) => id !== clean.id);
+  return saveMediaClassificationRules();
+}
+
+function mediaClassificationDeleteRule(ruleId) {
+  if (!mediaClassificationLoaded) loadMediaClassificationRules();
+  const id = String(ruleId || '');
+  if (!id) return false;
+  mediaClassificationRuleState.rules = mediaClassificationRuleState.rules.filter((rule) => rule.id !== id);
+  if (defaultMediaClassificationRules.some((rule) => rule.id === id) && !mediaClassificationRuleState.deleted.includes(id)) {
+    mediaClassificationRuleState.deleted.push(id);
+  }
+  return saveMediaClassificationRules();
+}
+
+function mediaClassificationSetRuleEnabled(ruleId, enabled) {
+  if (!mediaClassificationLoaded) loadMediaClassificationRules();
+  const rule = mediaClassificationAllRules().find((entry) => entry.id === ruleId);
+  if (!rule) return false;
+  return mediaClassificationSaveRule({ ...rule, enabled: Boolean(enabled) });
+}
+
+// ---------- Building the suggestions ----------
+
+// The text that describes an attachment: every source cited by the person or by
+// an event that carries the file, plus the file's own name. The GEDCOM has no
+// source description field beyond TITL/AUTH, so the title, author and (when the
+// source text lives in a TEXT/NOTE field) that text are all used.
+function mediaClassificationSourceText(path, links) {
+  const parts = [];
+  const sources = new Set();
+  for (const link of links) {
+    for (const sourceId of link.sourceIds || []) sources.add(sourceId);
+    if (link.kind === 'event' && link.text) parts.push(link.text);
+  }
+  const sourceNames = [];
+  for (const sourceId of sources) {
+    const source = state.sources.get(sourceId);
+    if (!source) { sourceNames.push(sourceId); continue; }
+    const fields = [source.title, source.author, source.text, source.description].filter(Boolean).join(' ');
+    parts.push(fields);
+    sourceNames.push(source.title || sourceId);
+  }
+  parts.push(path);
+  return { text: parts.join(' '), sourceNames: [...new Set(sourceNames)].filter(Boolean) };
+}
+
+// Every attachment in the tree, with the events and people that link it.
+function mediaClassificationLinks() {
+  const byPath = new Map();
+  const add = (path, link) => {
+    if (!path) return;
+    if (!byPath.has(path)) byPath.set(path, []);
+    byPath.get(path).push(link);
+  };
+  for (const person of state.people.values()) {
+    for (const path of person.mediaPaths || []) add(path, { kind: 'person', personId: person.id, sourceIds: person.sourceIds || [] });
+    for (const event of person.events || []) {
+      const text = [event.title, event.detail, event.place, ...(event.notes || [])].filter(Boolean).join(' ');
+      for (const path of event.mediaPaths || []) add(path, { kind: 'event', personId: person.id, eventType: event.type, label: eventNames[event.type] || event.type, sourceIds: event.sources || [], text });
+    }
+  }
+  for (const family of state.families.values()) {
+    for (const event of [family.marriage, family.divorce]) {
+      for (const path of event?.mediaPaths || []) add(path, { kind: 'event', familyId: family.id, sourceIds: event.sources || [], text: event.place || '' });
+    }
+  }
+  return byPath;
+}
+
+// The current classification of a media path, using the same keys the Media
+// Library writes (relative path, or a normalised absolute one).
+function mediaClassificationCurrent(path) {
+  const direct = state.mediaTypes.get(path);
+  if (direct) return direct;
+  const normalized = normalizeMediaPath(path);
+  return state.mediaTypes.get(normalized) || '';
+}
+
+function mediaTypeLabelOf(value) {
+  const match = mediaTypeOptions.find(([id]) => id === value);
+  return match ? match[1] : value ? value : 'Unclassified';
+}
+
+// Runs the scan. Each row records everything the review screen needs, so the
+// dialog can be filtered and re-rendered without rescanning the tree.
+function mediaClassificationScan(rules = mediaClassificationAllRules()) {
+  const links = mediaClassificationLinks();
+  const rows = [];
+  for (const [path, entries] of links) {
+    const { text, sourceNames } = mediaClassificationSourceText(path, entries);
+    const suggestion = mediaClassificationFor(text, rules);
+    if (!suggestion) continue;
+    const current = mediaClassificationCurrent(path);
+    rows.push({
+      path,
+      current,
+      currentLabel: mediaTypeLabelOf(current),
+      suggested: suggestion.classification,
+      suggestedLabel: mediaTypeLabelOf(suggestion.classification),
+      keyword: suggestion.rule.keyword,
+      ruleId: suggestion.rule.id,
+      reason: suggestion.rule.description || `Matched "${suggestion.rule.keyword}".`,
+      sourceName: sourceNames.join('; ') || 'No source recorded',
+      people: [...new Set(entries.map((entry) => entry.personId).filter(Boolean))].map((id) => state.people.get(id)?.name || id),
+      selected: true
+    });
+  }
+  rows.sort((left, right) => left.path.localeCompare(right.path));
+  return rows;
+}
+
+let mediaClassificationRows = [];
+let mediaClassificationReview = { selected: new Set(), scanLabel: '' };
+
+// Applies a classification to a set of media paths, remembering the previous
+// value of each before it is overwritten so the whole batch can be undone.
+function mediaClassificationApply(changes) {
+  const previous = [];
+  let applied = 0;
+  for (const { path, classification } of changes) {
+    if (!path || !mediaClassificationIds.includes(classification)) continue;
+    // Use the key the Media Library already holds for this file, or the
+    // normalised spelling it would create, so the library reads the new value.
+    const key = state.mediaTypes.has(path) ? path : normalizeMediaPath(path) || path;
+    const before = state.mediaTypes.get(key) || '';
+    state.mediaTypes.set(key, classification);
+    previous.push({ path: key, classification: before });
+    applied += 1;
+  }
+  if (!applied) return { applied: 0, previous };
+  saveMediaTypes();
+  mediaClassificationUndoStack.push(previous);
+  if (state.mediaLibraryMode) renderMediaLibrary();
+  return { applied, previous };
+}
+
+// The last batch is kept so Undo can restore every file it changed.
+const mediaClassificationUndoStack = [];
+
+function mediaClassificationUndo() {
+  const previous = mediaClassificationUndoStack.pop();
+  if (!previous) return 0;
+  for (const { path, classification } of previous) {
+    if (classification) state.mediaTypes.set(path, classification);
+    else state.mediaTypes.delete(path);
+  }
+  saveMediaTypes();
+  renderMediaLibrary();
+  return previous.length;
+}
+// ---------- Review dialog ----------
+
+// How much of a source name the review table shows before it is cut. Long
+// newspaper titles were pushing the other columns out of view. The short form is
+// always 50-60 characters, then an ellipsis.
+const mediaClassificationSourceMin = 50;
+const mediaClassificationSourceMax = 60;
+
+// Builds the display pieces of a source name: a short form for the table and the
+// full value, which is never discarded. Returns DOM nodes so the two forms can be
+// swapped without rebuilding the cell.
+function mediaClassificationSourceParts(fullText) {
+  const text = String(fullText || '').trim();
+  const short = document.createElement('span');
+  short.className = 'media-classification-source-short';
+  const long = document.createElement('span');
+  long.className = 'media-classification-source-full';
+  long.hidden = true;
+  if (text.length <= mediaClassificationSourceMax) {
+    short.textContent = text;
+    return [short];
+  }
+  // Aim for a word boundary inside the 50-60 character window, so the cut reads
+  // naturally and never drops below 50 characters.
+  const stretch = text.slice(mediaClassificationSourceMin, mediaClassificationSourceMax);
+  const gap = stretch.lastIndexOf(' ');
+  const cut = gap >= 0 ? mediaClassificationSourceMin + gap : 55;
+  short.textContent = `${text.slice(0, cut).trimEnd()}…`;
+  long.textContent = text;
+  return [short, long];
+}
+
+// Swaps one cell between its short and full form. The full value stays in the DOM
+// either way, so nothing is lost and the tooltip still shows it.
+function mediaClassificationToggleSource(path) {
+  const cell = document.querySelector(`[data-media-classification-source="${CSS.escape(path)}"]`);
+  if (!cell) return;
+  const expanded = cell.dataset.expanded === 'true';
+  const short = cell.querySelector('.media-classification-source-short');
+  const long = cell.querySelector('.media-classification-source-full');
+  if (long) {
+    cell.dataset.expanded = String(!expanded);
+    if (short) short.hidden = !expanded;
+    long.hidden = expanded;
+  }
+}
+
+function mediaClassificationDialog() {
+  return document.querySelector('#mediaClassificationDialog');
+}
+
+// Opens the review screen. Every match starts selected, as requested; the
+// researcher can untick rows, change the classification a row will apply, then
+// approve the selection or everything.
+function openMediaClassificationDialog() {
+  if (!state.people.size) {
+    showToast('Open a GEDCOM first: classifications come from the sources in the open tree.');
+    return;
+  }
+  if (!mediaClassificationLoaded) loadMediaClassificationRules();
+  mediaClassificationRows = mediaClassificationScan();
+  mediaClassificationReview = { selected: new Set(mediaClassificationRows.map((row) => row.path)), scanLabel: '' };
+  renderMediaClassificationDialog();
+  const dialog = mediaClassificationDialog();
+  if (dialog && !dialog.open) dialog.showModal();
+}
+
+function renderMediaClassificationDialog() {
+  const host = document.querySelector('#mediaClassificationContent');
+  const summary = document.querySelector('#mediaClassificationSummary');
+  const applySelected = document.querySelector('#mediaClassificationApplySelected');
+  const applyAll = document.querySelector('#mediaClassificationApplyAll');
+  const undo = document.querySelector('#mediaClassificationUndo');
+  if (!host) return;
+  const rows = mediaClassificationRows;
+  host.replaceChildren();
+  if (summary) {
+    summary.textContent = rows.length
+      ? `${rows.length.toLocaleString()} attachment${rows.length === 1 ? '' : 's'} match a keyword rule · ${mediaClassificationReview.selected.size.toLocaleString()} selected`
+      : 'No attachment matched a keyword rule. Add or change rules under Settings > Administration.';
+  }
+  if (applySelected) applySelected.disabled = !mediaClassificationReview.selected.size;
+  if (applyAll) applyAll.disabled = !rows.length;
+  if (undo) undo.disabled = !mediaClassificationUndoStack.length;
+
+  if (!rows.length) {
+    const empty = document.createElement('p');
+    empty.className = 'media-classification-empty';
+    empty.textContent = 'Nothing to review. Attachments are matched against each source\'s title and text, so a source with no title or keywords will not suggest anything.';
+    host.append(empty);
+    return;
+  }
+
+  const table = document.createElement('div');
+  table.className = 'media-classification-table';
+  const head = document.createElement('div');
+  head.className = 'media-classification-row media-classification-head';
+  for (const label of ['', 'File', 'Current', 'Suggested', 'Matched keyword', 'Reason', 'Source']) {
+    const cell = document.createElement('span');
+    cell.textContent = label;
+    head.append(cell);
+  }
+  table.append(head);
+
+  for (const row of rows) {
+    const item = document.createElement('label');
+    item.className = 'media-classification-row';
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.checked = mediaClassificationReview.selected.has(row.path);
+    check.dataset.mediaClassificationSelect = row.path;
+    // A checkbox inside a label: the row's own text is not a link, so this is safe.
+    item.append(check);
+
+    const file = document.createElement('span');
+    file.className = 'media-classification-file';
+    file.textContent = row.path.split('/').pop();
+    file.title = `${row.path}${row.people.length ? ` · ${row.people.join(', ')}` : ''}`;
+
+    const current = document.createElement('span');
+    current.className = 'media-classification-current';
+    current.textContent = row.currentLabel;
+
+    const select = document.createElement('select');
+    select.dataset.mediaClassificationTarget = row.path;
+    select.setAttribute('aria-label', `Classification to apply to ${row.path}`);
+    for (const [id, label] of mediaTypeOptions) {
+      if (id === 'unclassified') continue;
+      select.append(new Option(label, id, false, id === row.suggested));
+    }
+    select.value = row.suggested;
+
+    const keyword = document.createElement('span');
+    keyword.className = 'media-classification-keyword';
+    keyword.textContent = row.keyword;
+
+    const reason = document.createElement('span');
+    reason.className = 'media-classification-reason';
+    reason.textContent = row.reason;
+
+    const source = document.createElement('span');
+    source.className = 'media-classification-source';
+    // Long source titles made the table unreadable, so the column shows the first
+    // 55 characters with an ellipsis. The full value is kept in the title (hover)
+    // and may be expanded in place by clicking.
+    source.append(...mediaClassificationSourceParts(row.sourceName));
+    source.title = row.sourceName;
+    source.dataset.mediaClassificationSource = row.path;
+    source.dataset.expanded = 'false';
+    source.setAttribute('role', 'button');
+    source.tabIndex = 0;
+    source.setAttribute('aria-label', `${row.sourceName}. Click to show the full source name.`);
+
+    item.append(file, current, select, keyword, reason, source);
+    table.append(item);
+  }
+  host.append(table);
+}
+
+// The changes the user approved: selected rows, or every row, using whatever
+// classification each row's dropdown currently shows.
+function mediaClassificationApprovedChanges(onlySelected) {
+  const changes = [];
+  for (const row of mediaClassificationRows) {
+    if (onlySelected && !mediaClassificationReview.selected.has(row.path)) continue;
+    const select = document.querySelector(`[data-media-classification-target="${CSS.escape(row.path)}"]`);
+    changes.push({ path: row.path, classification: select ? select.value : row.suggested });
+  }
+  return changes;
+}
+
+function mediaClassificationApprove(onlySelected) {
+  const changes = mediaClassificationApprovedChanges(onlySelected);
+  const { applied } = mediaClassificationApply(changes);
+  if (!applied) {
+    showToast('Nothing to update.');
+    return;
+  }
+  // Applied rows leave the review list so what remains is still outstanding.
+  const appliedPaths = new Set(changes.map((change) => change.path));
+  mediaClassificationRows = mediaClassificationRows.filter((row) => !appliedPaths.has(row.path));
+  for (const path of appliedPaths) mediaClassificationReview.selected.delete(path);
+  renderMediaClassificationDialog();
+  showToast(`${applied.toLocaleString()} classification${applied === 1 ? '' : 's'} updated. Use Undo to put them back.`);
+}
+
+function mediaClassificationRequestUndo() {
+  const restored = mediaClassificationUndo();
+  showToast(restored ? `${restored.toLocaleString()} classification${restored === 1 ? '' : 's'} restored.` : 'There is nothing to undo.');
+  renderMediaClassificationDialog();
+}
+// ---------------------------------------------------------------------------
+// 27. Administration centre
+// ---------------------------------------------------------------------------
+// Settings > Administration gathers the configuration tools that are not about
+// the tree's data: the keyword rules behind media classification, the Historic
+// City Names List, and changing the media folder.
+//
+// It replaces the two Settings menu entries those tools used to have
+// (Historic City Names List and Select Media Folder). The menu entries and their
+// click handlers are gone; each tool still opens exactly the dialog it always
+// did, so nothing about the tools themselves changed.
+//
+// Layout follows Tree Maintenance: the page replaces the contents of the main
+// panel, beside the directory and person record, rather than hiding the shell.
+
+const administrationStorageKey = 'kinship-atlas:administration:v1';
+let administrationMode = false;
+let administrationSection = 'keywords';
+// The rule being edited, or null when the form adds a new one.
+let administrationEditingRuleId = '';
+
+function administrationElements() {
+  return {
+    view: document.querySelector('#administrationView'),
+    content: document.querySelector('#administrationContent'),
+    fileName: document.querySelector('#administrationFileName')
+  };
+}
+
+// ---------- Navigation ----------
+
+const administrationSections = [
+  { id: 'keywords', label: 'Keyword Classification Rules', icon: 'sliders' },
+  { id: 'gazetteer', label: 'Historic City Names List', icon: 'map' },
+  { id: 'media-folder', label: 'Change Media Folder', icon: 'folder' }
+];
+
+function renderAdministrationNav() {
+  const nav = document.querySelector('#administrationNav');
+  if (!nav) return;
+  nav.replaceChildren();
+  for (const section of administrationSections) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `administration-nav-item${administrationSection === section.id ? ' is-current' : ''}`;
+    button.dataset.administrationSection = section.id;
+    setButtonContent(button, section.icon, section.label);
+    button.setAttribute('aria-current', administrationSection === section.id ? 'page' : 'false');
+    nav.append(button);
+  }
+}
+
+function renderAdministration() {
+  const ui = administrationElements();
+  if (!ui.view || !ui.content) return;
+  if (ui.fileName) ui.fileName.textContent = state.fileName || 'No tree loaded';
+  renderAdministrationNav();
+  ui.content.replaceChildren();
+  if (administrationSection === 'gazetteer') ui.content.append(administrationGazetteerPanel());
+  else if (administrationSection === 'media-folder') ui.content.append(administrationMediaFolderPanel());
+  else ui.content.append(administrationKeywordsPanel());
+}
+
+// ---------- Keyword rules ----------
+
+function administrationKeywordsPanel() {
+  const panel = document.createElement('section');
+  panel.className = 'administration-panel';
+  const heading = document.createElement('div');
+  heading.className = 'administration-panel-head';
+  const text = document.createElement('div');
+  const h = document.createElement('h2');
+  h.textContent = 'Keyword Classification Rules';
+  const p = document.createElement('p');
+  p.textContent = 'Each rule maps a keyword or phrase found in a source title or text to a media classification. When several rules match, the highest priority wins.';
+  text.append(h, p);
+  const actions = document.createElement('div');
+  actions.className = 'administration-panel-actions';
+  actions.append(
+    administrationButton('Add rule', 'plus', { administrationAddRule: 'true' }),
+    administrationButton('Import rules', 'import', { administrationImportRules: 'true' }),
+    administrationButton('Export rules', 'save', { administrationExportRules: 'true' })
+  );
+  heading.append(text, actions);
+  panel.append(heading);
+
+  const rules = mediaClassificationAllRules();
+  const table = document.createElement('div');
+  table.className = 'administration-rule-table';
+  const head = document.createElement('div');
+  head.className = 'administration-rule-row administration-rule-head';
+  for (const label of ['Keyword', 'Classification', 'Priority', 'Enabled', 'Description', '']) {
+    const cell = document.createElement('span');
+    cell.textContent = label;
+    head.append(cell);
+  }
+  table.append(head);
+
+  if (!rules.length) {
+    const empty = document.createElement('p');
+    empty.className = 'administration-empty';
+    empty.textContent = 'No rules. Add one to start classifying attachments automatically.';
+    table.append(empty);
+  }
+
+  for (const rule of rules) {
+    const row = document.createElement('div');
+    row.className = `administration-rule-row${rule.enabled === false ? ' is-disabled' : ''}`;
+    row.dataset.administrationRule = rule.id;
+
+    const keyword = document.createElement('span');
+    keyword.className = 'administration-rule-keyword';
+    keyword.textContent = rule.keyword;
+
+    const classification = document.createElement('span');
+    classification.textContent = mediaTypeLabelOf(rule.classification);
+
+    const priority = document.createElement('span');
+    priority.textContent = String(rule.priority);
+
+    const enabled = document.createElement('label');
+    enabled.className = 'administration-rule-enabled';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = rule.enabled !== false;
+    box.dataset.administrationRuleEnabled = rule.id;
+    box.setAttribute('aria-label', `Enable the "${rule.keyword}" rule`);
+    enabled.append(box);
+
+    const description = document.createElement('span');
+    description.className = 'administration-rule-description';
+    description.textContent = rule.description || '';
+
+    const actionsCell = document.createElement('span');
+    actionsCell.className = 'administration-rule-actions';
+    actionsCell.append(
+      administrationButton('Edit', 'edit', { administrationEditRule: rule.id }, 'button button-secondary administration-small'),
+      administrationButton('Delete', 'trash', { administrationDeleteRule: rule.id }, 'button button-secondary administration-small administration-danger')
+    );
+
+    row.append(keyword, classification, priority, enabled, description, actionsCell);
+    table.append(row);
+  }
+  panel.append(table);
+
+  const editing = administrationEditingRuleId
+    ? mediaClassificationAllRules().find((rule) => rule.id === administrationEditingRuleId)
+    : null;
+  panel.append(administrationRuleForm(editing || null));
+  return panel;
+}
+
+function administrationRuleForm(rule) {
+  const form = document.createElement('form');
+  form.className = 'administration-rule-form';
+  form.id = 'administrationRuleForm';
+  form.addEventListener('submit', (event) => event.preventDefault());
+  const h = document.createElement('h3');
+  h.textContent = rule ? `Edit rule: ${rule.keyword}` : 'Add a rule';
+  form.append(h);
+
+  const fields = [
+    ['keyword', 'Keyword', 'text', rule?.keyword || '', 'e.g. obituary'],
+    ['priority', 'Priority (higher wins)', 'number', String(rule?.priority ?? 50), '100'],
+    ['description', 'Description', 'text', rule?.description || '', 'Why this keyword maps to this classification']
+  ];
+  for (const [name, label, type, value, placeholder] of fields) {
+    const field = document.createElement('label');
+    field.className = 'administration-field';
+    field.append(document.createTextNode(label));
+    const input = document.createElement('input');
+    input.type = type;
+    input.name = name;
+    input.value = value;
+    input.placeholder = placeholder;
+    if (type === 'number') { input.min = '0'; input.max = '1000'; }
+    field.append(input);
+    form.append(field);
+  }
+  const classification = document.createElement('label');
+  classification.className = 'administration-field';
+  classification.append(document.createTextNode('Classification'));
+  const select = document.createElement('select');
+  select.name = 'classification';
+  for (const [id, label] of mediaTypeOptions) {
+    if (id === 'unclassified') continue;
+    select.append(new Option(label, id, false, id === rule?.classification));
+  }
+  classification.append(select);
+  form.append(classification);
+
+  const enabledLabel = document.createElement('label');
+  enabledLabel.className = 'administration-field administration-field-check';
+  const enabled = document.createElement('input');
+  enabled.type = 'checkbox';
+  enabled.name = 'enabled';
+  enabled.checked = rule ? rule.enabled !== false : true;
+  enabledLabel.append(enabled, document.createTextNode(' Enabled'));
+  form.append(enabledLabel);
+
+  const actions = document.createElement('div');
+  actions.className = 'administration-form-actions';
+  actions.append(administrationButton(rule ? 'Save rule' : 'Add rule', 'saved', { administrationSaveRule: 'true' }, 'button button-primary'));
+  if (rule) actions.append(administrationButton('Cancel', '', { administrationCancelRuleEdit: 'true' }, 'button button-secondary'));
+  form.append(actions);
+  return form;
+}
+
+function administrationSaveRuleFromForm(form) {
+  if (!form) return false;
+  const data = new FormData(form);
+  const keyword = String(data.get('keyword') || '').trim();
+  if (!keyword) {
+    showToast('A rule needs a keyword.');
+    return false;
+  }
+  const rule = mediaClassificationNormalizeRule({
+    id: administrationEditingRuleId || keyword.toLocaleLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    keyword,
+    classification: data.get('classification'),
+    priority: Number(data.get('priority')) || 50,
+    enabled: data.get('enabled') === 'on',
+    description: data.get('description')
+  });
+  if (!rule) {
+    showToast('Choose a classification for this rule.');
+    return false;
+  }
+  const saved = mediaClassificationSaveRule(rule);
+  administrationEditingRuleId = '';
+  renderAdministration();
+  showToast(saved ? `Rule "${rule.keyword}" saved.` : `Rule "${rule.keyword}" changed for this session only: this browser could not remember it.`);
+  return true;
+}
+
+// Export writes the effective rule set, so a shared file reproduces exactly what
+// this installation uses.
+function administrationExportRules() {
+  const rules = mediaClassificationAllRules();
+  const payload = { version: 1, exported: new Date().toISOString(), rules };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'kinship-classification-rules.json';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast(`${rules.length} classification rules exported.`);
+}
+
+async function administrationImportRules(file) {
+  if (!file) return;
+  let text = '';
+  try { text = await file.text(); } catch {
+    showToast('That file could not be read.');
+    return;
+  }
+  const { rules, rejected, error } = mediaClassificationImportRules(text);
+  if (error) {
+    showToast(error);
+    return;
+  }
+  let imported = 0;
+  for (const rule of rules) if (mediaClassificationSaveRule(rule)) imported += 1;
+  renderAdministration();
+  const parts = [`${imported} rule${imported === 1 ? '' : 's'} imported`];
+  if (rejected) parts.push(`${rejected} could not be used`);
+  showToast(`${parts.join(', ')}.`);
+}
+
+// ---------- Historic City Names List ----------
+
+function administrationGazetteerPanel() {
+  const panel = document.createElement('section');
+  panel.className = 'administration-panel';
+  const h = document.createElement('h2');
+  h.textContent = 'Historic City Names List';
+  const p = document.createElement('p');
+  p.textContent = 'Search, add, edit, test-resolve and import or export the historic-to-modern place name translations that every place link in the app uses.';
+  const actions = document.createElement('div');
+  actions.className = 'administration-panel-actions';
+  actions.append(administrationButton('Open the list', 'map', { administrationOpenGazetteer: 'true' }, 'button button-primary'));
+  panel.append(h, p, actions);
+  return panel;
+}
+
+// ---------- Change Media Folder ----------
+
+function administrationMediaFolderPanel() {
+  const panel = document.createElement('section');
+  panel.className = 'administration-panel';
+  const h = document.createElement('h2');
+  h.textContent = 'Change Media Folder';
+  const p = document.createElement('p');
+  const folder = state.mediaDirectoryHandle?.name || state.mediaHelper?.folder || '';
+  p.textContent = folder
+    ? `This tree's media folder is "${folder}". Choosing a different folder re-matches the files the GEDCOM references.`
+    : 'No media folder is linked to this tree yet. Choose the folder that holds its photos and documents.';
+  const actions = document.createElement('div');
+  actions.className = 'administration-panel-actions';
+  const button = administrationButton(folder ? 'Change media folder' : 'Select media folder', 'folder', { administrationChooseMediaFolder: 'true' }, 'button button-primary');
+  button.disabled = Boolean(elements?.mediaButton?.disabled) && !folder;
+  actions.append(button);
+  panel.append(h, p, actions);
+  return panel;
+}
+
+// ---------- Page mode ----------
+// Same pattern as Tree Maintenance: the page replaces the main panel's contents
+// and leaves the directory and person record usable beside it.
+
+function setAdministrationMode(on) {
+  if (on && !state.people.size) {
+    showToast('Open a GEDCOM first: administration works on the tree that is open.');
+    return;
+  }
+  if (on) {
+    setTreeWelcomeMode(false);
+    // The full-page views hide the whole shell, so close them before the
+    // dashboard needs it back.
+    if (state.reportsMode) setReportsMode(false);
+    if (state.mediaLibraryMode) setMediaLibraryMode(false);
+    if (state.mapMode) setMapMode(false);
+    if (state.treeMaintenanceMode) setTreeMaintenanceMode(false);
+    if (favouritesModeIsOn()) setFavouritesMode(false);
+    if (researchCentreModeIsOn()) setResearchCentreMode(false);
+    elements.appShell.hidden = false;
+  }
+  administrationMode = Boolean(on);
+  const ui = administrationElements();
+  if (ui.view) ui.view.hidden = !on;
+  elements.viewport.hidden = Boolean(on);
+  document.querySelector('.main-panel .main-heading').hidden = Boolean(on);
+  document.querySelector('.graph-footer').hidden = Boolean(on);
+  document.querySelector('.main-panel').classList.toggle('administration-mode', Boolean(on));
+  // Opening or closing Administration must not strand the alternating dashboard:
+  // its counterpart is closed here, with its own panel class cleared, so whichever
+  // page opens next starts from a clean main-panel layout.
+  if (on && state.treeMaintenanceMode) {
+    state.treeMaintenanceMode = false;
+    const maintenance = document.querySelector('#treeMaintenanceView');
+    if (maintenance) maintenance.hidden = true;
+    document.querySelector('.main-panel').classList.remove('maintenance-mode');
+  }
+  if (on) renderAdministration();
+}
+
+function administrationModeIsOn() {
+  return administrationMode;
+}
+
+function administrationButton(label, icon, data, className = 'button button-secondary') {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = className;
+  for (const [key, value] of Object.entries(data)) button.dataset[key] = value;
+  if (icon) setButtonContent(button, icon, label);
+  else button.textContent = label;
+  return button;
+}
+
+// ---------- Wiring ----------
+
+// One delegated listener for the whole page, so a re-render cannot leave a stale
+// handler behind.
+document.addEventListener('click', (event) => {
+  const section = event.target.closest?.('[data-administration-section]');
+  if (section) {
+    event.preventDefault();
+    administrationSection = section.dataset.administrationSection;
+    administrationEditingRuleId = '';
+    renderAdministration();
+    return;
+  }
+  if (event.target.closest?.('[data-administration-add-rule]')) {
+    event.preventDefault();
+    administrationEditingRuleId = '';
+    const form = document.querySelector('#administrationRuleForm');
+    form?.scrollIntoView({ block: 'nearest' });
+    form?.querySelector('input[name="keyword"]')?.focus();
+    return;
+  }
+  const editRule = event.target.closest?.('[data-administration-edit-rule]');
+  if (editRule) {
+    event.preventDefault();
+    administrationEditingRuleId = editRule.dataset.administrationEditRule;
+    renderAdministration();
+    document.querySelector('#administrationRuleForm input[name="keyword"]')?.focus();
+    return;
+  }
+  const deleteRule = event.target.closest?.('[data-administration-delete-rule]');
+  if (deleteRule) {
+    event.preventDefault();
+    const id = deleteRule.dataset.administrationDeleteRule;
+    if (mediaClassificationDeleteRule(id)) {
+      administrationEditingRuleId = '';
+      renderAdministration();
+      showToast('Rule deleted.');
+    } else {
+      showToast('That rule could not be deleted.');
+    }
+    return;
+  }
+  if (event.target.closest?.('[data-administration-save-rule]')) {
+    event.preventDefault();
+    administrationSaveRuleFromForm(document.querySelector('#administrationRuleForm'));
+    return;
+  }
+  if (event.target.closest?.('[data-administration-cancel-rule-edit]')) {
+    event.preventDefault();
+    administrationEditingRuleId = '';
+    renderAdministration();
+    return;
+  }
+  if (event.target.closest?.('[data-administration-export-rules]')) {
+    event.preventDefault();
+    administrationExportRules();
+    return;
+  }
+  if (event.target.closest?.('[data-administration-import-rules]')) {
+    event.preventDefault();
+    const input = document.querySelector('#administrationRuleImport');
+    if (input) { input.value = ''; input.click(); }
+    return;
+  }
+  if (event.target.closest?.('[data-administration-open-gazetteer]')) {
+    event.preventDefault();
+    window.KinshipHistoricalGazetteer?.openDialog?.();
+    return;
+  }
+  if (event.target.closest?.('[data-administration-choose-media-folder]')) {
+    event.preventDefault();
+    // The existing media-folder picker does all the work; it is simply reached
+    // from here now instead of from its own Settings entry.
+    elements?.mediaButton?.click?.();
+    return;
+  }
+});
+
+// Ticking Enabled writes straight through to the saved rule.
+document.addEventListener('change', (event) => {
+  const box = event.target.closest?.('[data-administration-rule-enabled]');
+  if (!box) return;
+  if (mediaClassificationSetRuleEnabled(box.dataset.administrationRuleEnabled, box.checked)) {
+    renderAdministration();
+  } else {
+    showToast('That rule could not be saved.');
+  }
+});
+
+document.querySelector('#administrationRuleImport')?.addEventListener('change', (event) => {
+  administrationImportRules(event.target.files?.[0]);
+  event.target.value = '';
+});
+
+document.querySelector('#administrationBackButton')?.addEventListener('click', () => setAdministrationMode(false));
+
+// Public surface, matching the other views.
+window.KinshipAdministration = {
+  open: () => setAdministrationMode(true),
+  close: () => setAdministrationMode(false),
+  show: (section) => { administrationSection = section || 'keywords'; setAdministrationMode(true); },
+  refresh: renderAdministration,
+  rules: mediaClassificationAllRules,
+  saveRule: mediaClassificationSaveRule,
+  deleteRule: mediaClassificationDeleteRule,
+  exportRules: administrationExportRules
+};
   // ---------------------------------------------------------------------------
   // 18. Historical Gazetteer: offline resolution of historic place names
   // ---------------------------------------------------------------------------

@@ -164,8 +164,58 @@
     { key: 'PROB', label: 'Probate', tag: 'PROB', descLabel: 'Court / will details', mode: 'value' },
     { key: 'WILL', label: 'Will', tag: 'WILL', descLabel: 'Bequest / notes', mode: 'value' },
     { key: 'SSN', label: 'Social Security Number', tag: 'SSN', descLabel: 'Number', mode: 'value' },
+    // Biography is a life story, not a single note line: it is stored as an EVEN
+    // with a TYPE, an optional TITL headline and a long CONT-split NOTE (see
+    // biographyEventLines). The editor shows a multi-line text area for it.
+    { key: 'BIO', label: 'Biography', tag: 'EVEN', type: 'Biography', descLabel: 'Biography', mode: 'longtext' },
+    // Honours and awards have no standard GEDCOM tag, so they are typed EVENs.
+    { key: 'AWARD', label: 'Award/Certificate/Honour/Medal', tag: 'EVEN', type: 'Award/Certificate/Honour/Medal', descLabel: 'Description', mode: 'value' },
     { key: 'OTHER', label: 'Other', tag: 'EVEN', custom: true, descLabel: 'Description / notes', mode: 'value' }
   ];
+
+  // The extra GEDCOM subfields each event type can hold, on top of the fields
+  // every event shares (date, place, description, sources, media). Used only by
+  // the type-change preview: a typed EVEN (Military, Award, Other) keeps extra
+  // 2-level tags such as REGI, RANK or _SERN, which the editor does not show but
+  // the GEDCOM may carry. A target type that can hold the same tag keeps it.
+  // TITL is deliberately absent: the dialog shows the value as the Description
+  // unless the event is a Biography, so it is never reported as lost data.
+  const lifeEventExtraFields = {
+    MILT: ['REGI', 'RANK', '_SERN'],
+    MARR: ['TYPE'],
+    DIV: ['TYPE']
+  };
+  const lifeEventTypeLabel = (config) => (config ? config.label : 'this event');
+  const lifeEventExtraFieldsFor = (config) => (config ? lifeEventExtraFields[config.key] || [] : []);
+
+  // Works out what a change of type keeps, drops and adds. Shared fields are
+  // always kept; a field only the old type supports is lost, and a field only
+  // the new type supports is offered as an empty addition.
+  function lifeEventTypeChangeSummary(fromConfig, toConfig) {
+    const fromExtras = lifeEventExtraFieldsFor(fromConfig);
+    const toExtras = lifeEventExtraFieldsFor(toConfig);
+    const fromCustom = Boolean(fromConfig?.custom);
+    const toCustom = Boolean(toConfig?.custom);
+    const common = ['Date', 'Place', 'Description', 'Sources', 'Attachments'];
+    if (fromConfig?.tag === 'MARR' || toConfig?.tag === 'MARR') common.push('Marriage type');
+    const preserved = [...common];
+    // The description and its storage differ between a note event and a value
+    // event, but the text itself is carried across, so it is never listed as lost.
+    if (fromCustom || toCustom) preserved.push('Event name');
+    const removed = fromExtras.filter((tag) => !toExtras.includes(tag)).map((tag) => lifeEventExtraFieldLabel(tag));
+    const added = toExtras.filter((tag) => !fromExtras.includes(tag)).map((tag) => lifeEventExtraFieldLabel(tag));
+    return {
+      same: Boolean(fromConfig && toConfig && fromConfig.key === toConfig.key),
+      familyChanged: Boolean(fromConfig?.family) !== Boolean(toConfig?.family),
+      preserved,
+      removed,
+      added
+    };
+  }
+
+  function lifeEventExtraFieldLabel(tag) {
+    return ({ REGI: 'Regiment', RANK: 'Rank', _SERN: 'Service number', TITL: 'Title', TYPE: 'Type detail' })[tag] || tag;
+  }
 
   function lifeEventConfigFor(event) {
     if (event.familyId) return lifeEventTypes.find((entry) => entry.family && entry.tag === event.type);
@@ -182,6 +232,8 @@
     dialog: document.querySelector('#lifeEventDialog'),
     title: document.querySelector('#lifeEventTitle'),
     type: document.querySelector('#lifeEventType'),
+    typeHint: document.querySelector('#lifeEventTypeHint'),
+    typeChange: document.querySelector('#lifeEventTypeChange'),
     customField: document.querySelector('#lifeEventCustomTypeField'),
     custom: document.querySelector('#lifeEventCustomType'),
     date: document.querySelector('#lifeEventDate'),
@@ -190,6 +242,13 @@
     descLabel: document.querySelector('#lifeEventDescriptionLabel'),
     descField: document.querySelector('#lifeEventDescriptionField'),
     desc: document.querySelector('#lifeEventDescription'),
+    // Long-text events (Biography) use these instead of the single-line desc.
+    longTextField: document.querySelector('#lifeEventLongTextField'),
+    longTextLabel: document.querySelector('#lifeEventLongTextLabel'),
+    longText: document.querySelector('#lifeEventLongText'),
+    titleField: document.querySelector('#lifeEventTitleField'),
+    titleLabel: document.querySelector('#lifeEventTitleLabel'),
+    titleText: document.querySelector('#lifeEventTitleText'),
     spouseField: document.querySelector('#lifeEventSpouseField'),
     spouse: document.querySelector('#lifeEventSpouse'),
     newGivenField: document.querySelector('#lifeEventNewSpouseGivenField'),
@@ -200,6 +259,11 @@
     marriageType: document.querySelector('#lifeEventMarriageType'),
     error: document.querySelector('#lifeEventError'),
     remove: document.querySelector('#lifeEventDelete'),
+    notable: document.querySelector('#lifeEventNotable'),
+    notableHint: document.querySelector('#lifeEventNotableHint'),
+    typeChangeDialog: document.querySelector('#lifeEventTypeChangeDialog'),
+    typeChangeSummary: document.querySelector('#lifeEventTypeChangeSummary'),
+    typeChangeConfirm: document.querySelector('#lifeEventTypeChangeContinue'),
     submit: document.querySelector('#lifeEventForm button[type="submit"]'),
     mediaHeading: document.querySelector('#lifeEventMediaHeading'),
     mediaAdd: document.querySelector('#lifeEventMediaAdd'),
@@ -685,6 +749,8 @@
     const pending = state.pendingLifeEvent;
     const fields = lifeEventFields();
     if (!pending || pending.saving) return;
+    // The star is a button; its pressed state is the source of truth.
+    pending.notable = Boolean(fields.notable?.getAttribute?.('aria-pressed') === 'true');
     const citations = collectLifeEventCitations();
     if (citations.error) {
       fields.error.textContent = citations.error;
@@ -708,6 +774,23 @@
     }
   }
 
+  // The Notable star: a toggle button whose aria-pressed state is the value.
+  // Filled star when on, hollow star when off; the label stays put so the button
+  // never changes width and the row stays aligned.
+  function syncLifeEventNotable(on) {
+    const fields = lifeEventFields();
+    const star = fields.notable;
+    if (!star) return;
+    star.setAttribute('aria-pressed', on ? 'true' : 'false');
+    star.classList.toggle('is-on', Boolean(on));
+    const glyph = star.querySelector('.life-event-notable-star');
+    if (glyph) glyph.textContent = on ? '★' : '☆';
+  }
+
+  function lifeEventNotableOn() {
+    return lifeEventFields().notable?.getAttribute?.('aria-pressed') === 'true';
+  }
+
   function syncNewSpouseFields() {
     const fields = lifeEventFields();
     const isNew = !fields.spouseField.hidden && !fields.spouse.disabled && fields.spouse.value === '';
@@ -715,10 +798,148 @@
     fields.newSurnameField.hidden = !isNew;
   }
 
+  // A live one-line warning under the type selector while editing an existing
+  // event, so the loss is visible before Save is even pressed.
+  function syncLifeEventTypeChangeNote() {
+    const pending = state.pendingLifeEvent;
+    const fields = lifeEventFields();
+    if (!fields.typeChange) return;
+    if (!pending || pending.ordinal === null || pending.typeChangeConfirmed) { fields.typeChange.hidden = true; fields.typeChange.textContent = ''; return; }
+    const target = lifeEventTypes.find((entry) => entry.key === fields.type.value) || null;
+    const original = pending.originalConfig || null;
+    const summary = lifeEventTypeChangeSummary(original, target);
+    if (!target || summary.same || summary.familyChanged) { fields.typeChange.hidden = true; fields.typeChange.textContent = ''; return; }
+    fields.typeChange.hidden = false;
+    fields.typeChange.textContent = summary.removed.length
+      ? `Changing to ${target.label} will remove: ${summary.removed.join(', ')}. You will be asked to confirm before saving.`
+      : `Changing to ${target.label} keeps all the data this event holds. You will be asked to confirm before saving.`;
+  }
+
+  // Renders the Event Type Change Summary and resolves with true (Continue) or
+  // false (Cancel). Nothing is written until the user confirms.
+  function confirmLifeEventTypeChange(fromConfig, toConfig, summary) {
+    const fields = lifeEventFields();
+    const dialog = fields.typeChangeDialog;
+    if (!dialog) return Promise.resolve(window.confirm(`Change ${lifeEventTypeLabel(fromConfig)} to ${lifeEventTypeLabel(toConfig)}?`));
+    const list = (heading, values, className, emptyText) => {
+      const block = document.createElement('section');
+      block.className = `life-event-type-change-block ${className}`;
+      const title = document.createElement('h3');
+      title.textContent = heading;
+      const ul = document.createElement('ul');
+      if (values.length) for (const value of values) { const li = document.createElement('li'); li.textContent = value; ul.append(li); }
+      else { const li = document.createElement('li'); li.className = 'is-empty'; li.textContent = emptyText; ul.append(li); }
+      block.append(title, ul);
+      return block;
+    };
+    const heading = document.createElement('p');
+    heading.className = 'life-event-type-change-heading';
+    heading.textContent = `Event Type Change Summary: ${lifeEventTypeLabel(fromConfig)} → ${lifeEventTypeLabel(toConfig)}`;
+    const warning = summary.removed.length
+      ? `The following data will be lost: ${summary.removed.join(', ')}.`
+      : 'No data will be lost by this change.';
+    const warn = document.createElement('p');
+    warn.className = 'life-event-type-change-warning';
+    warn.textContent = warning;
+    fields.typeChangeSummary.replaceChildren(
+      heading,
+      list('Data Preserved', summary.preserved, 'is-preserved', 'Nothing'),
+      list('Data Removed', summary.removed, 'is-removed', 'Nothing — every field is supported by the new type.'),
+      list('New Fields', summary.added, 'is-added', 'The new type adds no extra fields.'),
+      warn
+    );
+    return new Promise((resolve) => {
+      // One resolver only: the dialog's own close event, with the answer carried in
+      // returnValue. Continue sets 'continue' before closing; Cancel and Escape
+      // leave it empty. Two competing resolvers previously raced and could resolve
+      // false after the user had already confirmed, silently discarding the change.
+      const onClose = () => resolve(dialog.returnValue === 'continue');
+      dialog.addEventListener('close', onClose, { once: true });
+      dialog.returnValue = '';
+      showModalFocused(dialog);
+      fields.typeChangeConfirm.focus();
+    });
+  }
+
+  // Rebuilds one event block in GEDCOM lines under a different tag/type, carrying
+  // the shared data (date, place, sources, media) and the description. Subfields
+  // the target type cannot hold are dropped only after the user confirmed.
+  function convertLifeEventBlock(lines, start, fromConfig, toConfig) {
+    const clean = (text) => String(text || '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const end = lifeEventBlockEnd(lines, start);
+    const block = lines.slice(start, end);
+    const first = parseGedcomField(block[0]) || { value: '' };
+    const kept = { DATE: null, PLAC: null, TITL: null, NOTE: [], TYPE: null, citations: [], media: [] };
+    for (let index = 1; index < block.length; index += 1) {
+      const field = parseGedcomField(block[index]);
+      if (!field) continue;
+      if (field.level === 2) {
+        if (['DATE', 'PLAC', 'TITL', 'TYPE'].includes(field.tag)) {
+          if (kept[field.tag] === null) kept[field.tag] = field.value;
+          continue;
+        }
+        if (field.tag === 'NOTE') { kept.NOTE.push(field.value); continue; }
+        if (field.tag === 'SOUR' || field.tag === 'OBJE') {
+          let stop = index + 1;
+          while (stop < block.length && (parseGedcomField(block[stop])?.level ?? 3) > 2) stop += 1;
+          const chunk = block.slice(index, stop);
+          (field.tag === 'SOUR' ? kept.citations : kept.media).push(chunk);
+          index = stop - 1;
+        }
+      }
+    }
+    const keepExtras = new Set(lifeEventExtraFieldsFor(toConfig));
+    const dropExtras = new Set(lifeEventExtraFieldsFor(fromConfig));
+    for (const tag of [...keepExtras]) if (dropExtras.has(tag)) keepExtras.delete(tag);
+    const preservedExtras = [];
+    for (let index = 1; index < block.length; index += 1) {
+      const field = parseGedcomField(block[index]);
+      if (field?.level !== 2) continue;
+      if (!keepExtras.has(field.tag)) continue;
+      preservedExtras.push(block[index]);
+    }
+    // The description: a value event keeps it on the event line, a note event in
+    // NOTE, a long-text event in a long NOTE. The text follows the new type, and
+    // the old prose is never dropped: any text the target's own place cannot hold
+    // is written as a NOTE instead.
+    const lineDesc = clean(first.value);
+    const noteDesc = kept.NOTE.join(' ').trim();
+    const originalDesc = (fromConfig.mode === 'value' ? lineDesc : noteDesc) || lineDesc;
+    const out = [];
+    out.push(`1 ${toConfig.tag}${toConfig.mode === 'value' && originalDesc ? ` ${originalDesc}` : ''}`);
+    // A typed EVEN keeps its TYPE: the target's fixed name (Military Service,
+    // Biography, Award…), or the old custom name when the target is "Other".
+    const typeLine = toConfig.custom ? clean(kept.TYPE) : (toConfig.tag === 'EVEN' ? toConfig.type : '');
+    if (typeLine) out.push(`2 TYPE ${typeLine}`);
+    if (toConfig.mode === 'longtext' && kept.TITL) out.push(`2 TITL ${kept.TITL}`);
+    if (kept.DATE) out.push(`2 DATE ${kept.DATE}`);
+    if (kept.PLAC) out.push(`2 PLAC ${kept.PLAC}`);
+    if (toConfig.mode === 'note' && originalDesc) out.push(`2 NOTE ${originalDesc}`);
+    // Anything the target cannot hold in place — a value event's notes, a note
+    // event's carried-over value — becomes a plain NOTE for the same event.
+    if (toConfig.mode === 'value' && noteDesc) out.push(`2 NOTE ${noteDesc}`);
+    if (toConfig.mode === 'note' && lineDesc && lineDesc !== originalDesc) out.push(`2 NOTE ${lineDesc}`);
+    if (toConfig.mode === 'longtext' && originalDesc) out.push(...longTextNoteLines(originalDesc));
+    // Only extra subfields the target type supports survive.
+    for (const line of preservedExtras) {
+      const field = parseGedcomField(line);
+      if (!field) continue;
+      if (['TITL', 'TYPE'].includes(field.tag)) continue;
+      out.push(line);
+    }
+    out.push(...kept.citations.flat(), ...kept.media.flat());
+    return out;
+  }
+
   function applyLifeEventConfig(config) {
     const fields = lifeEventFields();
+    const longText = config.mode === 'longtext';
     fields.descLabel.textContent = config.descLabel;
-    fields.descField.hidden = Boolean(config.family);
+    // A long-text event (Biography) uses a multi-line area and an optional title,
+    // and keeps place/date available for the dates a life story spans.
+    fields.descField.hidden = Boolean(config.family) || longText;
+    if (fields.longTextField) fields.longTextField.hidden = !longText;
+    if (fields.titleField) fields.titleField.hidden = !longText;
     fields.customField.hidden = !config.custom;
     fields.spouseField.hidden = !config.family;
     fields.marriageTypeField.hidden = config.tag !== 'MARR';
@@ -788,36 +1009,70 @@
   function openLifeEventEditor(person, event) {
     const fields = lifeEventFields();
     const editing = Boolean(event);
+    const clearLongText = () => {
+      if (fields.longText) fields.longText.value = '';
+      if (fields.titleText) fields.titleText.value = '';
+    };
     state.pendingLifeEvent = {
       personId: person.id, ordinal: editing ? event.ordinal : null, familyId: event?.familyId || null, original: null,
-      existingMedia: editing ? [...(event.mediaPaths || [])] : [], newMedia: [], linkedMedia: []
+      existingMedia: editing ? [...(event.mediaPaths || [])] : [], newMedia: [], linkedMedia: [], typeChangeConfirmed: false,
+      notable: Boolean(editing && event.notable),
+      // The type the event had when the editor opened. It must be kept separately
+      // from `config`, which the selector overwrites on every change: the type
+      // change is detected by comparing the selection with this original.
+      originalConfig: editing ? lifeEventConfigFor(event) : null
     };
     fields.error.hidden = true;
-    fields.remove.hidden = !editing;
-    fields.remove.textContent = 'Delete event';
+    // Notable Event marker: stored as 2 _NOTABLE Y inside the event block.
+    syncLifeEventNotable(Boolean(editing && event.notable));
     fields.title.textContent = editing ? 'Edit life event' : 'Add life event';
     fields.type.replaceChildren();
+    clearLongText();
     fields.marriageType.value = '';
     fields.newGiven.value = '';
     fields.newSurname.value = '';
     if (editing) {
       const config = lifeEventConfigFor(event);
       state.pendingLifeEvent.config = config;
-      const option = document.createElement('option');
-      option.value = config.key;
-      option.textContent = config.label;
-      fields.type.append(option);
-      fields.type.disabled = true;
+      state.pendingLifeEvent.originalConfig = config;
+      // The type stays editable, so a wrongly chosen type can be corrected. A
+      // family event (Marriage, Divorce) is tied to its family record and is not
+      // offered as a conversion target; it shows its own type only.
+      const typeChoices = config.family ? [config] : [...lifeEventTypes].sort((a, b) => a.label.localeCompare(b.label));
+      for (const choice of typeChoices) {
+        const option = document.createElement('option');
+        option.value = choice.key;
+        option.textContent = choice.label;
+        fields.type.append(option);
+      }
+      fields.type.value = config.key;
+      fields.type.disabled = Boolean(config.family);
+      if (fields.typeHint) {
+        fields.typeHint.hidden = Boolean(config.family);
+        fields.typeHint.textContent = config.family
+          ? ''
+          : 'Changing the event type keeps the date, place, description and attachments. You will be shown any data that would be lost before it is saved.';
+      }
+      syncLifeEventTypeChangeNote();
+      const longText = config.mode === 'longtext';
       const original = {
         date: event.date, place: event.place,
         desc: config.mode === 'value' ? event.value : event.notes.join(' '),
+        // A long-text event keeps its story separately from the one-line note.
+        longText: longText ? event.notes.join('\n') : '',
+        title: longText ? event.title || '' : '',
         custom: config.custom ? event.detail : '',
-        marriageType: config.tag === 'MARR' ? event.detail : ''
+        marriageType: config.tag === 'MARR' ? event.detail : '',
+        notable: Boolean(event.notable)
       };
       state.pendingLifeEvent.original = original;
       fields.date.value = original.date;
       fields.place.value = original.place;
-      fields.desc.value = original.desc;
+      fields.desc.value = longText ? '' : original.desc;
+      if (longText) {
+        if (fields.longText) fields.longText.value = original.longText;
+        if (fields.titleText) fields.titleText.value = original.title;
+      }
       fields.custom.value = original.custom;
       fields.marriageType.value = original.marriageType;
       if (config.family) {
@@ -837,6 +1092,9 @@
         fields.type.append(option);
       }
       fields.type.disabled = false;
+      if (fields.typeHint) fields.typeHint.hidden = true;
+      syncLifeEventTypeChangeNote();
+      clearLongText();
       fields.date.value = '';
       fields.place.value = '';
       fields.desc.value = '';
@@ -1004,6 +1262,38 @@
     if (value) lines.splice(insertAt < 0 ? lifeEventBlockEnd(lines, start) : insertAt, 0, `2 NOTE ${value}`);
   }
 
+  // GEDCOM has no multi-line value: the first line goes on the NOTE and each
+  // further line is a 3 CONT, so a long biography round-trips without losing
+  // its paragraph breaks. An empty line becomes a bare CONT.
+  function longTextNoteLines(text) {
+    const parts = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+    const lines = [`2 NOTE ${parts[0]}`];
+    for (const part of parts.slice(1)) lines.push(part ? `3 CONT ${part}` : '3 CONT');
+    return lines;
+  }
+
+  // Replaces the event's own NOTE (with its CONT lines) with a long-text NOTE,
+  // leaving source-citation NOTEs and every other sub-record alone.
+  function setLifeEventLongNote(lines, start, value) {
+    let index = start + 1;
+    let insertAt = -1;
+    while (index < lifeEventBlockEnd(lines, start)) {
+      const field = parseGedcomField(lines[index]);
+      if (field?.level === 2 && field.tag === 'NOTE' && !field.value.startsWith('@')) {
+        if (insertAt < 0) insertAt = index;
+        let removeTo = index + 1;
+        while (removeTo < lines.length && (parseGedcomField(lines[removeTo])?.level || 0) >= 3) removeTo += 1;
+        lines.splice(index, removeTo - index);
+      } else {
+        index += 1;
+      }
+    }
+    if (value) {
+      const noteLines = longTextNoteLines(value);
+      lines.splice(insertAt < 0 ? lifeEventBlockEnd(lines, start) : insertAt, 0, ...noteLines);
+    }
+  }
+
   async function saveLifeEvent(deleteEvent = false, mediaNames = []) {
     const pending = state.pendingLifeEvent;
     const fields = lifeEventFields();
@@ -1011,17 +1301,53 @@
     const showError = (message) => { fields.error.textContent = message; fields.error.hidden = false; return false; };
     if (!personRecord) return showError('This person record could not be found in the current GEDCOM.');
     const clean = (text) => text.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+    // Editing an existing event: the selector may name a different type now. The
+    // event's original type comes from `originalConfig`, never from `config`,
+    // which the selector has already replaced.
+    const originalConfig = pending.ordinal === null ? null : (pending.originalConfig || lifeEventConfigFor({
+      type: personRecord.events.find((entry) => entry.ordinal === pending.ordinal)?.type
+    }));
+    const selectedConfig = lifeEventTypes.find((entry) => entry.key === fields.type.value) || null;
     const config = pending.ordinal === null
       ? lifeEventTypes.find((entry) => entry.key === fields.type.value) || lifeEventTypes[0]
-      : pending.config;
+      : (selectedConfig || pending.config);
+    const typeChange = pending.ordinal !== null && selectedConfig && selectedConfig.key !== originalConfig?.key;
+    if (typeChange) {
+      const summary = lifeEventTypeChangeSummary(originalConfig, config);
+      // Family events live on a FAM record; a marriage converted to an individual
+      // event (or the reverse) would move records, so it is refused instead.
+      if (summary.familyChanged) {
+        fields.type.value = originalConfig?.key || '';
+        return showError('A marriage or divorce is stored on the family record and cannot be converted to an individual event. Delete it and add the new event instead.');
+      }
+      if (!deleteEvent && !pending.typeChangeConfirmed) {
+        const proceed = await confirmLifeEventTypeChange(originalConfig, config, summary);
+        // Escape / Cancel / backdrop all mean "leave the type alone and save nothing".
+        if (proceed !== true) {
+          // Cancel: the selector goes back to the stored type and nothing is written.
+          fields.type.value = originalConfig?.key || '';
+          state.pendingLifeEvent.config = originalConfig;
+          syncLifeEventTypeChangeNote();
+          return false;
+        }
+        pending.typeChangeConfirmed = true;
+        state.pendingLifeEvent.config = config;
+        // The preview dialog is modal; the editor is not closed, so nothing else changes.
+      }
+    }
     if (deleteEvent) mediaNames = [];
     const citations = deleteEvent ? { lines: [], newSources: [], changed: false } : collectLifeEventCitations();
     if (citations.error) return showError(citations.error);
-    if (config.family) return await saveMarriage(deleteEvent, config, mediaNames, citations);
+    if (config.family && !typeChange) return await saveMarriage(deleteEvent, config, mediaNames, citations);
     const date = clean(fields.date.value);
     const place = clean(fields.place.value);
-    const description = clean(fields.desc.value);
+    const longText = config.mode === 'longtext';
+    // A biography keeps its line breaks; everything else is folded to one line.
+    const longValue = longText ? String(fields.longText?.value || '').replace(/\r\n?/g, '\n').trim() : '';
+    const titleValue = longText ? clean(fields.titleText?.value || '') : '';
+    const description = longText ? '' : clean(fields.desc.value);
     const customType = clean(fields.custom.value);
+    const notable = Boolean(fields.notable?.getAttribute?.('aria-pressed') === 'true');
     const lines = [...personRecord.lines];
 
     if (deleteEvent) {
@@ -1030,20 +1356,60 @@
       lines.splice(start, lifeEventBlockEnd(lines, start) - start);
     } else if (pending.ordinal === null) {
       if (config.custom && !customType) return showError('Enter a name for this event, such as Census or Probate.');
-      if (!date && !place && !description) return showError('Enter a date, place or description for this event.');
+      if (!date && !place && !description && !longValue) return showError('Enter a date, place or description for this event.');
       const eventLines = [`1 ${config.tag}${config.mode === 'value' && description ? ` ${description}` : ''}`];
-      // Only typed EVEN records (Military, Religious, Other) carry a TYPE; IMMI/EMIG keep their plain standard tags.
+      // Only typed EVEN records (Military, Religious, Biography, Award, Other) carry a TYPE.
       const typeText = config.custom ? customType : config.tag === 'EVEN' ? config.type : '';
       if (typeText) eventLines.push(`2 TYPE ${typeText}`);
+      if (longText && titleValue) eventLines.push(`2 TITL ${titleValue}`);
       if (date) eventLines.push(`2 DATE ${date}`);
       if (place) eventLines.push(`2 PLAC ${place}`);
+      if (notable) eventLines.push('2 _NOTABLE Y');
       if (config.mode === 'note' && description) eventLines.push(`2 NOTE ${description}`);
+      if (longText && longValue) eventLines.push(...longTextNoteLines(longValue));
       lines.push(...eventLines, ...citations.lines, ...eventMediaLines(mediaNames));
     } else {
-      if (config.custom && !customType) return showError('Enter a name for this event, such as Census or Probate.');
+      if (config.custom && !customType && config.key !== 'OTHER') return showError('Enter a name for this event, such as Census or Probate.');
       const start = findLifeEventStart(lines, pending.ordinal);
       if (start < 0) return showError('This event could not be found in the GEDCOM.');
+      // The values the editor opened with. Declared before the conversion branch:
+      // it compares against them, and reading them earlier used to throw a
+      // ReferenceError (temporal dead zone) that silently aborted the conversion.
       const original = pending.original;
+      if (typeChange) {
+        // Rewrite the whole block under the new type, keeping the shared data and
+        // folding in anything the user typed, then apply the edited fields on top.
+        const converted = convertLifeEventBlock(lines, start, originalConfig, config);
+        // Source rows and new media still need saving; the converted block already
+        // carries the existing citations and media, so append only new media.
+        const mediaAlreadyThere = new Set(converted.map((line) => parseGedcomField(line)).filter((field) => field?.tag === 'FILE').map((field) => field.value));
+        const freshMedia = eventMediaLines(mediaNames).filter((line) => {
+          const field = parseGedcomField(line);
+          return !(field?.tag === 'FILE' && mediaAlreadyThere.has(field.value));
+        });
+        lines.splice(start, lifeEventBlockEnd(lines, start) - start, ...converted, ...freshMedia);
+        const newStart = start;
+        if (citations.changed) replaceEventCitations(lines, newStart, citations.lines);
+        if (date !== original.date) setLifeEventSubfield(lines, newStart, 'DATE', date);
+        if (place !== original.place) setLifeEventSubfield(lines, newStart, 'PLAC', place);
+        const newType = lifeEventTypes.find((entry) => entry.key === config.key) || config;
+        if (newType.mode === 'note' && description !== original.desc) setLifeEventNote(lines, newStart, description);
+        if (newType.mode === 'value' && description !== original.desc) {
+          lines[newStart] = `1 ${parseGedcomField(lines[newStart]).tag}${description ? ` ${description}` : ''}`;
+        }
+        if (longText) {
+          if (titleValue !== original.title) setLifeEventSubfield(lines, newStart, 'TITL', titleValue);
+          if (longValue !== original.longText) setLifeEventLongNote(lines, newStart, longValue);
+        }
+        personRecord.lines = lines;
+        commitNewSources(citations.newSources);
+        refreshAfterGedcomMutation(pending.personId);
+        activityEvent(pending.personId, newType.label, { updated: true, eventKey: `${start}` });
+        fields.dialog.close();
+        showToast(`Life event converted to ${newType.label}.${mediaLinkedText(mediaNames)}${sourcesChangedText(citations)}`);
+        return true;
+      }
+      if (config.custom && !customType) return showError('Enter a name for this event, such as Census or Probate.');
       // Only changed fields are written so sources, notes and other sub-records are preserved.
       if (citations.changed) replaceEventCitations(lines, start, citations.lines);
       if (config.mode === 'value' && description !== original.desc) {
@@ -1052,15 +1418,140 @@
       if (config.custom && customType !== original.custom) setLifeEventSubfield(lines, start, 'TYPE', customType);
       if (date !== original.date) setLifeEventSubfield(lines, start, 'DATE', date);
       if (place !== original.place) setLifeEventSubfield(lines, start, 'PLAC', place);
+    if (notable !== Boolean(original.notable)) setLifeEventSubfield(lines, start, '_NOTABLE', notable ? 'Y' : '');
       if (config.mode === 'note' && description !== original.desc) setLifeEventNote(lines, start, description);
+      if (longText) {
+        if (titleValue !== original.title) setLifeEventSubfield(lines, start, 'TITL', titleValue);
+        if (longValue !== original.longText) setLifeEventLongNote(lines, start, longValue);
+      }
       lines.splice(lifeEventBlockEnd(lines, start), 0, ...eventMediaLines(mediaNames));
     }
     personRecord.lines = lines;
     commitNewSources(citations.newSources);
     refreshAfterGedcomMutation(pending.personId);
+    activityEvent(pending.personId, config.label, {
+      updated: pending.ordinal !== null,
+      eventKey: `${pending.ordinal === null ? 'new' : pending.ordinal}`
+    });
+    // Marking an event notable is a research milestone in its own right.
+    if (notable && typeof activityResearch === 'function') {
+      activityResearch('notable-event-added', pending.personId, config.label);
+    }
+    for (const source of citations.newSources || []) {
+      activitySource({ id: source.id, title: source.title });
+    }
     fields.dialog.close();
     showToast(`${deleteEvent ? 'Life event deleted.' : pending.ordinal === null ? 'Life event added.' : 'Life event updated.'}${mediaLinkedText(mediaNames)}${sourcesChangedText(citations)}`);
     return true;
+  }
+
+  // ---------- Research journal editors ----------
+  // Both editors are simple prompt-free dialogs built on demand, so the person
+  // record stays free of form markup until the user actually adds something.
+  function openJournalEntryEditor(personId, entry) {
+    if (typeof journalEntries !== 'function') return;
+    const dialog = document.querySelector('#journalEntryDialog');
+    if (!dialog) return;
+    const form = dialog.querySelector('form');
+    const editing = Boolean(entry);
+    dialog.querySelector('#journalEntryTitle').textContent = editing ? 'Edit journal entry' : 'Add journal entry';
+    form.querySelector('#journalEntryId').value = entry?.id || journalEntryId();
+    form.querySelector('#journalEntryPerson').value = personId;
+    const type = form.querySelector('#journalEntryType');
+    type.replaceChildren();
+    for (const item of journalEntryTypes) type.append(new Option(item.label, item.id));
+    type.value = entry?.type || 'note';
+    form.querySelector('#journalEntryDate').value = entry?.date || new Date().toISOString().slice(0, 10);
+    form.querySelector('#journalEntryName').value = entry?.title || '';
+    form.querySelector('#journalEntryNotes').value = entry?.notes || '';
+    form.querySelector('#journalEntryTags').value = (entry?.tags || []).join(', ');
+    form.querySelector('#journalEntryError').hidden = true;
+    form.dataset.editing = editing ? 'true' : 'false';
+    dialog.returnValue = '';
+    showModalFocused(dialog);
+  }
+
+  function saveJournalEntryFromForm(event) {
+    event.preventDefault();
+    const form = document.querySelector('#journalEntryDialog form');
+    const personId = form.querySelector('#journalEntryPerson').value;
+    const title = form.querySelector('#journalEntryName').value.trim();
+    const notes = form.querySelector('#journalEntryNotes').value.trim();
+    const errorBox = form.querySelector('#journalEntryError');
+    if (!title && !notes) {
+      errorBox.textContent = 'Enter a title or some notes.';
+      errorBox.hidden = false;
+      return;
+    }
+    const saved = journalSaveEntry(personId, {
+      id: form.querySelector('#journalEntryId').value,
+      personId,
+      date: form.querySelector('#journalEntryDate').value,
+      type: form.querySelector('#journalEntryType').value,
+      title,
+      notes,
+      tags: form.querySelector('#journalEntryTags').value.split(',').map((tag) => tag.trim()).filter(Boolean)
+    });
+    if (!saved) {
+      errorBox.textContent = 'The entry could not be saved.';
+      errorBox.hidden = false;
+      return;
+    }
+    document.querySelector('#journalEntryDialog').close();
+    if (state.selectedId === personId) renderDetails();
+    showToast(form.dataset.editing === 'true' ? 'Journal entry updated.' : 'Journal entry added.');
+  }
+
+  function openHypothesisEditor(personId, hypothesis) {
+    if (typeof hypothesisSave !== 'function') return;
+    const dialog = document.querySelector('#hypothesisDialog');
+    if (!dialog) return;
+    const form = dialog.querySelector('form');
+    dialog.querySelector('#hypothesisTitle').textContent = hypothesis ? 'Edit hypothesis' : 'Add hypothesis';
+    form.querySelector('#hypothesisId').value = hypothesis?.id || hypothesisId();
+    form.querySelector('#hypothesisPerson').value = personId;
+    form.querySelector('#hypothesisName').value = hypothesis?.title || '';
+    form.querySelector('#hypothesisDescription').value = hypothesis?.description || '';
+    form.querySelector('#hypothesisConfidence').value = String(hypothesis?.confidence ?? 50);
+    form.querySelector('#hypothesisSupporting').value = hypothesis?.supporting || '';
+    form.querySelector('#hypothesisContradicting').value = hypothesis?.contradicting || '';
+    const status = form.querySelector('#hypothesisStatus');
+    status.replaceChildren();
+    for (const item of hypothesisStatuses) status.append(new Option(item.label, item.id));
+    status.value = hypothesis?.status || 'open';
+    form.querySelector('#hypothesisError').hidden = true;
+    showModalFocused(dialog);
+  }
+
+  function saveHypothesisFromForm(event) {
+    event.preventDefault();
+    const form = document.querySelector('#hypothesisDialog form');
+    const personId = form.querySelector('#hypothesisPerson').value;
+    const title = form.querySelector('#hypothesisName').value.trim();
+    const errorBox = form.querySelector('#hypothesisError');
+    if (!title) {
+      errorBox.textContent = 'Give the hypothesis a title.';
+      errorBox.hidden = false;
+      return;
+    }
+    const saved = hypothesisSave(personId, {
+      id: form.querySelector('#hypothesisId').value,
+      personId,
+      title,
+      description: form.querySelector('#hypothesisDescription').value.trim(),
+      confidence: Number(form.querySelector('#hypothesisConfidence').value),
+      supporting: form.querySelector('#hypothesisSupporting').value.trim(),
+      contradicting: form.querySelector('#hypothesisContradicting').value.trim(),
+      status: form.querySelector('#hypothesisStatus').value
+    });
+    if (!saved) {
+      errorBox.textContent = 'The hypothesis could not be saved.';
+      errorBox.hidden = false;
+      return;
+    }
+    document.querySelector('#hypothesisDialog').close();
+    if (state.selectedId === personId) renderDetails();
+    showToast('Hypothesis saved.');
   }
 
   function savePersonSummary() {
@@ -1121,11 +1612,17 @@
     elements.peopleCount.textContent = state.people.size.toLocaleString();
   }
 
-  function refreshAfterGedcomMutation(personId) {
+  function refreshAfterGedcomMutation(personId, { added = false } = {}) {
+    // A person that did not exist before the change is newly added; otherwise the
+    // change is an update. Checked before re-parsing so "added" is accurate.
+    const isNew = !state.people.has(personId);
     reparseGedcomRecords();
     state.history = [];
     state.historyIndex = -1;
     markGedcomDirty();
+    if (state.people.has(personId) && typeof activityPerson === 'function') {
+      activityPerson(personId, { created: added || isNew });
+    }
     setFocus(state.people.has(personId) ? personId : state.people.keys().next().value, true);
   }
 

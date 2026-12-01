@@ -506,6 +506,30 @@ static class KinshipAtlasLauncher
             return;
         }
         if (method == "POST" && path == "/api/reveal") { HandleReveal(ctx, appDir, mediaDir); return; }
+        if (method == "GET" && path == "/api/media-files")
+        {
+            try
+            {
+                if (!Directory.Exists(mediaDir)) throw new DirectoryNotFoundException("The media folder was not found.");
+                var json = new StringBuilder("{\"files\":[");
+                bool first = true;
+                foreach (MediaEntry entry in ListMediaEntries(mediaDir))
+                {
+                    if (!first) json.Append(',');
+                    string relative = entry.Relative.Replace('\\', '/');
+                    json.Append("{\"path\":").Append(Js(relative))
+                        .Append(",\"type\":").Append(Js(MediaType(Path.GetExtension(entry.Name).ToLowerInvariant()))).Append('}');
+                    first = false;
+                }
+                SendJson(ctx, 200, json.Append("]}").ToString());
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine("Media folder listing failed: " + error.Message);
+                SendJson(ctx, 500, "{\"error\":\"The media folder could not be listed.\"}");
+            }
+            return;
+        }
         if (method == "POST" && path == "/api/exit")
         {
             SendJson(ctx, 200, "{\"ok\":true}");

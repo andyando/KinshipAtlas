@@ -64,6 +64,7 @@ test('installer package never picks up family files, quarantined updater or sign
   assert.ok(files.includes('tree-app/release-check.js'));
   assert.ok(files.includes('tree-app/Kinship Atlas.exe'));
   assert.ok(files.includes('tree-app/face-scan.js'));
+  assert.ok(files.includes('tree-app/data/research-sources.js'));
   assert.ok(files.includes('tree-app/vendor/mediapipe/vision_bundle.mjs'));
   assert.ok(files.includes('tree-app/vendor/mediapipe/wasm/vision_wasm_internal.wasm'));
   assert.ok(files.includes('tree-app/models/blaze_face_short_range.tflite'));

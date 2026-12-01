@@ -415,17 +415,20 @@
   }
 
   // primary-data.js is written by Kinship Atlas.exe from the "Primary GEDCOM" and "Primary Media Library" folders.
-  function attachPrimaryMedia(bundle) {
+  function attachPrimaryMedia(bundle, { render: shouldRender = true } = {}) {
     if (state.mediaDirectoryHandle || !Array.isArray(bundle.media)) return;
     let added = false;
     for (const item of bundle.media) {
-      if (!item?.name || !item.url || resolveMediaFile(item.name)) continue;
+      if (!item?.name || !item.url) continue;
+      const relativePath = item.path || item.name;
+      const existing = resolveMediaFile(relativePath);
+      if (existing && normalizeMediaPath(state.mediaRelativePaths.get(existing) || existing.name) === normalizeMediaPath(relativePath)) continue;
       const file = new File([], item.name, { type: item.type || '' });
       file.kinshipUrl = item.url;
-      addFileToMediaIndex(file, item.path || item.name);
+      addFileToMediaIndex(file, relativePath);
       added = true;
     }
-    if (added) render();
+    if (added && shouldRender) render();
   }
 
   async function openPrimaryFolderTree() {
@@ -435,9 +438,14 @@
     if (!state.fileName) {
       const file = new File([bundle.gedcomText], bundle.gedcomName, { type: 'text/plain' });
       if (!await loadGedcomFile(file, { source: 'primary' })) return false;
+      // Media must be indexed BEFORE the first screen is drawn. Rendering the
+      // welcome dashboard first left every portrait as an initial, because the
+      // images only existed once attachPrimaryMedia ran a moment later.
+      attachPrimaryMedia(bundle, { render: false });
       const record = state.defaultRecord;
       if (record?.homePersonId && record.gedcomName === bundle.gedcomName && state.people.has(record.homePersonId)) setFocus(record.homePersonId, true);
       else showTreeWelcome();
+      return true;
     }
     attachPrimaryMedia(bundle);
     return true;

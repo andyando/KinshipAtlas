@@ -25,24 +25,40 @@ vm.runInContext(providerSrc, sandbox);
 const api = sandbox.window.KinshipPublicRecords;
 
 test('button is renamed everywhere', () => {
-  assert.ok(html.includes('Search Public Records'), 'index.html has the new label');
   assert.ok(!html.includes('Search WikiTree'), 'index.html has no old label');
-  assert.ok(app.includes("'Search Public Records'"), 'app.js button title updated');
   assert.ok(!app.includes("'Search WikiTree'"), 'app.js has no old button title');
   assert.ok(!html.includes('confirmWikiTreeSearch'), 'old consent checkbox retired');
   assert.ok(!html.includes('wikiTreeQueryPreview'), 'old query preview retired');
   assert.ok(!html.includes('researchConsent'), 'old consent retired');
 });
 
-test('modal markup and a11y wiring', () => {
-  assert.ok(html.includes('id="researchDialogTitle">Search Public Records'), 'dialog title');
-  assert.ok(html.includes('Search genealogy, archive, museum, and historical collections'), 'subtitle');
-  assert.ok(html.includes('id="publicRecordsProviders"'), 'provider host');
-  assert.ok(html.includes('id="searchAllPublicRecords"'), 'Search All Sources button');
-  assert.ok(html.includes('aria-label="Close Search Public Records"'), 'close button labelled');
-  const closeHandler = /addEventListener\('click', \(\) => \{\r?\n    elements\.researchDialog\.close\(\);/;
-  assert.match(app.replace(/\r\n/g, '\n'), closeHandler, 'close handler with LF');
-  assert.match(app.replace(/\r?\n/g, '\r\n'), closeHandler, 'close handler with CRLF');
+test('the person record no longer opens its own public records dialog', () => {
+  // Every service it searched is now in the Research Centre source library, so the
+  // duplicated dialog, its markup and its button are gone.
+  assert.ok(!html.includes('id="researchDialog"'), 'the dialog markup is removed');
+  assert.ok(!html.includes('Search Public Records'), 'no Search Public Records label in the page');
+  assert.ok(!html.includes('publicRecordsProviders'), 'provider host removed');
+  assert.ok(!html.includes('searchAllPublicRecords'), 'Search All Sources button removed');
+  assert.ok(!app.includes('data-public-records-search'), 'the person record button is not rendered');
+  assert.ok(!app.includes('function openPublicRecordsDialog'), 'the dialog opener is removed');
+  assert.ok(app.includes("button[data-open-research-centre]"), 'the Research Centre is offered instead');
+});
+
+test('every public records provider is a Research Centre source', () => {
+  const vmSources = require('node:vm');
+  const sourceSandbox = { window: {} };
+  vmSources.createContext(sourceSandbox);
+  vmSources.runInContext(fs.readFileSync(path.join(root, 'data', 'research-sources.js'), 'utf8'), sourceSandbox);
+  const catalogue = sourceSandbox.window.KINSHIP_RESEARCH_SOURCES.sources;
+  const ids = new Set(catalogue.map((source) => source.id));
+  // openArchives/wikitree/europeana/dpla/internetArchive/findAGrave
+  for (const id of ['openarchives', 'wikitree', 'europeana', 'dpla', 'archiveorg', 'findagrave']) {
+    assert.ok(ids.has(id), `${id} is in data/research-sources.js`);
+  }
+  const names = catalogue.map((source) => source.name.toLowerCase());
+  for (const name of ['open archives', 'wikitree', 'europeana', 'digital public library of america', 'internet archive', 'find a grave']) {
+    assert.ok(names.some((entry) => entry === name), `${name} is named as a source`);
+  }
 });
 
 test('provider registry exposes all six services with required endpoints', () => {
@@ -146,11 +162,11 @@ test('empty successful responses are not errors', async () => {
 });
 
 test('documentation updated', () => {
-  assert.ok(readme.includes('Search Public Records'), 'README has new name');
+  assert.ok(readme.includes('Research Centre'), 'README documents the Research Centre');
   assert.ok(readme.includes('appId=KinshipAtlas'), 'README documents WikiTree appId');
   assert.ok(readme.includes('isShownAt'), 'README documents the DPLA field rule');
   assert.ok(readme.includes('Open Archives'), 'README lists Open Archives');
-  assert.ok(readme.includes('Find A Grave'), 'README lists Find A Grave');
+  assert.ok(readme.includes('Find a Grave'), 'README lists Find A Grave');
   assert.ok(html.includes('data-help-article="public-records"'), 'help section exists');
   assert.ok(html.includes('data-help-nav="public-records"'), 'help nav entry exists');
 });

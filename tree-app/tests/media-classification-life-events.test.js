@@ -85,14 +85,27 @@ test('large Media Library renders only the current page and keeps matching selec
 
 test('media classifications are sorted alphabetically by displayed label', () => {
   const options = evaluateSource(
-    '  const mediaTypeOptions = [',
+    '  // Media classifications. `certificate` and `petition`',
     '\n  const mediaTypeStorageKey',
     'mediaTypeOptions'
   );
   const labels = Array.from(options, ([, label]) => label);
   assert.deepEqual(labels, [...labels].sort((left, right) => left.localeCompare(right)));
   assert.ok(options.some(([value, label]) => value === 'electoral-roll' && label === 'Electoral roll'));
-  assert.ok(options.some(([value, label]) => value === 'petition' && label === 'Petition'));
+  // The display names were renamed; the stored ids are unchanged so saved
+  // classifications need no migration.
+  assert.ok(options.some(([value, label]) => value === 'petition' && label === 'Election/Petition'));
+  assert.ok(options.some(([value, label]) => value === 'certificate' && label === 'Award/Certificate/Honour/Medal'));
+});
+
+test('an older saved classification label is migrated to its current id', () => {
+  const aliases = evaluateSource(
+    '  // Display names this list has used before.',
+    '\n  const mediaTypeStorageKey',
+    'mediaTypeLabelAliases'
+  );
+  assert.equal(aliases['election/petition'], 'petition');
+  assert.equal(aliases['award/certificate/honour/medal'], 'certificate');
 });
 
 test('profile image review recommends the first attached Portrait when the displayed hero is not a Portrait', () => {
