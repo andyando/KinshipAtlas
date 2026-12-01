@@ -151,3 +151,77 @@ test('plans group moves, copies and archives', () => {
   assert.equal(plan.placements.length, 2);
   assert.equal(plan.actions.length, 4);
 });
+
+test('two folder spellings for one ID prefer the existing linked folder, never a new generated name', () => {
+  const linked = 'Alex _Example_ (1850-1920) [I1]';
+  const alternate = 'Alex -Example- (1850-1920) [I1]';
+  const input = records([['I1', 'INDI', [`1 OBJE`, `2 FILE ${linked}/existing.jpg`]]]);
+  const state = core.computeMediaOrganiseState(input, [person('I1', 'Alex /Example/', '1850', '1920')], [
+    { relativePath: `${linked}/existing.jpg`, size: 10 },
+    { relativePath: `${alternate}/new.jpg`, size: 10 }
+  ]);
+  assert.deepEqual(state.actions.map((action) => [action.fromPath, action.toPath]), [
+    [`${alternate}/new.jpg`, `${linked}/new.jpg`]
+  ]);
+});
+
+test('an existing empty folder named by the GEDCOM wins over a populated alternate spelling', () => {
+  const preferred = 'Alex _Example_ [I1]';
+  const alternate = 'Alex -Example- [I1]';
+  const state = core.computeMediaOrganiseState(
+    records([['I1', 'INDI', ['1 OBJE', `2 FILE ${preferred}/photo.jpg`]]]),
+    [person('I1', 'Alex /Example/')],
+    [{ relativePath: `${alternate}/photo.jpg` }],
+    { folders: [preferred, alternate] }
+  );
+  assert.deepEqual(state.actions.map((action) => [action.fromPath, action.toPath]), [
+    [`${alternate}/photo.jpg`, `${preferred}/photo.jpg`]
+  ]);
+});
+
+test('ambiguous folder spellings stay in place instead of inventing a preferred folder', () => {
+  const paths = ['Alex _Example_ [I1]/one.jpg', 'Alex -Example- [I1]/two.jpg'];
+  const state = core.computeMediaOrganiseState([], [person('I1', 'Alex /Example/')], paths.map((relativePath) => ({ relativePath })));
+  assert.deepEqual(state.actions, []);
+  assert.ok(state.warnings.some((warning) => warning.kind === 'folder'));
+});
+
+test('different files with equal names and sizes are preserved, and absolute links follow only their own move', () => {
+  const linked = 'Alex _Example_ [I1]';
+  const alternate = 'Alex -Example- [I1]';
+  const text = `0 @I1@ INDI\r\n1 OBJE\r\n2 FILE C:\\old\\media\\${linked}\\photo.jpg\r\n1 OBJE\r\n2 FILE ${linked}/other.jpg\r\n1 OBJE\r\n2 FILE C:\\old\\media\\${alternate}\\photo.jpg\r\n0 TRLR\r\n`;
+  const state = core.computeMediaOrganiseState(records([['I1', 'INDI', text.split('\r\n').slice(1, -2)]]), [person('I1', 'Alex /Example/')], [
+    { relativePath: `${linked}/photo.jpg`, size: 12 }, { relativePath: `${linked}/other.jpg`, size: 15 },
+    { relativePath: `${alternate}/photo.jpg`, size: 12 }
+  ], { mediaFolderName: 'media' });
+  assert.equal(state.actions.length, 1);
+  assert.equal(state.actions[0].kind, 'move');
+  assert.equal(state.actions[0].toPath, `${linked}/photo (2).jpg`);
+  const rewritten = core.rewriteGedcomFile(text, state.actions[0].fromPath, state.actions[0].toPath, { ambiguousNames: state.ambiguousNames });
+  assert.ok(rewritten.includes(`2 FILE C:\\old\\media\\${linked}\\photo.jpg\r\n`));
+  assert.ok(rewritten.includes(`2 FILE ${linked}/photo (2).jpg\r\n`));
+});
+
+test('browser placement never overwrites or reuses a different file of the same size', async () => {
+  const source = { getFile: async () => new Blob(['first-image']) };
+  let writes = 0;
+  const directory = {
+    getFileHandle: async () => ({
+      getFile: async () => new Blob(['other-image']),
+      createWritable: async () => { writes += 1; }
+    })
+  };
+  await assert.rejects(core.placeMediaFile(source, directory, 'photo.jpg'), /different contents/);
+  assert.equal(writes, 0);
+  directory.getFileHandle = async () => source;
+  assert.deepEqual(await core.placeMediaFile(source, directory, 'photo.jpg'), { reused: true });
+});
+
+test('an ambiguous bare filename is not assigned to the first person-folder match', () => {
+  const state = core.computeMediaOrganiseState(records([['I1', 'INDI', ['1 OBJE', '2 FILE photo.jpg']]]),
+    [person('I1', 'Alex Example'), person('I2', 'Robin Example')],
+    [{ relativePath: 'Alex Example [I1]/photo.jpg' }, { relativePath: 'Robin Example [I2]/photo.jpg' }]);
+  assert.equal(state.owners.size, 0);
+  assert.deepEqual(state.actions, []);
+  assert.ok(state.warnings.some((warning) => warning.kind === 'missing'));
+});

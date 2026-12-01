@@ -142,9 +142,11 @@
     { key: 'EDUC', label: 'Education', tag: 'EDUC', descLabel: 'School or qualification', mode: 'value' },
     { key: 'OCCU', label: 'Occupation', tag: 'OCCU', descLabel: 'Occupation', mode: 'value' },
     { key: 'MILT', label: 'Military', tag: 'EVEN', type: 'Military Service', descLabel: 'Unit / rank / notes', mode: 'value' },
+    { key: 'MEMBERSHIP', label: 'Membership', tag: 'EVEN', type: 'Membership', descLabel: 'Organisation / membership details', mode: 'value' },
     { key: 'RELI', label: 'Religious', tag: 'EVEN', type: 'Religious', descLabel: 'Description / notes', mode: 'value' },
     { key: 'EMIG', label: 'Departure', tag: 'EMIG', type: 'Departure', descLabel: 'Notes', mode: 'note' },
     { key: 'IMMI', label: 'Arrival', tag: 'IMMI', type: 'Arrival', descLabel: 'Notes', mode: 'note' },
+    { key: 'TRAVEL', label: 'Travel', tag: 'EVEN', type: 'Travel', descLabel: 'Details', mode: 'value' },
     { key: 'BURI', label: 'Burial', tag: 'BURI', descLabel: 'Cemetery / notes', mode: 'note' },
     { key: 'CREM', label: 'Cremation', tag: 'CREM', descLabel: 'Cemetery / notes', mode: 'note' },
     { key: 'BIRT', label: 'Birth', tag: 'BIRT', descLabel: 'Notes', mode: 'note' },
@@ -173,6 +175,55 @@
     { key: 'OTHER', label: 'Other', tag: 'EVEN', custom: true, descLabel: 'Description / notes', mode: 'value' }
   ];
 
+  const religionOptions = [
+    ['Buddhism', 'religionWheel'], ['Catholic (Christian Branch)', 'religion'],
+    ['Chinese Traditional Religions', 'religionYinYang'], ['Christianity', 'religion'],
+    ['Hinduism', 'religionOm'], ['Islam', 'religionCrescent'], ['Jainism', 'religionWheel'],
+    ['Judaism', 'religionStar'], ['Orthodox (Christian Branch)', 'religionOrthodox'],
+    ['Other', 'religionGlobe'], ['Protestant (Christian Branch)', 'religion'],
+    ['Sikhism', 'religionKhanda'], ['Spiritism', 'religionSpirit']
+  ];
+
+  function religionDateRange(value) {
+    const text = String(value || '').trim().toUpperCase().replace(/^(?:ABT\.?|ABOUT|CAL|EST)\s+/, '')
+      .replace(/\b(JANUARY|FEBRUARY|MARCH|APRIL|JUNE|JULY|AUGUST|SEPTEMBER|OCTOBER|NOVEMBER|DECEMBER)\b/g, (month) => month.slice(0, 3))
+      .replace(/,/g, ' ').replace(/\s+/g, ' ');
+    const range = text.match(/^(?:BET|FROM)\s+(.+?)\s+(?:AND|TO)\s+(.+)$/);
+    if (range) {
+      const from = religionDateRange(range[1]);
+      const to = religionDateRange(range[2]);
+      return from && to && from[0] <= to[1] ? [from[0], to[1]] : null;
+    }
+    const bound = text.match(/^(BEF|AFT)\s+(.+)$/);
+    if (bound) {
+      const date = religionDateRange(bound[2]);
+      return !date ? null : bound[1] === 'BEF' ? [-Infinity, date[0] - 1] : [date[1] + 1, Infinity];
+    }
+    const exact = datePickerValue(text);
+    if (exact) {
+      const date = Number(exact.replaceAll('-', ''));
+      return [date, date];
+    }
+    const partial = text.match(/^(?:([A-Z]{3})\s+)?(\d{4})$/);
+    if (!partial) return null;
+    const year = Number(partial[2]) * 10000;
+    if (!partial[1]) return [year + 101, year + 1231];
+    const month = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'].indexOf(partial[1]) + 1;
+    return month ? [year + month * 100 + 1, year + month * 100 + 31] : null;
+  }
+
+  function personReligions(person) {
+    const selections = person.events.filter((event) => lifeEventConfigFor(event)?.key === 'RELI' && event.religion)
+      .map((event) => ({ option: religionOptions.find(([label]) => label.toLocaleLowerCase() === event.religion.toLocaleLowerCase()),
+        range: religionDateRange(event.date) }));
+    const dated = selections.filter((entry) => entry.range);
+    const latest = dated.length
+      ? dated.filter((entry) => !dated.some((other) => other.range[0] > entry.range[1]))
+      : selections;
+    return [...new Map(latest.filter((entry) => entry.option)
+      .map(({ option }) => [option[0], { label: option[0], icon: option[1] }])).values()];
+  }
+
   // The extra GEDCOM subfields each event type can hold, on top of the fields
   // every event shares (date, place, description, sources, media). Used only by
   // the type-change preview: a typed EVEN (Military, Award, Other) keeps extra
@@ -182,6 +233,8 @@
   // unless the event is a Biography, so it is never reported as lost data.
   const lifeEventExtraFields = {
     MILT: ['REGI', 'RANK', '_SERN'],
+    RELI: ['RELI'],
+    TRAVEL: ['_DEPARTURE'],
     MARR: ['TYPE'],
     DIV: ['TYPE']
   };
@@ -214,7 +267,7 @@
   }
 
   function lifeEventExtraFieldLabel(tag) {
-    return ({ REGI: 'Regiment', RANK: 'Rank', _SERN: 'Service number', TITL: 'Title', TYPE: 'Type detail' })[tag] || tag;
+    return ({ REGI: 'Regiment', RANK: 'Rank', _SERN: 'Service number', TITL: 'Title', TYPE: 'Type detail', RELI: 'Religion', _DEPARTURE: 'Place of departure' })[tag] || tag;
   }
 
   function lifeEventConfigFor(event) {
@@ -237,8 +290,12 @@
     customField: document.querySelector('#lifeEventCustomTypeField'),
     custom: document.querySelector('#lifeEventCustomType'),
     date: document.querySelector('#lifeEventDate'),
+    dateField: document.querySelector('#lifeEventDateField'),
     picker: document.querySelector('#lifeEventDatePicker'),
     place: document.querySelector('#lifeEventPlace'),
+    placeLabel: document.querySelector('#lifeEventPlaceLabel'),
+    departureField: document.querySelector('#lifeEventDepartureField'),
+    departure: document.querySelector('#lifeEventDeparture'),
     descLabel: document.querySelector('#lifeEventDescriptionLabel'),
     descField: document.querySelector('#lifeEventDescriptionField'),
     desc: document.querySelector('#lifeEventDescription'),
@@ -257,6 +314,9 @@
     newSurname: document.querySelector('#lifeEventNewSpouseSurname'),
     marriageTypeField: document.querySelector('#lifeEventMarriageTypeField'),
     marriageType: document.querySelector('#lifeEventMarriageType'),
+    religionField: document.querySelector('#lifeEventReligionField'),
+    religion: document.querySelector('#lifeEventReligion'),
+    deleteHint: document.querySelector('#lifeEventDeleteHint'),
     error: document.querySelector('#lifeEventError'),
     remove: document.querySelector('#lifeEventDelete'),
     notable: document.querySelector('#lifeEventNotable'),
@@ -660,8 +720,10 @@
       return '';
     }
     if (config.custom && !clean(fields.custom.value)) return 'Enter a name for this event, such as Census or Probate.';
-    if (pending.ordinal === null && !clean(fields.date.value) && !clean(fields.place.value) && !clean(fields.desc.value)) {
-      return 'Enter a date, place or description for this event.';
+    if (pending.ordinal === null && !clean(fields.date.value) && !clean(fields.place.value) && !clean(fields.desc.value)
+      && !(config.key === 'TRAVEL' && clean(fields.departure.value))) {
+      return config.key === 'TRAVEL' ? 'Enter a date, departure, arrival or details for this event.'
+        : 'Enter a date, place or description for this event.';
     }
     return '';
   }
@@ -943,6 +1005,10 @@
     fields.customField.hidden = !config.custom;
     fields.spouseField.hidden = !config.family;
     fields.marriageTypeField.hidden = config.tag !== 'MARR';
+    fields.religionField.hidden = config.key !== 'RELI';
+    fields.departureField.hidden = config.key !== 'TRAVEL';
+    fields.dateField.classList.toggle('life-event-wide', config.key === 'TRAVEL');
+    fields.placeLabel.textContent = config.key === 'TRAVEL' ? 'Place of arrival' : 'Place';
     syncNewSpouseFields();
   }
 
@@ -1026,6 +1092,18 @@
     // Notable Event marker: stored as 2 _NOTABLE Y inside the event block.
     syncLifeEventNotable(Boolean(editing && event.notable));
     fields.title.textContent = editing ? 'Edit life event' : 'Add life event';
+    fields.remove.hidden = !editing;
+    fields.remove.disabled = false;
+    fields.remove.textContent = 'Delete life event';
+    delete fields.remove.dataset.confirm;
+    fields.deleteHint.hidden = true;
+    fields.religion.replaceChildren(new Option('Select religion (optional)', ''),
+      ...religionOptions.map(([label]) => new Option(label, label)));
+    if (event?.religion && !religionOptions.some(([label]) => label === event.religion)) {
+      fields.religion.add(new Option(`${event.religion} (recorded value)`, event.religion));
+    }
+    fields.religion.value = event?.religion || '';
+    fields.departure.value = event?.departure || '';
     fields.type.replaceChildren();
     clearLongText();
     fields.marriageType.value = '';
@@ -1056,13 +1134,14 @@
       syncLifeEventTypeChangeNote();
       const longText = config.mode === 'longtext';
       const original = {
-        date: event.date, place: event.place,
+        date: event.date, place: event.place, departure: event.departure || '',
         desc: config.mode === 'value' ? event.value : event.notes.join(' '),
         // A long-text event keeps its story separately from the one-line note.
         longText: longText ? event.notes.join('\n') : '',
         title: longText ? event.title || '' : '',
         custom: config.custom ? event.detail : '',
         marriageType: config.tag === 'MARR' ? event.detail : '',
+        religion: event.religion || '',
         notable: Boolean(event.notable)
       };
       state.pendingLifeEvent.original = original;
@@ -1311,7 +1390,7 @@
     const config = pending.ordinal === null
       ? lifeEventTypes.find((entry) => entry.key === fields.type.value) || lifeEventTypes[0]
       : (selectedConfig || pending.config);
-    const typeChange = pending.ordinal !== null && selectedConfig && selectedConfig.key !== originalConfig?.key;
+    const typeChange = !deleteEvent && pending.ordinal !== null && selectedConfig && selectedConfig.key !== originalConfig?.key;
     if (typeChange) {
       const summary = lifeEventTypeChangeSummary(originalConfig, config);
       // Family events live on a FAM record; a marriage converted to an individual
@@ -1347,6 +1426,8 @@
     const titleValue = longText ? clean(fields.titleText?.value || '') : '';
     const description = longText ? '' : clean(fields.desc.value);
     const customType = clean(fields.custom.value);
+    const religion = config.key === 'RELI' ? clean(fields.religion.value) : '';
+    const departure = config.key === 'TRAVEL' ? clean(fields.departure.value) : '';
     const notable = Boolean(fields.notable?.getAttribute?.('aria-pressed') === 'true');
     const lines = [...personRecord.lines];
 
@@ -1356,14 +1437,20 @@
       lines.splice(start, lifeEventBlockEnd(lines, start) - start);
     } else if (pending.ordinal === null) {
       if (config.custom && !customType) return showError('Enter a name for this event, such as Census or Probate.');
-      if (!date && !place && !description && !longValue) return showError('Enter a date, place or description for this event.');
+      if (!date && !place && !description && !longValue && !religion && !departure) {
+        return showError(config.key === 'RELI' ? 'Select a religion or enter a date, place or description for this event.'
+          : config.key === 'TRAVEL' ? 'Enter a date, departure, arrival or details for this event.'
+          : 'Enter a date, place or description for this event.');
+      }
       const eventLines = [`1 ${config.tag}${config.mode === 'value' && description ? ` ${description}` : ''}`];
       // Only typed EVEN records (Military, Religious, Biography, Award, Other) carry a TYPE.
       const typeText = config.custom ? customType : config.tag === 'EVEN' ? config.type : '';
       if (typeText) eventLines.push(`2 TYPE ${typeText}`);
+      if (religion) eventLines.push(`2 RELI ${religion}`);
       if (longText && titleValue) eventLines.push(`2 TITL ${titleValue}`);
       if (date) eventLines.push(`2 DATE ${date}`);
       if (place) eventLines.push(`2 PLAC ${place}`);
+      if (departure) eventLines.push(`2 _DEPARTURE ${departure}`);
       if (notable) eventLines.push('2 _NOTABLE Y');
       if (config.mode === 'note' && description) eventLines.push(`2 NOTE ${description}`);
       if (longText && longValue) eventLines.push(...longTextNoteLines(longValue));
@@ -1392,6 +1479,8 @@
         if (citations.changed) replaceEventCitations(lines, newStart, citations.lines);
         if (date !== original.date) setLifeEventSubfield(lines, newStart, 'DATE', date);
         if (place !== original.place) setLifeEventSubfield(lines, newStart, 'PLAC', place);
+        if (config.key === 'RELI') setLifeEventSubfield(lines, newStart, 'RELI', religion);
+        if (config.key === 'TRAVEL') setLifeEventSubfield(lines, newStart, '_DEPARTURE', departure);
         const newType = lifeEventTypes.find((entry) => entry.key === config.key) || config;
         if (newType.mode === 'note' && description !== original.desc) setLifeEventNote(lines, newStart, description);
         if (newType.mode === 'value' && description !== original.desc) {
@@ -1418,6 +1507,8 @@
       if (config.custom && customType !== original.custom) setLifeEventSubfield(lines, start, 'TYPE', customType);
       if (date !== original.date) setLifeEventSubfield(lines, start, 'DATE', date);
       if (place !== original.place) setLifeEventSubfield(lines, start, 'PLAC', place);
+      if (config.key === 'RELI' && religion !== original.religion) setLifeEventSubfield(lines, start, 'RELI', religion);
+      if (config.key === 'TRAVEL' && departure !== original.departure) setLifeEventSubfield(lines, start, '_DEPARTURE', departure);
     if (notable !== Boolean(original.notable)) setLifeEventSubfield(lines, start, '_NOTABLE', notable ? 'Y' : '');
       if (config.mode === 'note' && description !== original.desc) setLifeEventNote(lines, start, description);
       if (longText) {
@@ -1429,12 +1520,12 @@
     personRecord.lines = lines;
     commitNewSources(citations.newSources);
     refreshAfterGedcomMutation(pending.personId);
-    activityEvent(pending.personId, config.label, {
+    if (!deleteEvent) activityEvent(pending.personId, config.label, {
       updated: pending.ordinal !== null,
       eventKey: `${pending.ordinal === null ? 'new' : pending.ordinal}`
     });
     // Marking an event notable is a research milestone in its own right.
-    if (notable && typeof activityResearch === 'function') {
+    if (!deleteEvent && notable && typeof activityResearch === 'function') {
       activityResearch('notable-event-added', pending.personId, config.label);
     }
     for (const source of citations.newSources || []) {
@@ -1461,7 +1552,7 @@
     type.replaceChildren();
     for (const item of journalEntryTypes) type.append(new Option(item.label, item.id));
     type.value = entry?.type || 'note';
-    form.querySelector('#journalEntryDate').value = entry?.date || new Date().toISOString().slice(0, 10);
+    form.querySelector('#journalEntryDate').value = entry ? entry.date : new Date().toISOString().slice(0, 10);
     form.querySelector('#journalEntryName').value = entry?.title || '';
     form.querySelector('#journalEntryNotes').value = entry?.notes || '';
     form.querySelector('#journalEntryTags').value = (entry?.tags || []).join(', ');
@@ -1498,7 +1589,7 @@
       return;
     }
     document.querySelector('#journalEntryDialog').close();
-    if (state.selectedId === personId) renderDetails();
+    refreshResearchJournalViews(personId);
     showToast(form.dataset.editing === 'true' ? 'Journal entry updated.' : 'Journal entry added.');
   }
 
@@ -1550,7 +1641,7 @@
       return;
     }
     document.querySelector('#hypothesisDialog').close();
-    if (state.selectedId === personId) renderDetails();
+    refreshResearchJournalViews(personId);
     showToast('Hypothesis saved.');
   }
 

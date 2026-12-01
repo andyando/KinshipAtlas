@@ -284,9 +284,10 @@
     // so the move lands in the folder that exists — instead of computing a
     // fresh name that would match nothing on disk.
     const existingFolderById = new Map();
-    const existingFolderKeys = new Set();   // lower-cased folder -> true, for a case-insensitive lookup
-    for (const entry of entries.values()) {
-      const folder = splitMediaPath(entry.folder);
+    const existingFoldersById = new Map();
+    const existingFolders = new Set([...(options.folders || files?.folders || []), ...[...entries.values()].map((entry) => entry.folder)]);
+    for (const existing of existingFolders) {
+      const folder = splitMediaPath(existing);
       const key = folder.toLocaleLowerCase();
       if (!key || key.includes('/')) continue;
       const id = /\[([^\]]+)\]\s*$/.exec(key)?.[1]?.replace(/^@+|@+$/g, '');
@@ -295,21 +296,35 @@
       // the person ids in byId keep their GEDCOM spelling ("I1670").
       const person = [...byId.keys()].find((pid) => pid.toLocaleLowerCase() === id);
       if (!person) continue;
-      const prev = existingFolderById.get(person);
-      existingFolderById.set(person, prev === undefined ? folder : (prev.toLocaleLowerCase() === key ? prev : ''));
+      if (!existingFoldersById.has(person)) existingFoldersById.set(person, new Map());
+      const candidates = existingFoldersById.get(person);
+      const candidate = { folder, links: 0 };
+      for (const reference of read.files) {
+        const linkedFolder = normalizeMediaPath(mediaFolderOf(reference.path));
+        if (linkedFolder === key || linkedFolder.endsWith(`/${key}`)) candidate.links += 1;
+      }
+      candidates.set(key, candidate);
     }
-    const folderFor = (id) => {
+    for (const [id, candidates] of existingFoldersById) {
+      const ranked = [...candidates.values()].sort((a, b) => b.links - a.links);
+      if (ranked.length === 1 || ranked[0].links > ranked[1].links) existingFolderById.set(id, ranked[0].folder);
+    }
+    const folderFor = (id, currentFolder = '') => {
       const person = byId.get(mediaId(id));
       if (!person) return '';
       const existing = existingFolderById.get(mediaId(id));
       if (existing) return existing;   // on-disk spelling
+      const candidates = existingFoldersById.get(mediaId(id));
+      if (candidates?.size > 1) return candidates.get(normalizeMediaPath(currentFolder))?.folder || '';
       return personFolderName(person);
     };
     for (const id of byId.keys()) {
-      const folder = normalizeMediaPath(folderFor(id));
-      if (!folder) continue;
-      if (!foldersOf.has(folder)) foldersOf.set(folder, []);
-      foldersOf.get(folder).push(id);
+      const candidates = existingFoldersById.get(id);
+      for (const folder of candidates ? candidates.keys() : [normalizeMediaPath(folderFor(id))]) {
+        if (!folder) continue;
+        if (!foldersOf.has(folder)) foldersOf.set(folder, []);
+        foldersOf.get(folder).push(id);
+      }
     }
     const archiveKey = normalizeMediaPath(archiveFolder);
     const isArchiveFolder = (folder) => {
@@ -327,14 +342,16 @@
       // Absolute paths like "G:\tree-app\Primary Media Library\<name>" that
       // name the media folder directly (no person folder after it) reduce to
       // just a file name, so that name finds the file wherever it sits now.
+      const suffixMatches = [...entries.keys()].filter((candidate) => sameMediaPath(relative, candidate));
+      if (suffixMatches.length === 1) return suffixMatches[0];
       const named = mediaFileName(relative) || mediaFileName(key);
-      if (named) for (const candidate of entries.keys()) {
-        if (sameMediaPath(relative, candidate) || mediaFileName(candidate) === named) return candidate;
+      const candidates = [...entries.keys()].filter((candidate) => mediaFileName(candidate) === named);
+      const folderId = /\[([^\]]+)\]\s*$/.exec(mediaFolderOf(relative))?.[1];
+      if (folderId) {
+        const matchingPerson = candidates.filter((candidate) => /\[([^\]]+)\]\s*$/.exec(mediaFolderOf(candidate))?.[1] === folderId);
+        if (matchingPerson.length === 1) return matchingPerson[0];
       }
-      // A bare file name in the GEDCOM matches a file in any person folder.
-      if (named && !named.includes('/')) for (const candidate of entries.keys()) {
-        if (mediaFileName(candidate) === named) return candidate;
-      }
+      if (candidates.length === 1) return candidates[0];
       return key;
     };
     const knownKey = (path) => {
@@ -444,6 +461,7 @@
       for (const entry of entries.values()) {
         if (normalizeMediaPath(entry.folder) === normalizeMediaPath(folder)) names.add(entry.name.toLocaleLowerCase());
       }
+      for (const key of used) if (mediaFolderOf(key) === normalizeMediaPath(folder)) names.add(mediaFileName(key));
       return names;
     };
 
@@ -467,7 +485,8 @@
 
     const actions = [];
     const used = new Set();
-    const warnings = [];
+    const warnings = [...existingFoldersById].filter(([id, candidates]) => candidates.size > 1 && !existingFolderById.has(id))
+      .map(([id]) => ({ kind: 'folder', message: `Several folders belong to ${id}, with no uniquely preferred linked folder. Existing files stay in place; files outside those folders need a folder choice before moving.` }));
     const pathWarnings = new Set();
     for (const entry of sortFiles(entries)) {
       const key = entry.relativePath.toLocaleLowerCase();
@@ -480,26 +499,24 @@
         // owner gets a copy into their own folder. Moving it away (because a
         // GEDCOM-earlier owner computes first) would churn files users have
         // arranged and rewrite links for nothing.
-        const keeper = personIds.find((id) => normalizeMediaPath(folderFor(id)) === normalizeMediaPath(entry.folder));
+        const keeper = personIds.find((id) => normalizeMediaPath(folderFor(id, entry.folder)) === normalizeMediaPath(entry.folder));
         const keeperId = keeper || personIds[0];
         for (const id of personIds) {
-          const folder = folderFor(id);
+          const folder = folderFor(id, entry.folder);
+          if (!folder) continue;
           const wanted = `${folder}/${entry.name}`;
           let toPath = wanted;
           let kind = id === keeperId ? 'move' : 'copy';
+          if (normalizeMediaPath(wanted) === key) continue;
           const occupant = entries.get(normalizeMediaPath(wanted));
           if (occupant && kind === 'move') {
-            // A same-named file already in the folder is the same image when the
-            // GEDCOM's own record of it is linked to the same people, or when it
-            // is byte-for-byte the same size (a copy from an earlier organise
-            // run). Otherwise the name is taken, so this file gets a numbered
-            // name instead of overwriting a photo.
-            const sameImage = (owners.get(normalizeMediaPath(wanted)) || []).join(',') === personIds.join(',')
-              || (occupant.size && entry.size && occupant.size === entry.size);
-            if (sameImage) continue;
+            // Equal sizes or owners do not prove equal contents.
             toPath = `${folder}/${uniqueName(entry.name, namesIn(folder))}`;
           } else if (occupant || used.has(normalizeMediaPath(wanted))) {
-            if (occupant?.size && entry.size && occupant.size === entry.size) continue;   // already copied earlier
+            if (occupant && kind === 'copy') {
+              warnings.push({ kind: 'collision', message: `"${wanted}" already exists. The source was kept; use Find duplicate images to compare exact contents.` });
+              continue;
+            }
             // Without sizes (the local helper's older plan), a copy an earlier
             // run made is still recognised: the destination folder already
             // holds "name (2).jpg"… of this same file, so re-copying would only
@@ -525,11 +542,11 @@
       // A file in a folder of almost any name that belongs to someone is theirs to sort.
       const owner = current && !isArchiveFolder(current) ? folderOwner(current) : null;
       if (owner?.personId) {
-        folder = current;
+        folder = folderFor(owner.personId, current);
         kind = 'move';
         ownerId = owner.personId;
       } else if (named && named.length === 1) {
-        folder = folderFor(named[0]);
+        folder = folderFor(named[0], current);
         kind = 'move';
         ownerId = named[0];
       } else {
@@ -550,6 +567,7 @@
         if (kind === 'archive' && chosen.has(key)) {
           const personId = chosen.get(key)[0];
           folder = folderFor(personId);
+          if (!folder) continue;
           kind = 'move';
           ownerId = personId;
           warnings.push({ kind: 'hero', message: `"${entry.relativePath}" is an unlinked card image, so it moves to the person's folder instead of the archive.` });
@@ -558,7 +576,7 @@
       let toPath = `${folder}/${entry.name}`;
       if (normalizeMediaPath(toPath) === key) continue;
       // A folder that is being renamed gets the person's proper folder name.
-      if (owner?.rename) toPath = `${folderFor(owner.personId)}/${entry.name}`;
+      if (owner?.rename) toPath = `${folderFor(owner.personId, current)}/${entry.name}`;
       if (entries.has(normalizeMediaPath(toPath)) || used.has(normalizeMediaPath(toPath))) toPath = `${folder}/${uniqueName(entry.name, namesIn(folder))}`;
       const toKey = normalizeMediaPath(toPath);
       if (used.has(toKey)) continue;
@@ -607,7 +625,7 @@
   // Removes every FILE line that names the given file, along with a GEDCOM
   // pointer that only existed for it. Keeps line endings and everything else.
   // Returns the text unchanged when nothing pointed at the file.
-  function removeGedcomFileReferences(gedcomText, oldPath) {
+  function removeGedcomFileReferences(gedcomText, oldPath, options = {}) {
     const target = normalizeMediaPath(oldPath);
     if (!target) return gedcomText;
     const fileName = mediaFileName(oldPath).toLocaleLowerCase();
@@ -620,7 +638,7 @@
         const value = match[2].trim();
         const quoted = /^".*"$/.test(value);
         const key = normalizeMediaPath(quoted ? value.slice(1, -1) : value);
-        if (key === target || key === fileName) { changed = true; continue; }
+        if (key === target || key.endsWith(`/${target}`) || (key === fileName && !options.ambiguousNames?.has(fileName))) { changed = true; continue; }
       }
       kept.push(rawLine);
     }
@@ -677,7 +695,7 @@
       const value = match[2].trim();
       const quoted = /^".*"$/.test(value);
       const key = normalizeMediaPath(quoted ? value.slice(1, -1) : value);
-      if (key !== from && !(byName && mediaFileName(key) === fileName)) continue;
+      if (key !== from && !key.endsWith(`/${from}`) && !(byName && mediaFileName(key) === fileName)) continue;
       lines[index] = `${match[1]}${quoted ? `"${replacement}"` : replacement}${carriageReturn}`;
       changed = true;
     }
@@ -732,12 +750,17 @@
 
   // Writes one file into a folder through the File System Access API: a move
   // removes the source afterwards; a copy leaves it in place. A same-named file
-  // already in the destination is reused only when it is the same size.
+  // already in the destination is reused only when its bytes are identical.
   async function placeMediaFile(source, toDirectory, fileName) {
     const blob = await source.getFile();
     try {
       const existing = await (await toDirectory.getFileHandle(fileName)).getFile();
-      if (existing.size === blob.size) return { reused: true };
+      if (existing.size === blob.size) {
+        const [left, right] = await Promise.all([existing.arrayBuffer(), blob.arrayBuffer()]);
+        const bytes = new Uint8Array(right);
+        if (new Uint8Array(left).every((byte, index) => byte === bytes[index])) return { reused: true };
+      }
+      throw new Error(`"${fileName}" already exists with different contents. Check the media folder again before organising.`);
     } catch (error) {
       if (error?.name !== 'NotFoundError' && error?.name !== 'TypeMismatchError') throw error;
     }

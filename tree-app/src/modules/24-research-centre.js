@@ -148,6 +148,19 @@ function loadResearchCentre() {
     if (Number.isFinite(priority)) researchPriorityOverrides.set(String(id).toLowerCase(), priority);
   }
   researchLoaded = true;
+  let migratedNotes = false;
+  let migrationFailed = false;
+  for (const record of researchRecords.values()) {
+    if (!record.notes) continue;
+    if (journalMigrateWorkspaceNotes(record.personId, record.notes)) {
+      record.notes = '';
+      migratedNotes = true;
+    } else migrationFailed = true;
+  }
+  if (migratedNotes && !saveResearchCentre()) {
+    showToast('Shared journal saved, but the old Workspace notes could not be cleared. The migration will safely retry next time.');
+  }
+  if (migrationFailed) showToast('Some Workspace notes could not be moved to the shared journal. The original notes have been retained.');
   researchInvalidate();
   syncResearchCentreControls();
 }
@@ -1699,17 +1712,14 @@ function renderResearchWorkspace(container) {
   section.append(tasks);
 
   // Notes and the brick-wall strategy.
-  const notes = researchSection('Research Notes', inBacklog
-    ? 'Saved with this tree. Nothing is written to the GEDCOM file.'
-    : 'Notes are kept once this person is in the backlog.');
-  const notesArea = document.createElement('textarea');
-  notesArea.className = 'research-notes';
-  notesArea.rows = 5;
-  notesArea.dataset.researchNotes = person.id;
-  notesArea.value = record?.notes || '';
-  notesArea.disabled = !inBacklog;
-  notesArea.placeholder = inBacklog ? 'What have you looked for? What did you find, and where?' : 'Add this person to the backlog to keep notes.';
-  notes.append(notesArea);
+  const notes = researchSection('Research Notes', 'The same journal and hypotheses as the Person Record. Saved with this tree, not in the GEDCOM.');
+  notes.append(renderResearchJournal(person));
+  if (record?.notes) {
+    const retained = document.createElement('p');
+    retained.className = 'journal-entry-notes';
+    retained.textContent = `Original Workspace notes (not yet migrated):\n${record.notes}`;
+    notes.append(retained);
+  }
   if (record?.brickWall) {
     const strategyArea = document.createElement('textarea');
     strategyArea.className = 'research-notes';
@@ -2787,11 +2797,6 @@ document.addEventListener('input', (event) => {
     }
     return;
   }
-  if (target.matches?.('[data-research-notes]')) {
-    const record = researchRecord(target.dataset.researchNotes);
-    if (record) { record.notes = target.value; record.updatedDate = new Date().toISOString(); }
-    return;
-  }
   if (target.matches?.('[data-research-strategy]')) {
     const record = researchRecord(target.dataset.researchStrategy);
     if (record) { record.strategy = target.value; record.updatedDate = new Date().toISOString(); }
@@ -2803,11 +2808,6 @@ document.addEventListener('input', (event) => {
 document.addEventListener('focusout', (event) => {
   const target = event.target;
   if (!target?.matches) return;
-  if (target.matches('[data-research-notes]')) {
-    const record = researchRecord(target.dataset.researchNotes);
-    if (record) { record.notes = target.value; saveResearchCentre(); }
-    return;
-  }
   if (target.matches('[data-research-strategy]')) {
     const record = researchRecord(target.dataset.researchStrategy);
     if (record) { record.strategy = target.value; saveResearchCentre(); }

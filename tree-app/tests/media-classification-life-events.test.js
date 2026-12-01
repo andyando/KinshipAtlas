@@ -18,6 +18,121 @@ function evaluateSource(startMarker, endMarker, exportExpression) {
   return context.result;
 }
 
+function lifeEventHarness() {
+  const root = path.join(__dirname, '..', 'src', 'modules');
+  const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+  const constants = read('01-state.js');
+  const editor = read('11-editors.js');
+  const context = vm.createContext({});
+  vm.runInContext(constants.slice(0, constants.indexOf('  const countryFlagAliases'))
+    + read('03-gedcom-primitives.js') + read('05-gedcom-parse.js')
+    + editor.slice(editor.indexOf('  const lifeEventTypes = ['), editor.indexOf('  const lifeEventFields'))
+    + editor.slice(editor.indexOf('  function lifeEventBlockEnd('), editor.indexOf('  async function saveLifeEvent('))
+    + editor.slice(editor.indexOf('  function convertLifeEventBlock('), editor.indexOf('  function applyLifeEventConfig('))
+    + editor.slice(editor.indexOf('  function lifeEventInputError('), editor.indexOf('  async function uploadLifeEventMedia(')), context);
+  return context;
+}
+
+test('religion selections round-trip in their own event, ignoring nested citation RELI values', () => {
+  const api = lifeEventHarness();
+  const text = [
+    '0 HEAD', '0 @I1@ INDI', '1 NAME Sample /Example/', '1 EVEN',
+    '2 TYPE Religious', '2 RELI Buddhism', '2 DATE 1900', '2 SOUR @S1@',
+    '3 RELI Citation text is not the event religion', '1 BIRT', '2 DATE 1850', '0 TRLR'
+  ].join('\n');
+  const tree = api.parseGedcom(text);
+  assert.equal(tree.people.get('I1').events[0].religion, 'Buddhism');
+  assert.equal(api.parseGedcom(api.serializeGedcomRecords(tree.gedcomRecords)).people.get('I1').events[0].religion, 'Buddhism');
+  const changes = api.lifeEventTypeChangeSummary(
+    api.lifeEventConfigFor(tree.people.get('I1').events[0]), api.lifeEventConfigFor({ type: 'BIRT' })
+  );
+  assert.ok(changes.removed.includes('Religion'), 'conversion away warns that the selected religion would be removed');
+});
+
+test('person religion icons use the latest dated selection and retain ties or undated uncertainty', () => {
+  const api = lifeEventHarness();
+  const event = (religion, date = '') => ({ type: 'EVEN', detail: 'Religious', religion, date });
+  const labels = (...events) => Array.from(api.personReligions({ events }), (entry) => entry.label);
+  assert.deepEqual(labels(event('Buddhism', '1900'), event('Islam', '1901'), event('Judaism')), ['Islam']);
+  assert.deepEqual(labels(event('Buddhism', '1 JAN 1900'), event('Islam', '2 JAN 1900')), ['Islam']);
+  assert.deepEqual(labels(event('Buddhism', '1900'), event('Islam', '2 January 1901')), ['Islam']);
+  assert.deepEqual(labels(event('Buddhism', 'BEF 1900'), event('Islam', '1 JAN 1900')), ['Islam']);
+  assert.deepEqual(labels(event('Buddhism', '1900'), event('Islam', 'AFT 1900')), ['Islam']);
+  assert.deepEqual(labels(event('Buddhism', '1900'), event('Islam', '1 JUN 1900')), ['Buddhism', 'Islam']);
+  assert.deepEqual(labels(event('Buddhism', '1900'), event('Islam', '1900')), ['Buddhism', 'Islam']);
+  assert.deepEqual(labels(event('Buddhism'), event('Islam'), event('Buddhism')), ['Buddhism', 'Islam']);
+  assert.deepEqual(labels(event('Buddhism', '1900'), event('Unlisted recorded value', '1901')), []);
+  assert.deepEqual(labels({ type: 'EVEN', detail: 'Membership', religion: 'Buddhism', date: '1900' }), []);
+  assert.deepEqual(labels({ type: 'EVEN', detail: 'Religious', value: 'Buddhism', date: '1900' }), [],
+    'free text alone is never used to infer a selected religion');
+});
+
+test('individual and family event dates ignore nested and record-level citation metadata', () => {
+  const api = lifeEventHarness();
+  const text = [
+    '0 HEAD', '0 @I1@ INDI', '1 NAME Sample /Example/',
+    '1 RESI', '2 DATE 1900', '2 PLAC Example town', '2 SOUR @S1@',
+    '3 DATA', '4 DATE 1 JAN 2001', '3 PLAC Citation place',
+    '1 SOUR @S2@', '2 DATA', '3 DATE 9 NOV 2024',
+    '1 RESI', '2 PLAC Another town', '2 SOUR @S1@', '3 DATA', '4 DATE 2002',
+    '0 @I2@ INDI', '1 NAME Another /Example/',
+    '0 @F1@ FAM', '1 HUSB @I1@', '1 WIFE @I2@',
+    '1 MARR', '2 DATE 1899', '2 PLAC Example chapel',
+    '2 SOUR @S1@', '3 DATA', '4 DATE 2003',
+    '1 SOUR @S2@', '2 DATA', '3 DATE 2024',
+    '0 TRLR'
+  ].join('\n');
+  const tree = api.parseGedcom(text);
+  const events = tree.people.get('I1').events;
+  assert.deepEqual(Array.from(events, ({ date }) => date), ['1900', '']);
+  assert.equal(events[0].place, 'Example town');
+  assert.deepEqual(Array.from(events[0].sources), ['S1']);
+  assert.deepEqual(Array.from(tree.people.get('I1').sourceIds), ['S1', 'S2']);
+  assert.equal(tree.families.get('F1').marriage.date, '1899');
+  assert.equal(tree.families.get('F1').marriage.place, 'Example chapel');
+  assert.equal(api.serializeGedcomRecords(tree.gedcomRecords).replace(/\r/g, '').trim(), text);
+});
+
+test('Travel round-trips both route places and warns before departure is lost on conversion', () => {
+  const api = lifeEventHarness();
+  const text = [
+    '0 HEAD', '0 @I1@ INDI', '1 NAME Sample /Example/', '1 EVEN Passenger voyage',
+    '2 TYPE Travel', '2 DATE APR 1900', '2 _DEPARTURE Example port', '2 PLAC Sample harbour',
+    '2 SOUR @S1@', '3 TYPE Citation metadata', '3 DATA', '4 DATE 2024', '0 TRLR'
+  ].join('\n');
+  const tree = api.parseGedcom(text);
+  const event = tree.people.get('I1').events[0];
+  assert.equal(event.departure, 'Example port');
+  assert.equal(event.place, 'Sample harbour');
+  assert.equal(event.value, 'Passenger voyage');
+  assert.equal(event.date, 'APR 1900');
+  const config = api.lifeEventConfigFor(event);
+  assert.equal(config.key, 'TRAVEL', 'nested citation metadata must not change the resolved event type');
+  const reparsed = api.parseGedcom(api.serializeGedcomRecords(tree.gedcomRecords)).people.get('I1').events[0];
+  assert.equal(reparsed.departure, event.departure);
+  assert.equal(reparsed.place, event.place);
+  const residence = api.lifeEventConfigFor({ type: 'RESI' });
+  assert.ok(api.lifeEventTypeChangeSummary(config, residence).removed.includes('Place of departure'));
+  const lines = tree.gedcomRecords.find(({ tag }) => tag === 'INDI').lines;
+  const converted = Array.from(api.convertLifeEventBlock(lines, api.findLifeEventStart(lines, 0), config, residence));
+  assert.ok(!converted.some((line) => line.startsWith('2 _DEPARTURE')));
+  assert.ok(converted.includes('2 PLAC Sample harbour'));
+  assert.ok(converted.includes('2 DATE APR 1900'));
+  assert.ok(converted.includes('2 NOTE Passenger voyage'));
+  assert.ok(converted.includes('4 DATE 2024'), 'citation dates survive conversion unchanged');
+});
+
+test('Travel media validation accepts departure-only input and rejects an empty new event', () => {
+  const api = lifeEventHarness();
+  const field = (value = '') => ({ value });
+  const fields = { type: field('TRAVEL'), date: field(), place: field(), desc: field(), departure: field('Example port') };
+  api.lifeEventFields = () => fields;
+  api.state = { pendingLifeEvent: { ordinal: null } };
+  assert.equal(api.lifeEventInputError(), '');
+  fields.departure.value = ' ';
+  assert.match(api.lifeEventInputError(), /departure, arrival or details/);
+});
+
 test('large Media Library renders only the current page and keeps matching selections across pages', () => {
   const entries = Array.from({ length: 2793 }, (_, index) => {
     const path = `image-${String(index).padStart(4, '0')}.jpg`;

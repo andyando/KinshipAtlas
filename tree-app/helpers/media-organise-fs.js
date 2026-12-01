@@ -109,7 +109,7 @@ function applyPlan(mediaDir, state, plan) {
   let gedcomText = state.gedcomText;
   const moves = [];
   const renames = [];
-  for (const action of plan.actions) {
+  for (const action of [...plan.actions].sort((a, b) => Number(a.kind !== 'copy') - Number(b.kind !== 'copy'))) {
     let toPath;
     try {
       toPath = placeFile(mediaDir, action);
@@ -120,7 +120,7 @@ function applyPlan(mediaDir, state, plan) {
     moves.push({ kind: action.kind, fromPath: action.fromPath, toPath, ok: true });
     if (action.kind === 'copy') continue;
     // Every FILE line that named the file points at its new place.
-    gedcomText = core.rewriteGedcomFile(gedcomText, action.fromPath, toPath);
+    gedcomText = core.rewriteGedcomFile(gedcomText, action.fromPath, toPath, { ambiguousNames: state.ambiguousNames });
     renames.push({ from: action.fromPath, to: toPath });
   }
   const counts = { moved: 0, copied: 0, replaced: 0, archived: 0, failed: 0 };
@@ -248,6 +248,13 @@ async function applyDuplicates(mediaDir, request) {
   const keepPath = absolute(mediaDir, safeRelative(keep));
   if (!keepPath || !fs.existsSync(keepPath)) throw new Error('The file to keep is no longer in the media folder.');
   const keepHash = await hashFile(keepPath);
+  const names = new Set();
+  const ambiguousNames = new Set();
+  for (const file of listMediaFiles(mediaDir)) {
+    const name = core.mediaFileName(file.relativePath).toLocaleLowerCase();
+    if (names.has(name)) ambiguousNames.add(name);
+    names.add(name);
+  }
   const archiveRoot = `${String(request.archiveFolder || core.ARCHIVE_FOLDER).trim() || core.ARCHIVE_FOLDER}/${core.archiveStamp(new Date())}`;
   const removed = [];
   const failed = [];
@@ -256,6 +263,7 @@ async function applyDuplicates(mediaDir, request) {
     const full = relative ? absolute(mediaDir, relative) : '';
     if (!full || !fs.existsSync(full)) { failed.push({ file, error: 'The file is no longer in the media folder.' }); continue; }
     try {
+      if (path.resolve(full) === path.resolve(keepPath)) { failed.push({ file, error: 'The copy that is kept cannot be removed.' }); continue; }
       if (await hashFile(full) !== keepHash) { failed.push({ file, error: 'The file is not an exact copy of the one kept, so it was left alone.' }); continue; }
       if (action === 'archive') {
         const toRelative = `${archiveRoot}/${core.mediaFileName(relative)}`;
@@ -269,7 +277,7 @@ async function applyDuplicates(mediaDir, request) {
         if (!fs.existsSync(target)) throw new Error('The copy could not be written.');
       }
       fs.unlinkSync(full);
-      gedcomText = core.removeGedcomFileReferences(gedcomText, relative);
+      gedcomText = core.removeGedcomFileReferences(gedcomText, relative, { ambiguousNames });
       removed.push({ file: relative, action });
     } catch (error) {
       failed.push({ file, error: error.message || 'The file could not be removed.' });

@@ -480,11 +480,14 @@ const server = http.createServer((request, response) => {
     if (!relative || relative.split('/').some((segment) => !safeName(segment))) return send(response, 404, { error: 'Not found' });
     return serveMediaFile(request, response, relative, url.searchParams.get('v') || '');
   }
+  if (request.method === 'GET' && url.pathname === '/primary-data.js' && !fs.existsSync(path.join(appDir, 'primary-data.js'))) {
+    return send(response, 200, 'window.KINSHIP_PRIMARY = null;', types['.js']);
+  }
   if (request.method === 'GET') return serveFile(response, appDir, decodeURIComponent(url.pathname === '/' ? 'index.html' : url.pathname.slice(1)));
   send(response, 405, { error: 'Method not allowed' });
 });
 
 server.listen(port, '127.0.0.1', () => {
-  console.log(`Kinship Atlas helper running at http://localhost:${port}/`);
+  console.log(`Kinship Atlas helper running at http://localhost:${server.address().port}/`);
   console.log(`Saving uploaded media to: ${mediaDir}`);
 });

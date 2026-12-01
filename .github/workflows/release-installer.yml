@@ -1,4 +1,4 @@
-name: Build portable installer
+name: Build portable installers
 on:
   push:
     tags: ['v*']
@@ -32,20 +32,24 @@ jobs:
           .\tree-app\installer\build-installer.ps1
           $installer = Get-ChildItem dist\KinshipAtlas-Setup-*.exe
           .\tree-app\tests\installer.test.ps1 -Installer $installer.FullName
+          node tree-app/installer/build-linux-installers.js
+          if ($LASTEXITCODE -ne 0) { throw 'Linux installer build failed.' }
       - uses: sigstore/cosign-installer@v3
       - name: Sign and verify provenance; produce checksums
         shell: pwsh
         run: |
-          $installer = Get-ChildItem dist\KinshipAtlas-Setup-*.exe
-          if (@($installer).Count -ne 1) { throw 'Expected exactly one installer.' }
-          $bundle = "$($installer.FullName).bundle.json"
-          cosign sign-blob --yes --bundle $bundle $installer.FullName
-          if ($LASTEXITCODE -ne 0) { throw 'Sigstore signing failed.' }
+          $installers = Get-ChildItem dist -File | Where-Object Extension -in @('.exe', '.run', '.deb')
+          if (@($installers).Count -ne 3) { throw 'Expected Windows, portable Linux and Debian installers.' }
           $identity = "https://github.com/$env:GITHUB_REPOSITORY/.github/workflows/release-installer.yml@$env:GITHUB_REF"
-          cosign verify-blob --bundle $bundle --certificate-identity $identity --certificate-oidc-issuer https://token.actions.githubusercontent.com $installer.FullName
-          if ($LASTEXITCODE -ne 0) { throw 'Sigstore verification failed.' }
-          $lines = Get-ChildItem dist -File | Where-Object Name -ne 'SHA256SUMS' | Sort-Object Name | ForEach-Object { "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower())  $($_.Name)" }
-          $lines | Set-Content dist\SHA256SUMS -Encoding ascii
+          foreach ($installer in $installers) {
+            $bundle = "$($installer.FullName).bundle.json"
+            cosign sign-blob --yes --bundle $bundle $installer.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'Sigstore signing failed.' }
+            cosign verify-blob --bundle $bundle --certificate-identity $identity --certificate-oidc-issuer https://token.actions.githubusercontent.com $installer.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'Sigstore verification failed.' }
+          }
+          node tree-app/installer/write-checksums.js
+          if ($LASTEXITCODE -ne 0) { throw 'Checksum generation failed.' }
       - name: Attach artifacts to a draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -53,7 +57,7 @@ jobs:
         run: |
           $releaseJson = gh release view $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --json isDraft
           if ($LASTEXITCODE -ne 0) {
-            gh release create $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --draft --title "Kinship Atlas $($env:GITHUB_REF_NAME)" --notes "Portable Windows setup with SHA-256 checksums and Sigstore provenance. Verify before running; Sigstore is not Authenticode."
+            gh release create $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --draft --title "Kinship Atlas $($env:GITHUB_REF_NAME)" --notes "Windows and Linux installers with SHA-256 checksums and Sigstore provenance. Wait for the Linux verification job before publishing. Verify before running; Sigstore is not Authenticode."
             if ($LASTEXITCODE -ne 0) { throw 'Draft release creation failed.' }
           } else {
             $release = $releaseJson | ConvertFrom-Json
@@ -68,5 +72,27 @@ jobs:
         if: ${{ always() && hashFiles('dist/*') != '' }}
         with:
           name: portable-installer
-          path: dist/*
+          path: |
+            dist/KinshipAtlas*
+            dist/SHA256SUMS
           if-no-files-found: error
+  verify-linux:
+    needs: installer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable-installer
+          path: dist
+      - name: Verify native Linux upgrades and preference preservation
+        shell: bash
+        run: |
+          version=$(node -e "const fs=require('node:fs'),vm=require('node:vm'),c={window:{}};vm.runInNewContext(fs.readFileSync('tree-app/version.js','utf8'),c);console.log(c.window.KINSHIP_VERSION.releases[0].version)")
+          node --test tree-app/tests/installer-files.test.js
+          KINSHIP_LINUX_RUN="$PWD/dist/KinshipAtlas-Setup-$version-linux-x64.run" \
+          KINSHIP_LINUX_DEB="$PWD/dist/KinshipAtlas-$version-linux-amd64.deb" \
+          node --test tree-app/tests/linux-installer.test.cjs

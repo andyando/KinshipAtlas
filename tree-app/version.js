@@ -7,6 +7,79 @@
 window.KINSHIP_VERSION = {
   releases: [
     {
+      version: '1.29.0',
+      date: '2026-12-01',
+      changes: [
+        'The Research Centre Workspace and Person Record now share the same editable Research Journal and Hypotheses. Changes made in either view appear in both.',
+        'Existing Workspace notes are preserved as labelled journal entries, without inventing a research date. Failed saves keep the previous notes and show an error.',
+        'Includes updated Windows and Linux installers that preserve selections, defaults, GEDCOMs and media when updating an existing application folder.'
+      ]
+    },
+    {
+      version: '1.28.1',
+      date: '2026-12-01',
+      changes: [
+        'Updated the Windows installer and added Linux x86-64 portable and Debian installers with a bundled Node.js runtime. Install over your chosen existing app folder without replacing selections, defaults, GEDCOMs or media.',
+        'Installer packages now include the public-records and offline historical-gazetteer scripts. The Linux launcher opens the local app in your browser and remembers the chosen writable application folder when launched through the Debian package.'
+      ]
+    },
+    {
+      version: '1.28.0',
+      date: '2026-12-01',
+      changes: [
+        'Added Travel life events with date, place of departure, place of arrival and details. Travel records keep their route in the GEDCOM and show both places in the person record.',
+        'Award/Certificate/Honour/Medal now uses a trophy SVG, Travel uses a ship and Military uses a ribbon-and-medal SVG.',
+        'Fixed source-citation dates overwriting the displayed life-event date after saving. Event date edits now remain visible, while the separate citation dates are kept unchanged.'
+      ]
+    },
+    {
+      version: '1.27.0',
+      date: '2026-12-01',
+      changes: [
+        'The attachment classification review now includes small image previews and always leaves Portrait-classified attachments out of its suggestions.',
+        'Edit life event now shows its Delete life event button, with a second-click confirmation. Deletion removes the event from the GEDCOM while keeping source records, media files and family relationships.',
+        'Religious life events now offer a Religion dropdown, stored on the event in the GEDCOM. The person record displays the matching SVG symbol beside gender for the latest dated selection; tied or undated choices are shown together when no unique latest selection can be established.'
+      ]
+    },
+    {
+      version: '1.26.0',
+      date: '2026-12-01',
+      changes: [
+        'GEDCOM import now recognises equivalent full birth-date formats and requires review for identical or similar/sounds-like first names and surnames with the same birth year. About and Abt. do not change the compared year; original dates are kept for review.',
+        'For every possible match, choose an existing person, import a separate person or skip. Import is blocked until every choice is made, family links and counts update with those choices, and merging extra details remains optional.',
+        'Added Membership as a life event and an attachment classification, including a Membership keyword classification rule.'
+      ]
+    },
+    {
+      version: '1.25.2',
+      date: '2026-12-01',
+      changes: [
+        'Text and HTML attachment previews now read the actual helper-served file instead of an empty index placeholder. Read failures are shown explicitly, and Locate file uses the local helper to reveal the resolved attachment.',
+        'Renamed the Welcome panel to Favourites & Notable Events.',
+        'Renamed Tree Repair to GEDCOM Maintenance and moved it above Media Maintenance. Media Library now sits under Media Maintenance, and Import New GEDCOM records moved from the Settings root into GEDCOM Maintenance.'
+      ]
+    },
+    {
+      version: '1.25.1',
+      date: '2026-12-01',
+      changes: [
+        'Fixed duplicate deletion in person folders containing square brackets, and kept removal errors visible. Media used by card images or life events remains protected.',
+        'Attachment classification controls now fit within each thumbnail without overlapping the profile-image button.',
+        'Media Validation ignores the tree file and discovers new attachments in person subfolders, including files added since the app opened.',
+        'Organise media files now prefers existing linked person folders over newly generated names, avoids guessing between ambiguous files and preserves links and separate files when folders are consolidated.'
+      ]
+    },
+    {
+      version: '1.25.0',
+      date: '2026-12-01',
+      changes: [
+        'Fixed Find duplicate images failing with a folder error when duplicate groups were found.',
+        'Media Validation now offers Delete link for each missing file or invalid path, and Delete all broken links for the full results. Removal requires confirmation, rechecks the media folder, removes only the broken GEDCOM file references and saves through the normal GEDCOM workflow; files on disk are kept.',
+        'Find Media/Attachment Classifications now shows only suggestions that differ from the current classification.',
+        'Empty Orphan records and Remove duplicate relationships results now appear in a bold, coloured result box.'
+      ]
+    },
+    {
       version: '1.24.0',
       date: '2026-12-01',
       changes: [

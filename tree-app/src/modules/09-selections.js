@@ -597,7 +597,7 @@
 
   // Removes matching FILE lines and OBJE pointers within lines[from, to); returns the number removed.
   // An embedded OBJE left with no other files is removed whole so no empty OBJE remains.
-  function removeMediaReferences(lines, from, to, fileMatches, pointerMatches) {
+  function removeMediaReferences(lines, from, to, fileMatches, pointerMatches, limit = Infinity) {
     const blockEnd = (start, level) => {
       let end = start + 1;
       while (end < lines.length) {
@@ -612,7 +612,7 @@
       const field = parseGedcomField(lines[index]);
       if (field?.tag !== 'FILE' && field?.tag !== 'OBJE') continue;
       const pointer = field.tag === 'OBJE' ? splitXref(field.value) : '';
-      if (field.tag === 'OBJE' ? !(pointer && pointerMatches(pointer)) : !fileMatches(field.value)) continue;
+      if (field.tag === 'OBJE' ? !(pointer && pointerMatches(pointer)) : !fileMatches(field.value, index)) continue;
       let start = index;
       let end = blockEnd(index, field.level);
       if (field.tag === 'FILE') {
@@ -625,9 +625,9 @@
         const parent = parentIndex >= from ? parseGedcomField(lines[parentIndex]) : null;
         if (parent?.tag === 'OBJE' && parent.level === field.level - 1 && !splitXref(parent.value)) {
           const parentEnd = blockEnd(parentIndex, parent.level);
-          const otherFile = lines.slice(parentIndex + 1, parentEnd).some((line) => {
+          const otherFile = lines.slice(parentIndex + 1, parentEnd).some((line, offset) => {
             const sibling = parseGedcomField(line);
-            return sibling?.tag === 'FILE' && sibling.level === field.level && !fileMatches(sibling.value);
+            return sibling?.tag === 'FILE' && sibling.level === field.level && !fileMatches(sibling.value, parentIndex + 1 + offset);
           });
           if (!otherFile) { start = parentIndex; end = parentEnd; }
         }
@@ -636,6 +636,7 @@
       to -= end - start;
       index = start - 1;
       removed += 1;
+      if (removed >= limit) break;
     }
     return removed;
   }

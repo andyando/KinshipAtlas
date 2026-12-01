@@ -21,7 +21,7 @@ const mediaClassificationStorageKey = 'kinship-atlas:media-classification-rules:
 // Classifications a rule may target. These ids match mediaTypeOptions exactly.
 const mediaClassificationIds = [
   'birth', 'building-house', 'census', 'certificate', 'death', 'directory', 'document',
-  'electoral-roll', 'family-photo', 'letter', 'map-plan', 'military-records', 'newspaper',
+  'electoral-roll', 'family-photo', 'letter', 'map-plan', 'membership', 'military-records', 'newspaper',
   'other', 'petition', 'portrait', 'travel', 'wedding', 'will-probate'
 ];
 
@@ -52,6 +52,7 @@ const defaultMediaClassificationRules = [
   { id: 'medal', keyword: 'medal', classification: 'certificate', priority: 85, enabled: true, description: 'A medal is an award.' },
   { id: 'award', keyword: 'award', classification: 'certificate', priority: 80, enabled: true, description: 'Award or honour.' },
   { id: 'certificate', keyword: 'certificate', classification: 'certificate', priority: 60, enabled: true, description: 'Generic certificate.' },
+  { id: 'membership', keyword: 'membership', classification: 'membership', priority: 90, enabled: true, description: 'Membership record or certificate.' },
   { id: 'newspaper', keyword: 'newspaper', classification: 'newspaper', priority: 70, enabled: true, description: 'Newspaper page or cutting.' },
   { id: 'letter', keyword: 'letter', classification: 'letter', priority: 70, enabled: true, description: 'Correspondence.' },
   { id: 'portrait', keyword: 'portrait', classification: 'portrait', priority: 85, enabled: true, description: 'Studio or formal portrait.' },

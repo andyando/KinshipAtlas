@@ -10,9 +10,9 @@
 //   broken   a reference that resolves to no file in the folder (a FILE line
 //            the app's own media resolver cannot open)
 //
-// The scan only reads. Nothing here edits the tree, so the same report can be
-// produced from the maintenance workspace and from anywhere else that calls
-// window.KinshipMediaValidation.scan().
+// The path check only reads; scanning also adopts new person-folder attachments.
+// Confirmed cleanup removes the reported FILE references
+// through the usual GEDCOM save path; it never deletes files on disk.
 
 const mediaValidationKinds = {
   missing: { label: 'Missing files', description: 'Recorded in the GEDCOM and a supported attachment type, but not found in the media folder.', icon: 'folder' },
@@ -35,7 +35,8 @@ function mediaValidationElements() {
     list: dialog.querySelector('#mediaValidationList'),
     status: dialog.querySelector('#mediaValidationStatus'),
     count: dialog.querySelector('#mediaValidationCount'),
-    scan: dialog.querySelector('#mediaValidationScanButton')
+    scan: dialog.querySelector('#mediaValidationScanButton'),
+    deleteAll: dialog.querySelector('#mediaValidationDeleteAllButton')
   };
 }
 
@@ -81,60 +82,53 @@ function mediaValidationKnownNames() {
   return names;
 }
 
-// Every media path the tree references: person attachments, life event media
-// on people and families, and paths held by "0 @X@ OBJE" records that a
-// pointer refers to. Each finding names the person (or family) it affects and
-// the life event it sits in, so it can be opened.
+// One reference per actual FILE line, including empty paths and shared media
+// records. Keeping its location lets cleanup remove only the reported link.
 function mediaValidationReferences() {
   const references = [];
-  // The same path is often reached twice: once as a person's attachment and
-  // once as the FILE line inside their life event. The event is the more useful
-  // label, so it replaces the plain attachment rather than doubling the row.
-  const byKey = new Map();
-  const push = (path, owner, recordId, event) => {
-    if (!path) return;
-    const key = `${recordId}\u0000${normalizeMediaPath(path)}`;
-    const existing = byKey.get(key);
-    if (existing && !(event && !existing.event)) return;
-    byKey.set(key, { path, recordId, owner, event: event || '' });
-  };
-  for (const person of state.people.values()) {
-    for (const path of mediaPathsForPerson(person.id)) push(path, person.name, person.id, '');
-  }
-  // FILE lines inside a life event, which mediaPathsForPerson may not carry
-  // (a census scan, a wedding photo) and which name their event.
-  for (const record of state.gedcomRecords) {
-    if (record.tag !== 'INDI' && record.tag !== 'FAM') continue;
-    const person = record.tag === 'INDI' ? state.people.get(record.xref) : null;
+  const recordPeople = (record) => {
+    if (record.tag === 'INDI') return state.people.has(record.xref) ? [record.xref] : [];
     const family = record.tag === 'FAM' ? state.families.get(record.xref) : null;
-    const owner = person ? person.name : family ? `Family ${[family.husbandId, family.wifeId].filter(Boolean).map((id) => state.people.get(id)?.name || `@${id}@`).join(' & ') || `@${record.xref}@`}` : `@${record.xref}@`;
-    const recordId = record.tag === 'INDI' ? record.xref : family?.husbandId || family?.wifeId || '';
+    return family ? [...new Set([family.husbandId, family.wifeId, ...(family.childIds || [])].filter((id) => state.people.has(id)))] : [];
+  };
+  const objectPeople = new Map();
+  for (const record of state.gedcomRecords) {
+    const ids = recordPeople(record);
+    for (const line of record.lines) {
+      const field = parseGedcomField(line);
+      if (field?.tag !== 'OBJE') continue;
+      const pointer = splitXref(field.value);
+      if (!pointer) continue;
+      if (!objectPeople.has(pointer)) objectPeople.set(pointer, new Set());
+      for (const id of ids) objectPeople.get(pointer).add(id);
+    }
+  }
+  for (const record of state.gedcomRecords) {
+    if (record.tag === 'HEAD') continue;
+    const people = new Set(recordPeople(record));
+    if (record.tag === 'OBJE') {
+      for (const id of objectPeople.get(record.xref) || []) people.add(id);
+    }
+    const personIds = [...people];
+    const names = personIds.map((id) => state.people.get(id).name).join(', ');
+    const owner = record.tag === 'OBJE'
+      ? `Media @${record.xref}@${names ? ` · ${names}` : ''}`
+      : names || `${record.tag} @${record.xref || ''}@`;
     let event = '';
-    for (const line of record.lines || []) {
+    for (let lineIndex = 1; lineIndex < record.lines.length; lineIndex += 1) {
+      const line = record.lines[lineIndex];
       const field = parseGedcomField(line);
       if (!field) continue;
       if (field.level === 1) event = eventTags.has(field.tag) ? field.tag : '';
-      if (field.tag !== 'FILE' || !field.value.trim()) continue;
-      push(field.value.trim(), owner, recordId, event);
+      if (field.tag !== 'FILE') continue;
+      if (mediaOrganiseHelpers().isGedcomFileReference(field.value)) continue;
+      references.push({
+        path: field.value.trim(), owner, recordId: personIds[0] || '', personIds,
+        event, gedcomRecord: record, lineIndex, line
+      });
     }
   }
-  // A top-level OBJE record holds the FILE paths its pointers stand for.
-  const objectFiles = mediaRecordFiles(state.gedcomRecords);
-  if (objectFiles.size) {
-    for (const record of state.gedcomRecords) {
-      if (record.tag !== 'INDI') continue;
-      const person = state.people.get(record.xref);
-      if (!person) continue;
-      for (const line of record.lines || []) {
-        const field = parseGedcomField(line);
-        if (field?.tag !== 'OBJE') continue;
-        const pointer = splitXref(field.value);
-        if (!pointer) continue;
-        for (const path of objectFiles.get(pointer) || []) push(path, person.name, person.id, '');
-      }
-    }
-  }
-  return [...byKey.values()];
+  return references;
 }
 
 // The scan itself: read-only, and usable without the dialog. A recorded path is
@@ -201,6 +195,7 @@ function renderMediaValidation() {
   const filter = normalizeDirectoryName(ui.search.value.trim());
   const counts = { missing: 0, invalid: 0, unsupported: 0, broken: 0 };
   for (const finding of mediaValidationFindings) counts[finding.kind] += 1;
+  ui.deleteAll.disabled = mediaValidationBusy || !(counts.missing + counts.invalid);
   const findings = filter
     ? mediaValidationFindings.filter((finding) => normalizeDirectoryName(`${finding.path} ${finding.owner}`).includes(filter))
     : mediaValidationFindings;
@@ -271,6 +266,7 @@ function mediaValidationRow(finding) {
   open.className = 'dialog-button dialog-button-quiet media-validation-open';
   open.type = 'button';
   open.textContent = 'Open person';
+  open.dataset.mediaValidationPerson = finding.reference.recordId;
   open.disabled = !state.people.has(finding.reference.recordId);
   open.addEventListener('click', () => {
     const id = finding.reference.recordId;
@@ -278,13 +274,107 @@ function mediaValidationRow(finding) {
     setTreeMaintenanceMode(false);
     setFocus(id, true);
   });
-  row.append(file, where, path, detail, open);
+  const actions = document.createElement('span');
+  actions.className = 'media-validation-actions';
+  actions.append(open);
+  if (finding.kind === 'missing' || finding.kind === 'invalid') {
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'dialog-button dialog-button-danger';
+    remove.textContent = 'Delete link';
+    remove.disabled = mediaValidationBusy;
+    remove.addEventListener('click', () => deleteMediaValidationLinks([finding]));
+    actions.append(remove);
+  }
+  row.append(file, where, path, detail, actions);
   return row;
+}
+
+function removeMediaValidationLinks(findings) {
+  const current = scanMediaValidation().findings;
+  const targets = findings.filter((finding) => finding.kind === 'missing' || finding.kind === 'invalid');
+  if (!targets.length) throw new Error('No missing-file or invalid-path links were selected.');
+  const records = new Map();
+  for (const finding of targets) {
+    const reference = finding.reference;
+    if (!current.some((item) => (item.kind === 'missing' || item.kind === 'invalid')
+      && item.reference.gedcomRecord === reference.gedcomRecord
+      && item.reference.lineIndex === reference.lineIndex && item.reference.line === reference.line)) {
+      throw new Error('The tree or media folder has changed. Scan media again before deleting links.');
+    }
+    if (!records.has(reference.gedcomRecord)) records.set(reference.gedcomRecord, new Set());
+    records.get(reference.gedcomRecord).add(reference.lineIndex);
+  }
+  let removed = 0;
+  for (const [record, indices] of records) {
+    for (const index of [...indices].sort((a, b) => b - a)) {
+      removed += removeMediaReferences(record.lines, 1, record.lines.length, (value, lineIndex) => lineIndex === index, () => false, 1);
+    }
+  }
+  const emptyObjects = new Set([...records.keys()].filter((record) => record.tag === 'OBJE'
+    && !record.lines.some((line) => parseGedcomField(line)?.tag === 'FILE')).map((record) => record.xref));
+  if (emptyObjects.size) {
+    for (const record of state.gedcomRecords) {
+      removeMediaReferences(record.lines, 1, record.lines.length, () => false, (pointer) => emptyObjects.has(pointer));
+    }
+    state.gedcomRecords = state.gedcomRecords.filter((record) => !(record.tag === 'OBJE' && emptyObjects.has(record.xref)));
+  }
+  // Saved extra links must not resurrect a reference removed from the GEDCOM.
+  // Keep the extra link if another GEDCOM occurrence still uses the same path.
+  const parsed = parseGedcom(serializeGedcomRecords(state.gedcomRecords));
+  let additionalChanged = false;
+  for (const finding of targets) {
+    const key = normalizeMediaPath(finding.path);
+    for (const id of finding.reference.personIds) {
+      if (parsed.people.get(id)?.mediaPaths.some((path) => normalizeMediaPath(path) === key)) continue;
+      const paths = state.additionalMedia.get(id);
+      if (!paths) continue;
+      const kept = paths.filter((path) => normalizeMediaPath(path) !== key);
+      if (kept.length === paths.length) continue;
+      if (kept.length) state.additionalMedia.set(id, kept);
+      else state.additionalMedia.delete(id);
+      additionalChanged = true;
+    }
+  }
+  reparseGedcomRecords();
+  markGedcomDirty();
+  if (additionalChanged) saveAdditionalMedia();
+  savePrimaryMedia();
+  render();
+  return removed;
+}
+
+async function deleteMediaValidationLinks(findings = mediaValidationFindings) {
+  if (mediaValidationBusy) return;
+  const targets = findings.filter((finding) => finding.kind === 'missing' || finding.kind === 'invalid');
+  if (!targets.length) { showToast('No missing-file or invalid-path links to delete.'); return; }
+  if (!window.confirm(`Delete ${targets.length} broken file link${targets.length === 1 ? '' : 's'} from the GEDCOM?\n\nOnly the listed missing-file and invalid-path references are removed. A shared media reference affects everyone using it. Files on disk, unsupported types and unchecked links are kept. The GEDCOM is saved afterwards.`)) return;
+  mediaValidationBusy = true;
+  setMediaValidationBusy(true, 'Deleting broken links…');
+  try {
+    if (state.mediaDirectoryHandle || state.mediaHelper) await refreshMediaFolderForScan();
+    const removed = removeMediaValidationLinks(targets);
+    const saved = await saveGedcomFile({ interactive: true });
+    showToast(saved
+      ? `Removed ${removed} broken file link${removed === 1 ? '' : 's'} and saved the GEDCOM. Files on disk were kept.`
+      : `Removed ${removed} broken file link${removed === 1 ? '' : 's'} in this tab, but the GEDCOM is not saved. Use Save to GEDCOM to keep the changes.`);
+  } catch (error) {
+    console.error('Media link deletion failed:', error);
+    showToast(`Media links could not be deleted or saved: ${error.message || error}`);
+  } finally {
+    mediaValidationBusy = false;
+    setMediaValidationBusy(false);
+    await runMediaValidation();
+  }
 }
 
 function setMediaValidationBusy(on, text = 'Checking media paths…') {
   const ui = mediaValidationElements();
   ui.scan.disabled = Boolean(on);
+  ui.deleteAll.disabled = Boolean(on) || !mediaValidationFindings.some((finding) => finding.kind === 'missing' || finding.kind === 'invalid');
+  for (const button of ui.list.querySelectorAll('button')) {
+    button.disabled = Boolean(on) || (button.classList.contains('media-validation-open') && !state.people.has(button.dataset.mediaValidationPerson));
+  }
   ui.dialog.setAttribute('aria-busy', on ? 'true' : 'false');
   ui.list.classList.toggle('is-busy', Boolean(on));
   if (!on) {
@@ -301,15 +391,17 @@ async function runMediaValidation() {
   const ui = mediaValidationElements();
   if (mediaValidationBusy) return;
   mediaValidationBusy = true;
+  mediaValidationSummaryText = '';
   setButtonContent(ui.scan, 'scanFace', 'Scanning…');
   setMediaValidationBusy(true);
   try {
     // Let the spinner paint before the synchronous scan runs.
     await new Promise((resolve) => setTimeout(resolve, 0));
+    if (state.mediaDirectoryHandle || state.mediaHelper) await refreshMediaFolderForScan();
+    const adopted = await adoptMediaInPersonFolders({ refresh: false });
     const result = scanMediaValidation();
     mediaValidationFindings = result.findings;
     const total = result.counts.total;
-    ui.summary.textContent = !result.linked
     const parts = [
       result.counts.missing ? `${result.counts.missing.toLocaleString()} missing file${result.counts.missing === 1 ? '' : 's'}` : '',
       result.counts.invalid ? `${result.counts.invalid.toLocaleString()} invalid path${result.counts.invalid === 1 ? '' : 's'}` : '',
@@ -325,6 +417,7 @@ async function runMediaValidation() {
       ? `Checked against ${treeMaintenanceMediaEntries().size.toLocaleString()} file${treeMaintenanceMediaEntries().size === 1 ? '' : 's'} in the media folder.`
       : '';
     mediaValidationSummaryText = ui.status.textContent;
+    if (adopted) mediaValidationSummaryText += ` Added ${adopted} new attachment${adopted === 1 ? '' : 's'} from person folders.`;
     renderMediaValidation();
     // Only real problems feed the workspace card: an unsupported type is not
     // something the user can fix here.
@@ -334,6 +427,7 @@ async function runMediaValidation() {
     ui.summary.textContent = error?.message || 'The media paths could not be checked.';
     ui.list.replaceChildren();
     ui.summaryBox.hidden = true;
+    ui.deleteAll.disabled = true;
     treeMaintenanceStats.mediaValidation = null;
   } finally {
     mediaValidationBusy = false;
@@ -361,6 +455,7 @@ function openMediaValidationDialog() {
   if (!state.people.size) ui.summary.textContent = 'Open a GEDCOM first.';
   setButtonContent(ui.scan, 'scanFace', 'Scan media');
   ui.scan.disabled = false;
+  ui.deleteAll.disabled = true;
   showModalFocused(ui.dialog);
 }
 
@@ -374,5 +469,6 @@ const mediaValidationDialog = document.querySelector('#mediaValidationDialog');
 if (mediaValidationDialog) {
   mediaValidationDialog.querySelector('#closeMediaValidation').addEventListener('click', () => mediaValidationDialog.close());
   mediaValidationDialog.querySelector('#mediaValidationScanButton').addEventListener('click', runMediaValidation);
+  mediaValidationDialog.querySelector('#mediaValidationDeleteAllButton').addEventListener('click', () => deleteMediaValidationLinks());
   mediaValidationDialog.querySelector('#mediaValidationSearch').addEventListener('input', renderMediaValidation);
 }

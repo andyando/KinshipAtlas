@@ -91,11 +91,17 @@ let attachmentPreviewCurrent = null;
 // the tab.
 async function attachmentPreviewText(file) {
   if (!file) return '';
-  if (file.size > attachmentPreviewMaxText) {
-    const slice = file.slice(0, attachmentPreviewMaxText);
+  let content = file;
+  if (file.kinshipUrl) {
+    const response = await fetch(mediaUrl(file));
+    if (!response.ok) throw new Error(`The attachment could not be read (HTTP ${response.status}).`);
+    content = await response.blob();
+  }
+  if (content.size > attachmentPreviewMaxText) {
+    const slice = content.slice(0, attachmentPreviewMaxText);
     return `${await slice.text()}\n\n[Preview truncated at 2 MB. Open the file to read the rest.]`;
   }
-  return file.text();
+  return content.text();
 }
 
 // Shows one attachment. `file` may be null for a recorded path whose file is
@@ -103,7 +109,8 @@ async function attachmentPreviewText(file) {
 async function openAttachmentPreview({ file, path, name, people = [], event = '' }) {
   const ui = attachmentPreviewElements();
   if (!ui) return;
-  attachmentPreviewCurrent = { file, path, name };
+  const current = { file, path, name };
+  attachmentPreviewCurrent = current;
   const displayName = name || file?.name || String(path || '').split(/[\\/]/).pop() || 'Attachment';
   const kind = attachmentKind(displayName);
   ui.title.textContent = displayName;
@@ -118,20 +125,45 @@ async function openAttachmentPreview({ file, path, name, people = [], event = ''
   ui.locate.dataset.attachmentPath = path || '';
   ui.external.hidden = !file;
   ui.external.dataset.attachmentExternal = '';
+  ui.external.onclick = () => {
+    if (!file) return;
+    const opened = window.open(mediaUrl(file), '_blank', 'noopener');
+    if (!opened) showToast('The browser blocked the new tab. Allow pop-ups for this page and try again.');
+  };
+  ui.locate.onclick = () => {
+    if (!path) return;
+    if (file) revealMediaInExplorer(path);
+    else openMediaFolderInTab(path);
+  };
+  if (!ui.dialog.open) showModalFocused(ui.dialog);
 
-  if (!file) {
+  let source = '';
+  let readError = '';
+  if (file && (kind === 'text' || kind === 'html')) {
+    ui.body.append(attachmentPreviewMessage('Loading attachment...'));
+    try {
+      source = await attachmentPreviewText(file);
+    } catch (error) {
+      console.error('Attachment preview failed:', error);
+      readError = `This attachment could not be read. ${error.message || error} Try Open in a new tab or Locate file.`;
+    }
+    if (attachmentPreviewCurrent !== current || !ui.dialog.open) return;
+    ui.body.replaceChildren();
+  }
+
+  if (readError) {
+    ui.body.append(attachmentPreviewMessage(readError));
+  } else if (!file) {
     ui.body.append(attachmentPreviewMessage(
       `This file is recorded in the GEDCOM but was not found in the media folder. Link the folder that holds "${displayName}", or run Media Validation to see where it is expected.`
     ));
   } else if (kind === 'text') {
-    const text = await attachmentPreviewText(file);
     const pre = document.createElement('pre');
     pre.className = 'attachment-preview-text';
     // textContent, never innerHTML: a .txt file is data, not markup.
-    pre.textContent = text || '(This file is empty.)';
+    pre.textContent = source || '(This file is empty.)';
     ui.body.append(pre);
   } else if (kind === 'html') {
-    const source = await attachmentPreviewText(file);
     const frame = document.createElement('iframe');
     frame.className = 'attachment-preview-html';
     frame.setAttribute('title', `Preview of ${displayName}`);
@@ -162,16 +194,6 @@ async function openAttachmentPreview({ file, path, name, people = [], event = ''
   } else {
     ui.body.append(attachmentPreviewCard(displayName, 'This file type is not supported yet, so it cannot be previewed here.'));
   }
-
-  ui.external.onclick = () => {
-    if (!file) return;
-    const opened = window.open(mediaUrl(file), '_blank', 'noopener');
-    if (!opened) showToast('The browser blocked the new tab. Allow pop-ups for this page and try again.');
-  };
-  ui.locate.onclick = () => {
-    if (path) openMediaFolderInTab(path);
-  };
-  if (!ui.dialog.open) showModalFocused(ui.dialog);
 }
 
 function attachmentPreviewMessage(text) {

@@ -618,14 +618,16 @@
   elements.updateAppButton.addEventListener('click', checkApplicationUpdates);
 
   const gedcomImport = {
-    button: document.querySelector('#importGedcomButton'), input: document.querySelector('#importGedcomInput'),
+    input: document.querySelector('#importGedcomInput'),
     dialog: document.querySelector('#importGedcomDialog'), title: document.querySelector('#importGedcomTitle'),
     file: document.querySelector('#importGedcomFile'), message: document.querySelector('#importGedcomMessage'),
     stats: document.querySelector('#importGedcomStats'), peopleSection: document.querySelector('#importGedcomPeopleSection'),
     people: document.querySelector('#importGedcomPeople'), hint: document.querySelector('#importGedcomHint'),
     confirm: document.querySelector('#confirmGedcomImport'), cancel: document.querySelector('#cancelGedcomImport'),
     mergeSection: document.querySelector('#importGedcomMergeSection'), merges: document.querySelector('#importGedcomMerges'),
-    mergeAll: document.querySelector('#importGedcomMergeAll'), mergeTotal: document.querySelector('#importGedcomMergeTotal')
+    mergeAll: document.querySelector('#importGedcomMergeAll'), mergeTotal: document.querySelector('#importGedcomMergeTotal'),
+    reviewSection: document.querySelector('#importGedcomReviewSection'), reviews: document.querySelector('#importGedcomReviews'),
+    reviewTotal: document.querySelector('#importGedcomReviewTotal')
   };
   let pendingGedcomImport = null;
   const countLabel = (count, one, many) => `${count.toLocaleString()} ${count === 1 ? one : many}`;
@@ -639,11 +641,15 @@
   }
 
   function renderGedcomImportMerges(plan) {
+    const previous = new Map([...gedcomImport.merges.children].map((row) => [row.dataset.importMergeKey, row]));
     gedcomImport.merges.replaceChildren(...plan.merges.map((merge) => {
+      const key = JSON.stringify([merge.incomingId, merge.existingId]);
+      if (previous.has(key)) return previous.get(key);
       const incomingPerson = plan.incoming.people.get(merge.incomingId);
       const existingPerson = state.people.get(merge.existingId);
       const item = document.createElement('li');
       item.className = 'import-merge-row';
+      item.dataset.importMergeKey = key;
       const choice = document.createElement('label');
       choice.className = 'import-merge-choice';
       const box = document.createElement('input');
@@ -698,6 +704,36 @@
     return plan.merges.filter((merge) => ids.has(merge.incomingId));
   }
 
+  function renderGedcomImportReviews(plan) {
+    gedcomImport.reviewSection.hidden = !plan.reviews.length;
+    gedcomImport.reviews.replaceChildren(...plan.reviews.map((review) => {
+      const person = plan.incoming.people.get(review.incomingId);
+      const row = document.createElement('li');
+      row.className = 'import-merge-row';
+      const label = document.createElement('label');
+      label.className = 'import-review-choice';
+      const name = document.createElement('strong');
+      name.textContent = `${person.name} · b. ${birthDateOf(person)} · file @${person.id}@`;
+      const select = document.createElement('select');
+      select.dataset.importReview = person.id;
+      select.setAttribute('aria-label', `Review possible matches for ${person.name}, file @${person.id}@`);
+      select.add(new Option('Choose how to handle this person...', ''));
+      for (const match of review.matches) {
+        const existing = state.people.get(match.existingId);
+        const place = existing.events.find((event) => event.type === 'BIRT')?.place || '';
+        select.add(new Option(`Link to ${existing.name} · b. ${birthDateOf(existing)}${place ? ` · ${place}` : ''} · tree @${existing.id}@`, `match:${existing.id}`));
+      }
+      select.add(new Option('Import as a separate person (only if related)', 'new'));
+      select.add(new Option('Skip this person', 'skip'));
+      label.append(name, select);
+      const reason = document.createElement('p');
+      reason.className = 'dialog-hint';
+      reason.textContent = [...new Set(review.matches.map((match) => match.reason))].join(' ');
+      row.append(label, reason);
+      return row;
+    }));
+  }
+
   function syncGedcomImportConfirm() {
     const plan = pendingGedcomImport;
     if (!plan) return;
@@ -706,8 +742,9 @@
     const parts = [];
     if (plan.importIds.size) parts.push(`Import ${countLabel(plan.importIds.size, 'person', 'people')}`);
     if (chosen.length) parts.push(`${parts.length ? 'merge' : 'Merge'} ${countLabel(chosen.length, 'person', 'people')}`);
-    gedcomImport.confirm.textContent = parts.length ? `${parts.join(', ')} & save` : 'Choose people to merge';
-    gedcomImport.confirm.disabled = !parts.length;
+    gedcomImport.confirm.textContent = plan.unresolved ? `Review ${countLabel(plan.unresolved, 'possible match', 'possible matches')} first`
+      : parts.length ? `${parts.join(', ')} & save` : 'Nothing selected to import or merge';
+    gedcomImport.confirm.disabled = Boolean(plan.unresolved) || !parts.length;
     gedcomImport.mergeAll.checked = plan.merges.length > 0 && chosen.length === plan.merges.length;
     gedcomImport.mergeAll.indeterminate = chosen.length > 0 && chosen.length < plan.merges.length;
     gedcomImport.mergeTotal.textContent = chosen.length
@@ -715,14 +752,18 @@
       : 'No matching people selected; their records will not be changed.';
   }
 
-  function showGedcomImportPreview(fileName, plan) {
-    const canImport = plan.importIds.size > 0 || plan.merges.length > 0;
-    pendingGedcomImport = canImport ? plan : null;
-    gedcomImport.file.textContent = fileName;
+  function renderGedcomImportPreview(plan) {
+    const canImport = plan.importIds.size > 0 || plan.merges.length > 0 || plan.reviews.length > 0;
+    gedcomImport.reviewTotal.textContent = plan.unresolved
+      ? `${countLabel(plan.unresolved, 'possible match still needs', 'possible matches still need')} a choice. Importing is disabled until every match is reviewed.`
+      : 'Every possible match has a choice. Check the final people-to-add and optional merge lists below before saving.';
     const mergeText = plan.merges.length
       ? `${countLabel(plan.merges.length, 'person', 'people')} already in your tree ${plan.merges.length === 1 ? 'has' : 'have'} extra details in this file that you can merge.`
       : '';
-    if (plan.importIds.size) {
+    if (plan.unresolved) {
+      gedcomImport.title.textContent = 'Review possible matches before importing';
+      gedcomImport.message.textContent = 'Same-year and similar-name records are not automatically treated as new people. Link each to an existing person, explicitly import a separate person, or skip it. The import counts and family links update as you choose.';
+    } else if (plan.importIds.size) {
       gedcomImport.title.textContent = 'Import new GEDCOM records';
       gedcomImport.message.textContent = `${countLabel(plan.importIds.size, 'new person', 'new people')} related to your current family tree will be added.${mergeText ? ` ${mergeText}` : ''}`;
     } else if (plan.merges.length) {
@@ -730,7 +771,7 @@
       gedcomImport.message.textContent = `There is nobody new to add, but ${mergeText.charAt(0).toLocaleLowerCase()}${mergeText.slice(1)}`;
     } else if (!plan.newPeople && plan.anchors.size) {
       gedcomImport.title.textContent = 'Nothing new to import';
-      gedcomImport.message.textContent = 'Everyone in this file who has a birth date is already in your current family tree, and the file has no extra details for them, so there is nothing to add.';
+      gedcomImport.message.textContent = 'No new related people are selected, and the matched records have no extra details to add. Skipped records and records without a usable birth year are not imported.';
     } else {
       gedcomImport.title.textContent = 'No related people found';
       gedcomImport.message.textContent = 'The imported file does not have any people related to your current family tree, so nothing was imported. To open this file on its own, use the "Start Again" menu option instead.';
@@ -738,11 +779,13 @@
     const rows = [
       ['People in the file', plan.total, true],
       ['New and related to this tree (will be added)', plan.importIds.size, plan.importIds.size > 0],
-      ['Already in this tree (same first name, last name and birth date)', plan.alreadyInTree, false],
+      ['Matched to this tree (exact matches or links you approved)', plan.alreadyInTree, false],
       ['Already in this tree, with extra details that can be merged', plan.merges.length, false],
-      ['Match more than one person in this tree (cannot be merged)', plan.ambiguous || 0, false],
+      ['Possible match groups identified', plan.reviews.length, false],
+      ['Possible matches still awaiting a choice', plan.unresolved, false],
+      ['Skipped by your review choices (not imported)', plan.skipped, false],
       ['New but not related to this tree (not imported)', plan.unconnected, false],
-      ['No birth date recorded (not imported)', plan.noBirthDate, false]
+      ['No usable birth year recorded (not imported)', plan.noBirthDate, false]
     ];
     gedcomImport.stats.replaceChildren(...rows.filter(([, value, always]) => always || value).map(([label, value]) => {
       const item = document.createElement('li');
@@ -776,17 +819,36 @@
     gedcomImport.confirm.hidden = !canImport;
     syncGedcomImportConfirm();
     gedcomImport.cancel.textContent = canImport ? 'Cancel' : 'OK';
-    gedcomImport.dialog.showModal();
-    (!canImport ? gedcomImport.cancel : gedcomImport.confirm.disabled ? gedcomImport.mergeAll : gedcomImport.confirm).focus();
   }
+
+  function showGedcomImportPreview(fileName, plan) {
+    pendingGedcomImport = plan;
+    gedcomImport.file.textContent = fileName;
+    gedcomImport.merges.replaceChildren();
+    renderGedcomImportReviews(plan);
+    renderGedcomImportPreview(plan);
+    gedcomImport.dialog.showModal();
+    gedcomImport.cancel.focus();
+  }
+  gedcomImport.reviews.addEventListener('change', (event) => {
+    const select = event.target.closest('select[data-import-review]');
+    const plan = pendingGedcomImport;
+    if (!select || !plan) return;
+    if (select.value) plan.reviewChoices.set(select.dataset.importReview, select.value);
+    else plan.reviewChoices.delete(select.dataset.importReview);
+    resolveGedcomImportReviews(plan);
+    renderGedcomImportPreview(plan);
+  });
   gedcomImport.merges.addEventListener('change', syncGedcomImportConfirm);
   gedcomImport.mergeAll.addEventListener('change', () => {
     for (const box of gedcomImport.merges.querySelectorAll('input[data-merge-id]')) box.checked = gedcomImport.mergeAll.checked;
     syncGedcomImportConfirm();
   });
 
-  setButtonContent(gedcomImport.button, 'import', 'Import new GEDCOM records');
-  gedcomImport.button.addEventListener('click', () => { if (state.people.size) gedcomImport.input.click(); });
+  function openGedcomImport() {
+    if (!state.people.size) { showToast('Open a GEDCOM first, then choose the file to import.'); return; }
+    gedcomImport.input.click();
+  }
   gedcomImport.input.addEventListener('change', async () => {
     const file = gedcomImport.input.files?.[0];
     gedcomImport.input.value = '';
@@ -806,6 +868,10 @@
   });
   gedcomImport.confirm.addEventListener('click', () => {
     const plan = pendingGedcomImport;
+    if (!plan || plan.unresolved) {
+      showToast('Review every possible match before importing.');
+      return;
+    }
     const mergeIds = new Set(selectedGedcomMerges().map((merge) => merge.incomingId));
     pendingGedcomImport = null;
     gedcomImport.dialog.close();

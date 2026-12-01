@@ -118,7 +118,7 @@
         if (level === 1 && tag === 'SEX') { record.sex = value; activeEvent = null; continue; }
         if (level === 1 && tag === 'FAMC') { record.parentFamilyIds.push(splitXref(value)); activeEvent = null; continue; }
         if (level === 1 && tag === 'FAMS') { record.spouseFamilyIds.push(splitXref(value)); activeEvent = null; continue; }
-        if (level === 1 && tag !== 'SOUR' && tag !== 'NOTE') activeEvent = null;
+        if (level === 1) activeEvent = null;
         if (activeName && level === 2 && tag === 'TYPE') { activeName.type = value.trim().toUpperCase(); continue; }
         if (tag === 'GIVN' && level === 2) {
           if (!activeName || activeName === record.nameEntries[0]) record.givenName = value;
@@ -139,16 +139,18 @@
           continue;
         }
         if (activeEvent && level >= 2) {
-          if (tag === 'DATE') activeEvent.date = cleanEventDisplayText(value);
-          else if (tag === 'PLAC') activeEvent.place = cleanEventDisplayText(value);
+          if (tag === 'DATE' && level === 2) activeEvent.date = cleanEventDisplayText(value);
+          else if (tag === 'PLAC' && level === 2) activeEvent.place = cleanEventDisplayText(value);
+          else if (tag === '_DEPARTURE' && level === 2) activeEvent.departure = cleanEventDisplayText(value);
           else if (tag === 'LATI' && level >= 3) activeEvent.lat = parseGedcomCoordinate(value) ?? undefined;
           else if (tag === 'LONG' && level >= 3) activeEvent.lon = parseGedcomCoordinate(value) ?? undefined;
-          else if (tag === 'TYPE') activeEvent.detail = cleanEventDisplayText(value);
+          else if (tag === 'TYPE' && level === 2) activeEvent.detail = cleanEventDisplayText(value);
+          else if (tag === 'RELI' && level === 2) activeEvent.religion = cleanEventDisplayText(value);
           // TITL is the headline of a biography, an award or a similar typed event.
           // _NOTABLE is the research marker set from the life event editor. It is
           // a custom tag, so other software leaves it untouched.
           else if (tag === '_NOTABLE' && level === 2) activeEvent.notable = /^(y|yes|1|true)$/i.test(String(value || '').trim());
-          else if (tag === 'TITL') activeEvent.title = cleanEventDisplayText(value);
+          else if (tag === 'TITL' && level === 2) activeEvent.title = cleanEventDisplayText(value);
           // CONC continues the current line; CONT starts a new one, so a long
           // biography keeps its paragraph breaks when it is read back.
           else if (tag === 'CONC') {
@@ -176,7 +178,7 @@
         if (level === 1 && tag === 'HUSB') { record.husbandId = splitXref(value); activeEvent = null; continue; }
         if (level === 1 && tag === 'WIFE') { record.wifeId = splitXref(value); activeEvent = null; continue; }
         if (level === 1 && tag === 'CHIL') { record.childIds.push(splitXref(value)); activeEvent = null; continue; }
-        if (level === 1 && tag !== 'SOUR' && tag !== 'NOTE') activeEvent = null;
+        if (level === 1) activeEvent = null;
         if (tag === 'SOUR') {
           const sourceId = splitXref(value);
           if (sourceId) {
@@ -186,10 +188,10 @@
           continue;
         }
         if (activeEvent && level >= 2) {
-          if (tag === 'DATE') activeEvent.date = cleanEventDisplayText(value);
-          else if (tag === 'PLAC') activeEvent.place = cleanEventDisplayText(value);
+          if (tag === 'DATE' && level === 2) activeEvent.date = cleanEventDisplayText(value);
+          else if (tag === 'PLAC' && level === 2) activeEvent.place = cleanEventDisplayText(value);
           else if (tag === 'TYPE' && level === 2 && activeEvent === record.marriage) activeEvent.detail = cleanEventDisplayText(value);
-          else if (tag === 'TITL') activeEvent.title = cleanEventDisplayText(value);
+          else if (tag === 'TITL' && level === 2) activeEvent.title = cleanEventDisplayText(value);
           else if (tag === 'CONC') {
             if (activeEvent.notes.length) activeEvent.notes[activeEvent.notes.length - 1] += cleanEventDisplayText(value);
             else activeEvent.notes.push(cleanEventDisplayText(value));

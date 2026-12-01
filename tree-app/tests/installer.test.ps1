@@ -4,11 +4,11 @@ $Installer = (Resolve-Path -LiteralPath $Installer).Path
 $testRoot = Join-Path $env:TEMP ('kinship-installer-test-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 try {
-    $app = Join-Path $testRoot 'app'
+    $app = Join-Path $testRoot 'Existing app [test] space'
     New-Item -ItemType Directory -Path $app | Out-Null
     $fixtures = @{
         'index.html' = '<html>Old synthetic app</html>'
-        'version.js' = "window.KINSHIP_VERSION = { releases: [{ version: '1.8.0' }] };"
+        'version.js' = "window.KINSHIP_VERSION = { releases: [{ version: '1.28.0' }] };"
         'primary-data.js' = 'window.KINSHIP_PRIMARY = null;'
         'kinship-defaults.json' = '{"gedcom":{"name":"Example.ged"}}'
         'kinship-selections.json' = '{"example":"synthetic-selection"}'
@@ -30,7 +30,7 @@ try {
             throw "Personal fixture was changed: $name"
         }
     }
-    foreach ($name in @('index.html', 'release-check.js', 'Kinship Atlas.exe', 'welcome-pattern.svg')) {
+    foreach ($name in @('index.html', 'release-check.js', 'Kinship Atlas.exe', 'public-records.js', 'data\historical-gazetteer.js')) {
         if (-not (Test-Path -LiteralPath (Join-Path $app $name))) { throw "Missing runtime file: $name" }
     }
     if (Test-Path -LiteralPath (Join-Path $app 'updater.js')) { throw 'Retired browser updater was installed.' }

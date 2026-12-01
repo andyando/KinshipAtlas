@@ -102,7 +102,10 @@ function researchJournalLoad() {
   for (const [personId, record] of Object.entries(people)) {
     const journal = (Array.isArray(record?.journal) ? record.journal : []).map(journalNormalizeEntry).filter(Boolean);
     const hypotheses = (Array.isArray(record?.hypotheses) ? record.hypotheses : []).map(hypothesisNormalize).filter(Boolean);
-    if (journal.length || hypotheses.length) researchJournal.set(personId, { journal, hypotheses });
+    const workspaceNotesMigrated = record?.workspaceNotesMigrated === true;
+    if (journal.length || hypotheses.length || workspaceNotesMigrated) {
+      researchJournal.set(personId, { journal, hypotheses, workspaceNotesMigrated });
+    }
   }
   return researchJournal;
 }
@@ -113,10 +116,11 @@ function researchJournalSave() {
   const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? { ...saved.trees } : {};
   const people = {};
   for (const [personId, record] of researchJournal) {
-    if (!record.journal.length && !record.hypotheses.length) continue;
+    if (!record.journal.length && !record.hypotheses.length && !record.workspaceNotesMigrated) continue;
     people[personId] = {
       journal: record.journal.map((entry) => ({ ...entry })),
-      hypotheses: record.hypotheses.map((entry) => ({ ...entry }))
+      hypotheses: record.hypotheses.map((entry) => ({ ...entry })),
+      workspaceNotesMigrated: record.workspaceNotesMigrated === true
     };
   }
   trees[researchJournalTreeKey()] = people;
@@ -135,6 +139,34 @@ function researchJournalFor(personId, { create = false } = {}) {
   return blank;
 }
 
+function journalMigrateWorkspaceNotes(personId, notes) {
+  const record = researchJournalFor(personId, { create: true });
+  if (record.workspaceNotesMigrated || !notes) return true;
+  const previous = record.journal;
+  const entries = [];
+  const timestamp = Date.now();
+  for (let offset = 0; offset < notes.length;) {
+    let end = Math.min(offset + 8000, notes.length);
+    if (end < notes.length && /[\uD800-\uDBFF]/.test(notes[end - 1])) end--;
+    entries.push(journalNormalizeEntry({
+      id: journalEntryId(), personId, type: 'note', date: '',
+      title: offset ? 'Workspace notes (continued)' : 'Workspace notes',
+      notes: notes.slice(offset, end), timestamp
+    }));
+    offset = end;
+  }
+  record.journal = [...previous, ...entries];
+  // Keep the marker even if every migrated entry is later deleted. A failed
+  // cleanup of the old store must not resurrect deliberately removed notes.
+  record.workspaceNotesMigrated = true;
+  if (!researchJournalSave()) {
+    record.journal = previous;
+    record.workspaceNotesMigrated = false;
+    return false;
+  }
+  return true;
+}
+
 // ---- Journal entries ----
 
 function journalEntries(personId) {
@@ -149,10 +181,11 @@ function journalSaveEntry(personId, entry) {
   const record = researchJournalFor(personId, { create: true });
   const normalized = journalNormalizeEntry({ ...entry, personId });
   if (!record || !normalized) return null;
+  const previous = [...record.journal];
   const index = record.journal.findIndex((item) => item.id === normalized.id);
   if (index >= 0) record.journal[index] = normalized;
   else record.journal.push(normalized);
-  researchJournalSave();
+  if (!researchJournalSave()) { record.journal = previous; return null; }
   if (typeof activityResearch === 'function') {
     activityResearch(index >= 0 ? 'journal-updated' : 'journal-added', personId, normalized.title || normalized.type);
   }
@@ -163,10 +196,11 @@ function journalDeleteEntry(personId, entryId) {
   const record = researchJournalFor(personId);
   if (!record) return false;
   const before = record.journal.length;
+  const previous = record.journal;
   const removed = record.journal.find((item) => item.id === entryId);
   record.journal = record.journal.filter((item) => item.id !== entryId);
   if (record.journal.length === before) return false;
-  researchJournalSave();
+  if (!researchJournalSave()) { record.journal = previous; return false; }
   if (typeof activityResearch === 'function' && removed) {
     activityResearch('journal-deleted', personId, removed.title || removed.type);
   }
@@ -198,9 +232,10 @@ function hypothesisSave(personId, hypothesis) {
   if (!record || !normalized) return null;
   const index = record.hypotheses.findIndex((item) => item.id === normalized.id);
   const previous = index >= 0 ? record.hypotheses[index] : null;
+  const previousHypotheses = [...record.hypotheses];
   if (index >= 0) record.hypotheses[index] = normalized;
   else record.hypotheses.push(normalized);
-  researchJournalSave();
+  if (!researchJournalSave()) { record.hypotheses = previousHypotheses; return null; }
   if (typeof activityResearch === 'function') {
     // A status change is its own milestone; otherwise it is an add or an update.
     let type = index >= 0 ? 'hypothesis-updated' : 'hypothesis-added';
@@ -217,9 +252,10 @@ function hypothesisDelete(personId, id) {
   const record = researchJournalFor(personId);
   if (!record) return false;
   const before = record.hypotheses.length;
+  const previous = record.hypotheses;
   record.hypotheses = record.hypotheses.filter((item) => item.id !== id);
   if (record.hypotheses.length === before) return false;
-  researchJournalSave();
+  if (!researchJournalSave()) { record.hypotheses = previous; return false; }
   if (typeof activityResearch === 'function') activityResearch('hypothesis-updated', personId, 'Hypothesis removed');
   return true;
 }

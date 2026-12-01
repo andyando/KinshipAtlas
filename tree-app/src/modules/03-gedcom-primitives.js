@@ -17,8 +17,27 @@
     return String(value || '').toLocaleLowerCase();
   }
 
+  // Levenshtein distance capped at a small budget for interactive lookups.
+  function boundedEditDistance(a, b, max) {
+    if (Math.abs(a.length - b.length) > max) return max + 1;
+    let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i += 1) {
+      const current = [i];
+      let rowMin = i;
+      for (let j = 1; j <= b.length; j += 1) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        const value = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost);
+        current.push(value);
+        if (value < rowMin) rowMin = value;
+      }
+      if (rowMin > max) return max + 1;
+      previous = current;
+    }
+    return previous[b.length];
+  }
+
   function createEvent(type, value = '') {
-    return { type, value: cleanEventDisplayText(value), date: '', place: '', detail: '', title: '', notes: [], sources: [], mediaPaths: [], ordinal: -1, notable: false };
+    return { type, value: cleanEventDisplayText(value), date: '', place: '', departure: '', detail: '', title: '', religion: '', notes: [], sources: [], mediaPaths: [], ordinal: -1, notable: false };
   }
 
   function cleanGedcomValue(value) {

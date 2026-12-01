@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
+const vm = require('node:vm');
 
 const appDir = path.join(__dirname, '..');
 const source = fs.readFileSync(path.join(appDir, 'app.js'), 'utf8');
@@ -42,4 +43,18 @@ test('the Tree Maintenance page markup and its cards are present', () => {
   for (const id of ['treeMaintenanceView', 'treeMaintenanceBackButton', 'maintenanceDataQualityCards', 'maintenanceMediaCards', 'maintenanceRepairCards', 'maintenanceOptimiseCards', 'maintenanceStatistics']) {
     assert.match(html, new RegExp(`id="${id}"`), `missing #${id}`);
   }
+});
+
+test('closing an individual orphan scan does not require the duplicate count to be populated', () => {
+  const ui = { overviewGrid: { replaceChildren() {}, append() {} }, overviewStatus: {}, fileName: {} };
+  const context = vm.createContext({
+    state: { fileName: 'example.ged' },
+    treeMaintenanceStats: { orphans: 0, duplicates: null },
+    treeMaintenanceScanRunning: false,
+    treeMaintenanceElements: () => ui,
+    document: { createElement: () => ({ append() {}, classList: { add() {} } }) }
+  });
+  vm.runInContext(block('function renderTreeMaintenanceOverview(', 'function renderTreeMaintenanceStatistics('), context);
+  context.renderTreeMaintenanceOverview({ people: 2, families: 1, locations: 0, mediaFiles: 0 }, false);
+  assert.equal(ui.overviewStatus.textContent, 'Checked · 0 orphans');
 });

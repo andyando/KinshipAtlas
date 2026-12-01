@@ -92,3 +92,153 @@ test('a source with a different title is added as a new detail', () => {
   const additions = importMergeAdditions(['0 @P9@ INDI', '1 SOUR @S7@'], existing, other, existingRecords);
   assert.deepEqual(additions.blocks.map((block) => [block.label, block.kind]), [['Source: Another Register', 'detail']]);
 });
+
+function importFixture(people, families = []) {
+  return ['0 HEAD', ...people.flatMap(([id, name, date, ...extra]) => [
+    `0 @${id}@ INDI`, `1 NAME ${name}`, ...(date ? ['1 BIRT', `2 DATE ${date}`] : []), ...extra
+  ]), ...families, '0 TRLR'].join('\n');
+}
+
+function importer(tree) {
+  const modules = path.join(__dirname, '..', 'src', 'modules');
+  const read = (file) => fs.readFileSync(path.join(modules, file), 'utf8');
+  const constants = read('01-state.js');
+  const imports = read('13-import.js');
+  const context = vm.createContext({ state: {} });
+  vm.runInContext(constants.slice(0, constants.indexOf('  const countryFlagAliases'))
+    + read('03-gedcom-primitives.js') + read('05-gedcom-parse.js')
+    + imports.slice(0, imports.indexOf('  function existingRelativeCandidates(')), context);
+  context.state = context.parseGedcom(tree);
+  return context;
+}
+
+test('birth-year review ignores About/Abt. but preserves partial and conflicting dates for review', () => {
+  const api = importer(importFixture([['I1', 'Agnes /Example/', '1807']]));
+  for (const date of ['About 1807', 'Abt. 1807', 'ABT 1807', '1 JAN 1807']) {
+    const plan = api.planGedcomImport(importFixture([['P1', 'Agnes /Example/', date]]));
+    assert.equal(plan.reviews.length, 1, date);
+    assert.equal(plan.reviews[0].matches[0].existingId, 'I1');
+    assert.equal(plan.unresolved, 1);
+    assert.equal(plan.anchors.size, 0);
+    assert.equal(plan.incoming.people.get('P1').events[0].date, date);
+  }
+  const full = importer(importFixture([['I1', 'Agnes /Example/', '6 MAY 1807']]));
+  assert.equal(full.planGedcomImport(importFixture([['P1', 'Agnes /Example/', '06 MAY 1807']])).anchors.get('P1'), 'I1');
+  assert.equal(full.planGedcomImport(importFixture([['P1', 'Agnes /Example/', '7 MAY 1807']])).reviews.length, 1);
+  const unknown = api.planGedcomImport(importFixture([
+    ['P1', 'Agnes /Example/', ''], ['P2', 'Agnes /Example/', 'BET 1806 AND 1807']
+  ]));
+  assert.equal(unknown.noBirthDate, 2);
+  assert.equal(unknown.reviews.length, 0);
+});
+
+test('fuzzy first names and surnames suggest only same-year candidates with both names similar', () => {
+  const api = importer(importFixture([
+    ['I1', 'Adolph /Example/', '1842'], ['I2', 'AExample6 /Smyth/', '1850']
+  ]));
+  const plan = api.planGedcomImport(importFixture([
+    ['P1', 'Adolf /Example/', '18 JAN 1842'], ['P2', 'AExample6 /Smith/', '1850'],
+    ['P3', 'Adolf /Example/', '1843'], ['P4', 'Zelda /Different/', '1842']
+  ]));
+  assert.deepEqual(Array.from(plan.reviews, (review) => [review.incomingId, review.matches[0].existingId]),
+    [['P1', 'I1'], ['P2', 'I2']]);
+  assert.equal(plan.exactAnchors.size, 0);
+  assert.equal(plan.importIds.size, 0);
+});
+
+const reviewTree = importFixture([
+  ['I1', 'Dana /Example/', '1840'], ['I2', 'Adolph /Sample/', '1842', '1 NOTE Kept note']
+]);
+const reviewFile = importFixture([
+  ['P1', 'Dana /Example/', '1840'], ['P2', 'Adolf /Sample/', '18 JAN 1842', '1 NOTE Extra note'],
+  ['P3', 'Taylor /Sample/', '1870']
+], ['0 @F1@ FAM', '1 HUSB @P1@', '1 WIFE @P2@', '0 @F2@ FAM', '1 HUSB @P2@', '1 CHIL @P3@']);
+
+test('review blocks application; linking reuses the chosen person and preserves family pointers without optional merges', () => {
+  const api = importer(reviewTree);
+  const plan = api.planGedcomImport(reviewFile);
+  const before = api.serializeGedcomRecords(api.state.gedcomRecords);
+  assert.equal(plan.importIds.size, 0, 'unresolved people cannot bridge relatives into the tree');
+  assert.throws(() => api.applyGedcomImport(plan), /Review every possible match/);
+  assert.equal(api.serializeGedcomRecords(api.state.gedcomRecords), before);
+  plan.reviewChoices.set('P2', 'match:I2');
+  api.resolveGedcomImportReviews(plan);
+  assert.deepEqual(Array.from(plan.importIds), ['P3']);
+  const result = api.applyGedcomImport(plan);
+  assert.equal(result.people, 1);
+  const saved = api.serializeGedcomRecords(api.state.gedcomRecords);
+  const parsed = api.parseGedcom(saved);
+  assert.equal(parsed.people.size, 3);
+  assert.equal([...parsed.families.values()][0].husbandId, 'I2');
+  assert.equal(parsed.people.get('I2').events[0].date, '1842');
+  assert.doesNotMatch(saved, /Extra note|1 NAME Adolf/);
+  assert.match(saved, /Kept note/);
+});
+
+test('reviewed links merge extra details only when explicitly selected and keep conflicting existing dates', () => {
+  const api = importer(reviewTree);
+  const plan = api.planGedcomImport(reviewFile);
+  plan.reviewChoices.set('P2', 'match:I2');
+  api.resolveGedcomImportReviews(plan);
+  assert.ok(plan.merges.find((merge) => merge.incomingId === 'P2').conflicts.length);
+  const result = api.applyGedcomImport(plan, new Set(['P2']));
+  assert.equal(result.mergedPeople, 1);
+  const lines = api.state.gedcomRecords.find((record) => record.xref === 'I2').lines;
+  assert.ok(lines.includes('2 DATE 1842'));
+  assert.ok(!lines.includes('2 DATE 18 JAN 1842'));
+  assert.ok(lines.includes('1 NOTE Extra note'));
+});
+
+test('separate and skip choices recompute related imports without dangling references', () => {
+  for (const choice of ['new', 'skip']) {
+    const api = importer(reviewTree);
+    const plan = api.planGedcomImport(reviewFile);
+    plan.reviewChoices.set('P2', choice);
+    api.resolveGedcomImportReviews(plan);
+    assert.equal(plan.unresolved, 0);
+    const result = api.applyGedcomImport(plan);
+    assert.equal(result.people, choice === 'new' ? 2 : 0);
+    const parsed = api.parseGedcom(api.serializeGedcomRecords(api.state.gedcomRecords));
+    for (const family of parsed.families.values()) {
+      for (const id of [family.husbandId, family.wifeId, ...family.childIds].filter(Boolean)) {
+        assert.ok(parsed.people.has(id), 'every family pointer resolves');
+      }
+    }
+  }
+});
+
+test('ambiguous exact matches require choosing one valid existing record', () => {
+  const api = importer(importFixture([['I1', 'Dana /Example/', '1840'], ['I2', 'Dana /Example/', '1840']]));
+  const plan = api.planGedcomImport(importFixture([['P1', 'Dana /Example/', '1840']]));
+  assert.equal(plan.anchors.size, 0);
+  assert.equal(plan.reviews[0].matches.length, 2);
+  plan.reviewChoices.set('P1', 'match:missing');
+  assert.throws(() => api.resolveGedcomImportReviews(plan), /valid matching person/);
+  plan.reviewChoices.set('P1', 'match:I2');
+  api.resolveGedcomImportReviews(plan);
+  assert.equal(plan.anchors.get('P1'), 'I2');
+});
+
+test('identical available names with a missing first name or surname are reviewed, not silently duplicated', () => {
+  const api = importer(importFixture([['I1', 'Agnes', '1807'], ['I2', '/Example/', '1842']]));
+  const plan = api.planGedcomImport(importFixture([['P1', 'Agnes', 'Abt. 1807'], ['P2', '/Example/', '1842']]));
+  assert.equal(plan.reviews.length, 2);
+  assert.equal(plan.candidates.size, 0);
+  assert.equal(plan.anchors.size, 0);
+});
+
+test('import merges preserve a conflicting recorded religion rather than adding a second RELI value', () => {
+  const record = (religion) => ['0 @I1@ INDI', '1 EVEN', '2 TYPE Religious', '2 DATE 1900', `2 RELI ${religion}`];
+  const additions = importMergeAdditions(record('Buddhism'), record('Judaism'), new Map(), new Map());
+  assert.equal(additions.blocks.length + additions.fills.length, 0);
+  assert.equal(additions.conflicts.length, 1);
+  assert.deepEqual([additions.conflicts[0].existing, additions.conflicts[0].incoming], ['Judaism', 'Buddhism']);
+});
+
+test('import merges preserve a conflicting Travel departure rather than adding a second departure', () => {
+  const record = (departure) => ['0 @I1@ INDI', '1 EVEN', '2 TYPE Travel', '2 DATE 1900', '2 PLAC Example harbour', `2 _DEPARTURE ${departure}`];
+  const additions = importMergeAdditions(record('Incoming port'), record('Existing port'), new Map(), new Map());
+  assert.equal(additions.blocks.length + additions.fills.length, 0);
+  assert.equal(additions.conflicts.length, 1);
+  assert.deepEqual([additions.conflicts[0].existing, additions.conflicts[0].incoming], ['Existing port', 'Incoming port']);
+});

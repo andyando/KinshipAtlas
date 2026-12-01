@@ -103,6 +103,8 @@ function syncOrphanSelection() {
 function renderOrphanRecords(records) {
   const ui = orphanElements();
   ui.list.replaceChildren();
+  ui.summary.classList.toggle('maintenance-result-success', !records.length);
+  ui.summary.setAttribute('role', 'status');
   if (!records.length) {
     ui.summary.textContent = 'No orphan records found: every person in this tree is linked to someone.';
     return;
@@ -174,6 +176,7 @@ async function scanOrphanRecords() {
   orphanSelected.clear();
   ui.list.replaceChildren();
   ui.summary.textContent = '';
+  ui.summary.classList.remove('maintenance-result-success');
   setButtonContent(ui.scan, 'scanFace', 'Scanning…');
   setOrphanBusy(true);
   try {
@@ -241,6 +244,7 @@ function openOrphanRecordsDialog() {
   ui.list.replaceChildren();
   ui.status.replaceChildren();
   ui.summary.textContent = 'People in this GEDCOM with no parent, child, spouse or sibling link.';
+  ui.summary.classList.remove('maintenance-result-success');
   if (!state.people.size) ui.summary.textContent = 'Open a GEDCOM first.';
   setButtonContent(ui.scan, 'scanFace', 'Scan for orphans');
   ui.scan.disabled = false;

@@ -3,8 +3,8 @@
 // ---------------------------------------------------------------------------
 // One workspace for every cleanup, repair and verification tool. The page
 // replaces the contents of the main panel (see setTreeMaintenanceMode in
-// module 10) and groups the tools into Data Quality, Media Maintenance, Tree
-// Repair, Optimisation and Statistics.
+// module 10) and groups the tools into Data Quality, GEDCOM Maintenance,
+// Media Maintenance, Optimisation and Statistics.
 //
 // Every card is one tool: icon, title, description, its latest result and a
 // single action button that opens that tool's dialog. Nothing here edits
@@ -230,10 +230,13 @@ function renderTreeMaintenanceOverview(snapshot, hasMedia) {
     wrapper.append(term, value);
     ui.overviewGrid.append(wrapper);
   }
-  const scanned = treeMaintenanceStats.orphans !== null;
+  const checked = [
+    treeMaintenanceStats.orphans !== null ? `${treeMaintenanceStats.orphans.toLocaleString()} orphan${treeMaintenanceStats.orphans === 1 ? '' : 's'}` : '',
+    treeMaintenanceStats.duplicates !== null ? `${treeMaintenanceStats.duplicates.toLocaleString()} possible duplicate pair${treeMaintenanceStats.duplicates === 1 ? '' : 's'}` : ''
+  ].filter(Boolean);
   ui.overviewStatus.textContent = treeMaintenanceScanRunning
     ? 'Running checks…'
-    : scanned ? `Checked · ${treeMaintenanceStats.orphans.toLocaleString()} orphan${treeMaintenanceStats.orphans === 1 ? '' : 's'} · ${treeMaintenanceStats.duplicates.toLocaleString()} possible duplicate pair${treeMaintenanceStats.duplicates === 1 ? '' : 's'}`
+    : checked.length ? `Checked · ${checked.join(' · ')}`
       : 'Checks have not run yet. Use Smart Cleanup to scan everything at once.';
   ui.fileName.textContent = state.fileName || 'No tree loaded';
 }
@@ -311,6 +314,15 @@ function renderTreeMaintenance() {
 
   ui.media.replaceChildren(
     treeMaintenanceCard({
+      icon: 'media',
+      title: 'Media Library',
+      description: 'Review every attached image and document, reclassify files in bulk and update profile images.',
+      status: `${snapshot.attachments.toLocaleString()} attachment${snapshot.attachments === 1 ? '' : 's'} across ${snapshot.people.toLocaleString()} people.`,
+      open: () => { setTreeMaintenanceMode(false); setMediaLibraryMode(true); },
+      actionLabel: 'Open library',
+      enabled: hasTree || mediaLinked
+    }),
+    treeMaintenanceCard({
       icon: 'scanFace',
       title: 'Scan faces',
       description: 'Scan every image in the media folder, including unlinked files and subfolders, regardless of Media Library filters. Review the results before applying Portrait classifications.',
@@ -375,13 +387,12 @@ function renderTreeMaintenance() {
       actionLabel: 'Open defaults'
     }),
     treeMaintenanceCard({
-      icon: 'media',
-      title: 'Media Library',
-      description: 'Review every attached image and document, reclassify files in bulk and update profile images.',
-      status: `${snapshot.attachments.toLocaleString()} attachment${snapshot.attachments === 1 ? '' : 's'} across ${snapshot.people.toLocaleString()} people.`,
-      open: () => { setTreeMaintenanceMode(false); setMediaLibraryMode(true); },
-      actionLabel: 'Open library',
-      enabled: hasTree || mediaLinked
+      icon: 'import',
+      title: 'Import New GEDCOM records',
+      description: 'Preview related people from another GEDCOM and choose additional records to import or merge into the open tree.',
+      open: openGedcomImport,
+      actionLabel: 'Choose GEDCOM',
+      enabled: hasTree
     })
   );
 

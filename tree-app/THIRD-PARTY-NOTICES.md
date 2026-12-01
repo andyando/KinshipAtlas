@@ -1,5 +1,11 @@
 # Third-party notices
 
+## Linux runtime and face detection
+
+Linux installers bundle the official Node.js 22.23.5 x86-64 runtime. Its license and bundled dependency notices are installed as `runtime/node/LICENSE`. The build verifies the archive against the SHA-256 published by nodejs.org.
+
+The MediaPipe Tasks Vision runtime is distributed under Apache-2.0; its license is included as `vendor/mediapipe/LICENSE`. Node.js and MediaPipe are third-party components, not Kinship Atlas publisher signatures.
+
 ## Flag icons
 
 Most SVG flags in `flags/4x3/` are from [flag-icons](https://github.com/lipis/flag-icons), distributed under the MIT License. The license text is included in [`flags/LICENSE`](flags/LICENSE).

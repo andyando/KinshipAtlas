@@ -81,7 +81,6 @@
               <option value="mapquest">MapQuest</option>
             </select>
           </label>
-          <button id="importGedcomButton" class="menu-item" type="button" role="menuitem" disabled title="Add new people related to this tree from another GEDCOM file">Import new GEDCOM records</button>
           <button id="mediaButton" class="menu-item media-button" type="button" role="menuitem" disabled hidden>Select Media Folder</button>
           <input id="importGedcomInput" type="file" accept=".ged,.gedcom,text/plain" hidden>
           <input id="administrationRuleImport" type="file" accept=".json,application/json" hidden>
@@ -297,19 +296,19 @@
             </div>
             <div class="maintenance-cards" id="maintenanceDataQualityCards"></div>
           </section>
+          <section class="maintenance-section" aria-labelledby="maintenanceRepairTitle">
+            <div class="maintenance-section-heading">
+              <h2 id="maintenanceRepairTitle">GEDCOM Maintenance</h2>
+              <p>Manage the tree file, defaults and imported records.</p>
+            </div>
+            <div class="maintenance-cards" id="maintenanceRepairCards"></div>
+          </section>
           <section class="maintenance-section" aria-labelledby="maintenanceMediaTitle">
             <div class="maintenance-section-heading">
               <h2 id="maintenanceMediaTitle">Media Maintenance</h2>
               <p>Manage and clean media files.</p>
             </div>
             <div class="maintenance-cards" id="maintenanceMediaCards"></div>
-          </section>
-          <section class="maintenance-section" aria-labelledby="maintenanceRepairTitle">
-            <div class="maintenance-section-heading">
-              <h2 id="maintenanceRepairTitle">Tree Repair</h2>
-              <p>Structural corrections.</p>
-            </div>
-            <div class="maintenance-cards" id="maintenanceRepairCards"></div>
           </section>
           <section class="maintenance-section" aria-labelledby="maintenanceStatsTitle">
             <div class="maintenance-section-heading">
@@ -466,18 +465,24 @@
       <p id="importGedcomFile" class="media-delete-name"></p>
       <p id="importGedcomMessage"></p>
       <ul id="importGedcomStats" class="import-stats"></ul>
+      <div id="importGedcomReviewSection" class="import-merge-section" hidden>
+        <h3 class="import-people-heading">Possible matches — review required</h3>
+        <p class="dialog-hint">The birth year agrees, ignoring About or Abt., and the first name and surname are identical, similar or sound alike. This is a suggestion, not proof of identity. Check the original birth dates, places and record IDs. Linking reuses the existing person for family links; extra details are only merged if you tick them below. Import as a separate person or skip when appropriate.</p>
+        <p id="importGedcomReviewTotal" class="import-merge-total" aria-live="polite"></p>
+        <ul id="importGedcomReviews" class="import-merges import-reviews"></ul>
+      </div>
       <div id="importGedcomPeopleSection" hidden>
         <h3 class="import-people-heading">People to add</h3>
         <ul id="importGedcomPeople" class="import-people"></ul>
       </div>
       <div id="importGedcomMergeSection" class="import-merge-section" hidden>
         <h3 class="import-people-heading">Merge extra details into matching people (optional)</h3>
-        <p class="dialog-hint">These people are already in your tree (same first name, last name and birth date), and the file has details for them that your tree does not. Tick each person whose details you want to add. Nothing already in your tree is changed or removed; where the file differs, your tree's value is kept.</p>
+        <p class="dialog-hint">These people matched exactly or were linked to an existing person by your review choices, and the file has details your tree does not. Tick each person whose details you want to add. Nothing already in your tree is changed or removed; where the file differs, your tree's value is kept.</p>
         <label class="import-merge-all"><input id="importGedcomMergeAll" type="checkbox"> Select all</label>
         <ul id="importGedcomMerges" class="import-merges"></ul>
         <p id="importGedcomMergeTotal" class="import-merge-total" aria-live="polite"></p>
       </div>
-      <p id="importGedcomHint" class="dialog-hint">People are matched on first name, last name and birth date. Imported people keep their life events and their relationships to each other and to matching people in this tree. Importing saves the added people to your GEDCOM file.</p>
+      <p id="importGedcomHint" class="dialog-hint">Unambiguous exact name and birth-date matches reuse existing people. Same-year and similar/sounds-like names require your review; About and Abt. do not change the stated year. Imported people keep their life events and their relationships to each other and to approved matches in this tree. Only related new people are imported. Importing saves the added people to your GEDCOM file.</p>
       <div class="dialog-actions">
         <button id="confirmGedcomImport" class="dialog-button dialog-button-primary" type="button">Import</button>
         <button id="cancelGedcomImport" class="dialog-button dialog-button-quiet" type="button" data-close-dialog="importGedcomDialog">Cancel</button>
@@ -518,6 +523,7 @@
           <article class="help-article" data-help-article="getting-started" hidden>
             <h3>Getting started</h3>
             <p>Kinship Atlas shows a family tree from a GEDCOM file as an interactive relationship map, with each person's life events, places and media. Everything happens on this device: your file is read locally and is not uploaded.</p>
+            <p>Windows and Linux installers can update your existing application folder without replacing selections, defaults, GEDCOMs or media. Exit the running app and back up the folder first. On Linux, use the portable installer or the Debian launcher to choose a writable app folder, start <strong>Start Kinship Atlas.sh</strong>, then use <strong>Open GEDCOM</strong> to select your tree. The Linux packages include Node.js.</p>
             <h4>First steps</h4>
             <ol>
               <li><strong>Open a tree.</strong> On the welcome page, choose <strong>Open GEDCOM</strong> and pick a <code>.ged</code> file exported from your family tree program. To start from scratch, choose <strong>Create new GEDCOM</strong> and enter the first person.</li>
@@ -553,17 +559,19 @@
             <h4>Import new people from another GEDCOM</h4>
             <p>Use this to add relatives from someone else's export, or from another program, without starting again.</p>
             <ol>
-              <li>With your tree open, choose <strong>Settings &gt; Import new GEDCOM records</strong> and select the other file.</li>
+              <li>With your tree open, choose <strong>Settings &gt; Tree Maintenance &gt; GEDCOM Maintenance &gt; Import New GEDCOM records</strong>, click <strong>Choose GEDCOM</strong> and select the other file.</li>
               <li>Nothing changes yet. A preview shows how many people in the file are:
                 <ul>
                   <li><strong>new and related to this tree</strong>: these will be added;</li>
-                  <li><strong>already in this tree</strong>: same first name, last name and birth date;</li>
+                  <li><strong>matched to this tree</strong>: an unambiguous exact first-name, surname and birth-date match, or an existing person you explicitly approved;</li>
+                  <li><strong>possible matches</strong>: identical or similar/sounds-like names and the same birth year, requiring review;</li>
                   <li><strong>already in this tree, with extra details that can be merged</strong>: see below;</li>
                   <li><strong>new but not related to this tree</strong>: not imported;</li>
-                  <li><strong>without a birth date</strong>: not imported, because they cannot be matched.</li>
+                  <li><strong>without a usable birth year</strong>: not imported, because they cannot be matched reliably.</li>
                 </ul>
               </li>
-              <li>Check the <strong>People to add</strong> list, then choose <strong>Import … &amp; save</strong>, or <strong>Cancel</strong> to leave your tree untouched.</li>
+              <li>For every <strong>Possible match</strong>, choose an existing person, <strong>Import as a separate person</strong>, or <strong>Skip</strong>. About and Abt. do not change the stated birth year, but original dates remain visible. A similar name or matching year is not proof of identity. Nothing can be imported until every possible match has a choice.</li>
+              <li>Check the updated <strong>People to add</strong> list and optional merges, then choose <strong>Import … &amp; save</strong>, or <strong>Cancel</strong> to leave your tree untouched. Only new people connected to your tree through the final choices are imported.</li>
             </ol>
             <p>Imported people keep their life events and their relationships to each other and to the matching people in your tree. The additions are then saved to your GEDCOM file.</p>
             <h4>Merge extra details into matching people (optional)</h4>
@@ -609,6 +617,11 @@
             </ul>
             <h4>The person record</h4>
             <p>The panel on the right lists the person's recorded life events, relationships, source references and attached media. Click a relative's name to move to them. The map and record show what the GEDCOM says; they do not independently verify it.</p>
+            <p>Use <strong>Add life event &gt; Membership</strong> for an organisation or society membership, with its description, date, place, sources and attachments. It is saved as a GEDCOM <code>EVEN</code> with <code>TYPE Membership</code>, so other genealogy software can keep the event.</p>
+            <p><strong>Add life event &gt; Travel</strong> offers a date, free-text <strong>Place of departure</strong>, <strong>Place of arrival</strong> and <strong>Details</strong>, plus sources and attachments. Both places are shown in the person record. Travel uses a ship SVG; Award/Certificate/Honour/Medal uses a trophy and Military uses a ribbon and medal. Changing a Travel event to another type warns before removing its departure field and keeps the arrival as Place.</p>
+            <p>Life-event dates and source-citation dates are separate. Changing the event date with the calendar or by typing a year does not change its citation dates.</p>
+            <p><strong>Religious</strong> life events include an optional <strong>Religion</strong> dropdown. Your selection is saved as <code>2 RELI</code> inside that event and is shown in its details. The PERSON RECORD shows the corresponding SVG symbol beside gender, using the latest dated selection. If the latest dates tie or overlap, their distinct selections are shown together; if no selection has a usable date, all distinct undated choices are shown. Religion is never inferred from names, descriptions or other records.</p>
+            <p>To remove a life event, click it to open <strong>Edit life event</strong>, choose <strong>Delete life event</strong>, then click <strong>Confirm delete life event</strong>. Cancel leaves the GEDCOM unchanged. Deletion removes the event and its nested details, but keeps linked source records and media files. Deleting a marriage or divorce event affects the shared family record for both spouses, without removing their relationship.</p>
             <p>Siblings include people linked to the same parent family or sharing a recorded parent across separate family records. Missing parents are not inferred, and separate family records are not merged.</p>
           </article>
           <article class="help-article" data-help-article="editing" hidden>
@@ -646,6 +659,7 @@
               <li><strong>Research Backlog</strong> — only the people you add with <strong>Add To Research Backlog</strong> on their person record. Adding captures the date and both scores; the Research Board then tracks them as a person-based kanban.</li>
             </ul>
             <h4>Where records are searched</h4>
+            <p><strong>Research Notes and Hypotheses:</strong> the Workspace and Person Record share the same Research Journal. Add, edit or delete a journal entry in either place; the other view shows the same saved entries. Hypotheses, confidence and supporting or contradicting evidence are also shared. They are research notes and theories, not GEDCOM facts. Existing Workspace notes are preserved as labelled journal entries with no assumed research date; long notes are split into consecutive entries. These records remain available even if the person is not in the backlog.</p>
             <p>Every source the person record used to search from its own panel — Open Archives, WikiTree, Europeana, Digital Public Library of America, Internet Archive and Find A Grave — is in the Research Centre source library, along with FamilySearch, Ancestry, Trove, the Australian state registries, GRO, FreeBMD, Findmypast, ScotlandsPeople, IrishGenealogy, Archion, Matricula, Geneteka, NARA, Library and Archives Canada, Geneanet, WieWasWie and others. Recommended sources and pre-filled search links for a person appear in their workspace, and the <strong>Sources</strong> tab lets you disable, re-prioritise or add your own without changing any code.</p>
           </article>
           <article class="help-article" data-help-article="media" hidden>
@@ -657,6 +671,7 @@
               <li>When the browser asks to let the site edit files, choose <strong>Allow</strong>. This is needed to add files to the folder, and the app only uses the folder you pick.</li>
             </ol>
             <p>Files referenced in the GEDCOM are matched to files in the folder, and a person's primary image appears on their card.</p>
+            <p>Click a text or HTML attachment to read its contents in the preview. <strong>Open in a new tab</strong> opens the original file, and <strong>Locate file</strong> uses the local helper to reveal it in File Explorer. Preview read errors are shown explicitly rather than reporting the file as empty.</p>
             <h4>Add or remove media for a person</h4>
             <ul>
               <li>In a person record, choose <strong>Add photo or PDF</strong>. The files are copied into the media folder (renamed if a file with the same name exists) and appear under <strong>Attached media</strong>.</li>
@@ -671,10 +686,14 @@
             <h4>Find faces</h4>
             <p>Use the search and type filters first, then choose <strong>Scan faces</strong>. Kinship Atlas scans matching image files across all pages, entirely on this device, and shows progress while it works. When the scan finishes, the <strong>Faces detected</strong> screen lists only images that contain a face <em>and</em> are not already classified as Portrait. Tick the ones to relabel (or Select all), then choose <strong>Apply Portrait</strong> at the foot of the screen. If every face-bearing image is already Portrait, a message says there is nothing to update. Scanning does not change any classifications by itself.</p>
             <p><strong>Settings &gt; Tree Maintenance &gt; Media Maintenance</strong> also offers <strong>Scan faces</strong> and <strong>Update profile images</strong>. The Maintenance scan ignores library filters and checks the whole linked media folder, including subfolders, archive files and unlinked images. Both tools let you review and choose changes before applying them. With a local helper, restart the updated helper before running a whole-folder scan.</p>
+            <p><strong>Media Validation</strong> refreshes the linked folder, adds newly discovered attachments in recognised person subfolders to their person's Attached files, and reports missing files and invalid paths. The GEDCOM's own tree-file metadata is not an attachment and is excluded. New attachment links are kept with the app's saved media selections; scanning does not move or delete files. Use <strong>Delete link</strong> beside a finding, or <strong>Delete all broken links</strong> to remove all missing-file and invalid-path references, including results hidden by the search filter. Confirm before removal; the normal GEDCOM save workflow follows. Files on disk, unsupported types and unchecked links are kept. A FILE entry in a shared media record is shared by everyone who references it, so removing that entry affects them all; other valid files in the record stay.</p>
+            <p><strong>Find Media/Attachment Classifications</strong> lists only keyword matches whose suggested classification differs from the current one. The Preview column shows a small thumbnail for supported images or a document badge. Attachments already classified as <strong>Portrait</strong> are always excluded, as are already matching classifications.</p>
+            <p><strong>Membership</strong> is available in attachment classification lists and filters. The classification review tool also suggests it for source text containing the word membership; review suggestions before applying them.</p>
             <h4>Organise media files</h4>
             <p><strong>Settings &gt; Tree Management &gt; Organise media files</strong> tidies the media folder against the open GEDCOM. Choose <strong>Check media folder</strong> to see the plan first, then <strong>Organise media files</strong> to carry it out:</p>
             <ul>
               <li>Every image or PDF linked to a person is moved into that person's own folder, named like <code>AExample6 ExampleFamily1 (1864-unknown) [I455]</code>. A missing folder is created.</li>
+              <li>Existing person folders keep their on-disk spelling. If two spellings share a person ID, the uniquely most-linked folder is preferred; ties are left in place for review, not resolved by inventing a folder name. Equal names or file sizes do not prove that two images are duplicates: separate files are kept without overwriting, and moved-file links follow their exact folder paths.</li>
               <li>When one file is linked to several people, a copy is made for each of them, so no file is shared between folders.</li>
               <li>Card images stay with the people who use them, and the GEDCOM's file paths are updated to the new places when the tree is next saved.</li>
               <li>Files that no person or event uses are moved into the archive folder (Archive, by default), in a dated subfolder, rather than being deleted.</li>
@@ -727,7 +746,7 @@
             </ul>
             <h4>Other Settings options</h4>
             <ul>
-              <li><strong>Open GEDCOM</strong> opens a tree; <strong>Tree Management &gt; Import new GEDCOM records</strong> previews related people to add from another file.</li>
+              <li><strong>Open GEDCOM</strong> opens a tree; <strong>Tree Maintenance &gt; GEDCOM Maintenance &gt; Import New GEDCOM records</strong> previews related people to add from another file.</li>
               <li><strong>Tree Management</strong> groups the tree tools: import, media folder, organise media, duplicate images, orphan records, birth countries, duplicate people, duplicate relationships and Update defaults.</li>
               <li><strong>Select Media Folder</strong> links a folder for GEDCOM media; <strong>Media library</strong> reviews and manages attached files.</li>
               <li><strong>Administration</strong> (Settings &gt; Administration) holds the keyword classification rules, the <strong>Historic City Names List</strong> — an offline reference of historic place names (1700-1970), Prussian, Austro-Hungarian, Russian and British-isles spellings mapped to modern locations, where you can test-resolve a place, add your own aliases or towns, edit coordinates and import/export the tables — and <strong>Change Media Folder</strong>.</li>
@@ -890,9 +909,11 @@
         <label id="lifeEventSpouseField" class="new-gedcom-field life-event-wide" for="lifeEventSpouse" hidden>Spouse<select id="lifeEventSpouse"></select></label>
         <label id="lifeEventNewSpouseGivenField" class="new-gedcom-field" for="lifeEventNewSpouseGiven" hidden>New spouse given name(s)<input id="lifeEventNewSpouseGiven" type="text" maxlength="120" autocomplete="off"></label>
         <label id="lifeEventNewSpouseSurnameField" class="new-gedcom-field" for="lifeEventNewSpouseSurname" hidden>New spouse surname<input id="lifeEventNewSpouseSurname" type="text" maxlength="120" autocomplete="off"></label>
-        <label class="new-gedcom-field" for="lifeEventDate">Date (day and month optional)<input id="lifeEventDate" type="text" maxlength="40" placeholder="1883, MAR 1883 or 14 MAR 1883"><input id="lifeEventDatePicker" type="date" aria-label="Choose exact event date"></label>
-        <label class="new-gedcom-field" for="lifeEventPlace">Place<input id="lifeEventPlace" type="text" maxlength="200" autocomplete="off"></label>
+        <label id="lifeEventDateField" class="new-gedcom-field" for="lifeEventDate">Date (day and month optional)<input id="lifeEventDate" type="text" maxlength="40" placeholder="1883, MAR 1883 or 14 MAR 1883"><input id="lifeEventDatePicker" type="date" aria-label="Choose exact event date"></label>
+        <label id="lifeEventDepartureField" class="new-gedcom-field" for="lifeEventDeparture" hidden>Place of departure<input id="lifeEventDeparture" type="text" maxlength="200" autocomplete="off"></label>
+        <label class="new-gedcom-field" for="lifeEventPlace"><span id="lifeEventPlaceLabel">Place</span><input id="lifeEventPlace" type="text" maxlength="200" autocomplete="off"></label>
         <label id="lifeEventMarriageTypeField" class="new-gedcom-field life-event-wide" for="lifeEventMarriageType" hidden>Marriage type<input id="lifeEventMarriageType" type="text" maxlength="60" list="lifeEventMarriageTypes" placeholder="e.g. Religious, Civil" autocomplete="off"><datalist id="lifeEventMarriageTypes"><option value="Religious"><option value="Civil"><option value="Common law"><option value="Registered partnership"><option value="Same-sex marriage"></datalist></label>
+        <label id="lifeEventReligionField" class="new-gedcom-field life-event-wide" for="lifeEventReligion" hidden>Religion<select id="lifeEventReligion"></select></label>
         <label id="lifeEventDescriptionField" class="new-gedcom-field life-event-wide" for="lifeEventDescription"><span id="lifeEventDescriptionLabel">Notes</span><input id="lifeEventDescription" type="text" maxlength="250" autocomplete="off"></label>
         <label id="lifeEventLongTextField" class="new-gedcom-field life-event-wide" for="lifeEventLongText" hidden><span id="lifeEventLongTextLabel">Biography</span><textarea id="lifeEventLongText" rows="12" maxlength="20000" placeholder="Write the life story, a transcription, a research summary or family notes. Long text is saved as a GEDCOM NOTE with continuation lines."></textarea></label>
         <label id="lifeEventTitleField" class="new-gedcom-field" for="lifeEventTitleText" hidden><span id="lifeEventTitleLabel">Title</span><input id="lifeEventTitleText" type="text" maxlength="120" autocomplete="off"></label>
@@ -920,9 +941,10 @@
                 </div>
               </div>
       <p id="lifeEventError" class="form-error" role="alert" hidden></p>
+      <p id="lifeEventDeleteHint" class="form-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button id="lifeEventSave" class="dialog-button dialog-button-primary" type="submit">Save to GEDCOM</button>
-        <button id="lifeEventDelete" class="dialog-button" type="button" hidden>Delete event</button>
+        <button id="lifeEventDelete" class="dialog-button dialog-button-danger" type="button" hidden>Delete life event</button>
         <button class="dialog-button dialog-button-quiet" type="button" data-close-dialog="lifeEventDialog">Cancel</button>
       </div>
     </form>
@@ -1177,13 +1199,14 @@
     <section class="dialog-panel">
       <h2 id="mediaValidationTitle">Media validation</h2>
       <p id="mediaValidationSummary">Checks every media path recorded in the GEDCOM against the files in the linked media folder.</p>
-      <p class="dialog-hint">A missing file is recorded but not in the media folder. An invalid path is a recorded path the app cannot safely link to the folder, such as an empty FILE line, a network or web address, or a folder outside the media folder. A broken link is a reference that resolves to no file in the folder. Nothing here changes the tree.</p>
+      <p class="dialog-hint">Scan media also adds new attachments from recognised person subfolders to their person's Attached files, without moving files. The GEDCOM tree file is excluded. A missing file is recorded but not in the media folder. An invalid path cannot be safely linked to the folder, such as an empty FILE line or a web address. Delete link removes that GEDCOM file reference after confirmation; Delete all broken links removes every missing-file and invalid-path reference, even if a filter hides it. Files on disk, unsupported types and unchecked links are kept. Deleting a file reference in a shared media record affects everyone using that reference.</p>
       <div id="mediaValidationSummaryBox" class="media-validation-summary" hidden></div>
       <label class="media-validation-filter" for="mediaValidationSearch"><span class="search-glyph" aria-hidden="true">⌕</span><input id="mediaValidationSearch" type="search" placeholder="Filter by file, folder or person" autocomplete="off"></label>
       <div id="mediaValidationList" class="media-organise-list" aria-live="polite"></div>
       <p id="mediaValidationStatus" class="media-organise-status" role="status"></p>
       <div class="dialog-actions">
         <span id="mediaValidationCount" class="media-organise-pending"></span>
+        <button id="mediaValidationDeleteAllButton" class="dialog-button dialog-button-danger" type="button" disabled>Delete all broken links</button>
         <button id="mediaValidationScanButton" class="dialog-button dialog-button-primary" type="button">Scan media</button>
         <button id="closeMediaValidation" class="dialog-button dialog-button-quiet" type="button">Close</button>
       </div>

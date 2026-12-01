@@ -123,74 +123,58 @@
     return '';
   }
 
-  // Files a person record already names, by normalised path or bare name.
+  // Resolve each person's existing links to its actual file, not just its name:
+  // different people's folders can legitimately contain a file with that name.
   function mediaOrganiseLinkedKeys() {
-    const keys = new Set();
-    const add = (path) => {
-      if (!path) return;
-      keys.add(normalizeMediaPath(path));
-      keys.add(normalizeMediaPath(splitName(path)));
-    };
-    for (const person of state.people.values()) for (const path of person.mediaPaths || []) add(path);
-    for (const family of state.families.values()) for (const event of [family.marriage, family.divorce]) for (const path of event?.mediaPaths || []) add(path);
+    const keys = new Map();
+    for (const person of state.people.values()) {
+      const paths = new Set();
+      for (const path of person.mediaPaths || []) {
+        const file = resolveMediaFile(path);
+        paths.add(normalizeMediaPath(file ? state.mediaRelativePaths.get(file) || path : path));
+      }
+      keys.set(person.id, paths);
+    }
     return keys;
   }
 
-  // Walks the folder open in the tab — or, in helper mode, the media files the
-  // launcher already indexed — and adopts every unlinked media file that sits
+  // Refreshes the folder index and adopts every unlinked media file that sits
   // inside a person folder. Returns how many were linked.
-  async function adoptMediaInPersonFolders() {
-    if (!state.people.size) return 0;
+  async function adoptMediaInPersonFolders({ refresh = true } = {}) {
+    if (!state.people.size || (!state.mediaDirectoryHandle && !state.mediaHelper)) return 0;
+    if (refresh) await refreshMediaFolderForScan();
     const core = mediaOrganiseHelpers();
     const linked = mediaOrganiseLinkedKeys();
     let adopted = 0;
     let changed = false;
     const adopt = (relativePath) => {
-      if (linked.has(normalizeMediaPath(relativePath)) || linked.has(normalizeMediaPath(splitName(relativePath)))) return;
       const segments = relativePath.split('/');
       if (segments.length < 2) return;
       const personId = mediaOrganiseFolderOwnerOf(segments[0]);
       if (!personId) return;
       const person = state.people.get(personId);
       if (!person) return;
+      const key = normalizeMediaPath(relativePath);
+      if (linked.get(personId).has(key)) return;
       if (!person.mediaPaths.includes(relativePath)) person.mediaPaths.push(relativePath);
       const paths = state.additionalMedia.get(personId) || [];
       if (!paths.includes(relativePath)) paths.push(relativePath);
       state.additionalMedia.set(personId, paths);
-      linked.add(normalizeMediaPath(relativePath));
-      linked.add(normalizeMediaPath(splitName(relativePath)));
+      linked.get(personId).add(key);
       adopted += 1;
       changed = true;
     };
-    if (state.mediaDirectoryHandle) {
-      const walk = async (directory, prefix) => {
-        for await (const [name, entry] of directory.entries()) {
-          const relativePath = prefix ? `${prefix}/${name}` : name;
-          if (entry.kind === 'directory') { await walk(entry, relativePath); continue; }
-          if (!core.isMediaFile(name)) continue;
-          adopt(relativePath);
-        }
-      };
-      try {
-        await walk(state.mediaDirectoryHandle, '');
-      } catch (error) {
-        console.warn('Person folders could not be checked for new media.', error);
-        return adopted;
+    for (const files of state.mediaIndex?.byName.values() || []) {
+      for (const file of files) {
+        const path = state.mediaRelativePaths.get(file);
+        if (path && core.isMediaFile(path)) adopt(path);
       }
-    } else if (state.mediaHelper && Array.isArray(window.KINSHIP_PRIMARY?.media)) {
-      // Helper mode: the launcher's primary-data.js lists every media file in
-      // the library with its person-folder path.
-      for (const item of window.KINSHIP_PRIMARY.media) {
-        if (item?.path) adopt(item.path);
-      }
-    } else {
-      return 0;
     }
     if (changed) {
-      savePrimaryMedia();
-      saveAdditionalMedia();
+      if (!saveAdditionalMedia()) showToast('New attachments are available in this tab only; browser storage is unavailable.');
       // The media library and details panel pick up the new links.
-      if (state.selectedId) setFocus(state.selectedId, true); else render();
+      state.mediaLibraryCache = null;
+      render();
     }
     return adopted;
   }
@@ -204,8 +188,7 @@
         const relativePath = prefix ? `${prefix}/${name}` : name;
         if (entry.kind === 'directory') { await walk(entry, relativePath); continue; }
         if (!core.isMediaFile(name)) continue;
-        // Sizes let the planner recognise a copy an earlier organise run left in
-        // the destination folder (same name and size = already copied).
+        // Sizes describe the plan; only exact bytes can establish duplicates.
         let size = 0;
         try { size = (await entry.getFile()).size; } catch { size = 0; }
         files.push({ relativePath, size });
@@ -232,13 +215,14 @@
     };
     await walk(directoryHandle, '');
     const request = mediaOrganiseRequest();
-    const organised = core.computeMediaOrganiseState(request.records, request.people, files, {
+    const organised = core.computeMediaOrganiseState(state.gedcomRecords, request.people, files, {
       gedcomText: request.gedcomText,
       archiveFolder: request.archiveFolder,
       mediaFolderName: request.mediaFolderName,
       heroPicks: new Map(Object.entries(request.heroPicks)),
       softNamedFolders: mediaOrganiseSoftNamedFolders(),
-      linkedPaths: request.linkedPaths
+      linkedPaths: request.linkedPaths,
+      folders
     });
     const unusedFolders = core.findUnusedFolders({ ...organised, archiveFolder: request.archiveFolder, folders });
     return { organised, plan: core.planMediaOrganise(organised), unusedFolders };
@@ -268,7 +252,7 @@
     // File names more than one media file shares: a FILE line naming such a
     // name is only rewritten when it spells the exact path.
     const ambiguous = ambiguousNames || new Set();
-    for (const action of plan.actions) {
+    for (const action of [...plan.actions].sort((a, b) => Number(a.kind !== 'copy') - Number(b.kind !== 'copy'))) {
       const segments = action.toPath.split('/');
       try {
         let fromDirectory = directoryHandle;
@@ -283,9 +267,11 @@
         await core.placeMediaFile(source, toDirectory, segments.at(-1));
         // A move or archive takes the file away; a copy leaves it in place.
         if (action.kind !== 'copy') await fromParent.removeEntry(fromName);
-        gedcomText = core.rewriteGedcomFile(gedcomText, action.fromPath, action.toPath, { ambiguousNames: ambiguous });
-        renames.push({ from: action.fromPath, to: action.toPath });
-        summary[action.kind] += 1;
+        if (action.kind !== 'copy') {
+          gedcomText = core.rewriteGedcomFile(gedcomText, action.fromPath, action.toPath, { ambiguousNames: ambiguous });
+          renames.push({ from: action.fromPath, to: action.toPath });
+        }
+        summary[{ move: 'moved', copy: 'copied', replace: 'replaced', archive: 'archived' }[action.kind]] += 1;
       } catch (error) {
         if (error?.name === 'NotFoundError') summary.missing += 1;
         else summary.failed += 1;
@@ -629,14 +615,13 @@ This cannot be undone.`)) return;
       const result = folderMode ? await applyMediaOrganiseWithFolder(mediaOrganisePlanState, ambiguousNames) : await applyMediaOrganiseWithHelper();
       // The GEDCOM now points at the files' new places.
       const nextText = result.gedcomText || '';
+      const selectionsChanged = applyMediaOrganiseHeroRenames(result.renames || []);
       if (nextText && nextText !== (state.gedcomText || serializeGedcomRecords(state.gedcomRecords))) {
         state.gedcomText = nextText;
         state.gedcomRecords = splitGedcomRecords(nextText);
         reparseGedcomRecords();
         markGedcomDirty();
-      }
-      // Card images follow the files they were picked from.
-      applyMediaOrganiseHeroRenames(result.renames || []);
+      } else if (selectionsChanged) reparseGedcomRecords();
       // Every FILE line naming a media file of this folder ends up pointing at
       // its place here, however it spelled the path before (an old install's
       // absolute path, a folder since renamed).
@@ -699,8 +684,7 @@ This cannot be undone.`)) return;
     return state.gedcomDirty ? `${done}${left} Save to GEDCOM keeps the new file paths.` : `${done}${left}`;
   }
 
-  // Moves each hero image choice with its file: a full-path choice stays a full
-  // path, a file-name choice keeps the file name.
+  // Saved attachment and card-image choices must follow moves before reparsing.
   function applyMediaOrganiseHeroRenames(renames) {
     const changes = new Map();
     for (const { from, to } of renames) changes.set(normalizeMediaPath(from), to);
@@ -711,6 +695,16 @@ This cannot be undone.`)) return;
       try { for (const stored of Object.values(readSelection(state.primaryMediaKey) || {})) if (typeof stored === 'string' && stored.includes('/')) { fullPath = true; break; } } catch { }
     }
     let changed = false;
+    for (const [personId, paths] of state.additionalMedia) {
+      const updated = paths.map((path) => {
+        const matches = renames.filter(({ from }) => mediaOrganiseHelpers().sameMediaPath(normalizeMediaPath(path), from));
+        return matches.length === 1 ? matches[0].to : path;
+      });
+      if (updated.some((path, index) => path !== paths[index])) {
+        state.additionalMedia.set(personId, [...new Set(updated)]);
+        changed = true;
+      }
+    }
     for (const [personId, stored] of [...state.primaryMedia]) {
       const to = changes.get(normalizeMediaPath(stored));
       if (!to || to === stored) continue;

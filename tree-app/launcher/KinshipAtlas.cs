@@ -1004,7 +1004,7 @@ static class KinshipAtlasLauncher
     // Works out where every file in the media folder belongs, as the app does:
     // linked files go to each linked person's folder, files in a person's folder
     // follow that person, and everything else goes to "Archive/<date>".
-    static MediaOrganiseResult ComputeMediaOrganise(List<GedcomRecord> records, List<MediaPerson> people, List<MediaEntry> files, string archiveFolder, Dictionary<string, string> heroPicks, string mediaFolderName)
+    static MediaOrganiseResult ComputeMediaOrganise(List<GedcomRecord> records, List<MediaPerson> people, List<MediaEntry> files, string archiveFolder, Dictionary<string, string> heroPicks, string mediaFolderName, IEnumerable<string> folders = null)
     {
         var result = new MediaOrganiseResult();
         string stamp = DateTime.Now.ToString("yyyy-MM-dd");
@@ -1037,17 +1037,34 @@ static class KinshipAtlasLauncher
         // spelling, so the move lands in the folder that exists — instead of
         // computing a fresh name that would match nothing on disk.
         var existingFolderById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (MediaEntry e in entries.Values)
+        var existingFoldersById = new Dictionary<string, Dictionary<string, int>>(StringComparer.OrdinalIgnoreCase);
+        List<MediaReference> references = ReadGedcomMedia(records);
+        var existingFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (MediaEntry entry in entries.Values) existingFolders.Add(entry.Folder);
+        if (folders != null) foreach (string folder in folders) existingFolders.Add(folder);
+        foreach (string existing in existingFolders)
         {
-            string folder = MediaSplit(e.Folder);
+            string folder = MediaSplit(existing);
             if (folder.Length == 0 || folder.IndexOf('/') >= 0) continue;
             var m = System.Text.RegularExpressions.Regex.Match(folder, "\\[([^\\]]+)\\]\\s*$");
             if (!m.Success) continue;
             string pid = m.Groups[1].Value.Trim('@');
             if (!byId.ContainsKey(pid)) continue;
-            string prev;
-            if (!existingFolderById.TryGetValue(pid, out prev)) existingFolderById[pid] = folder;
-            else if (!string.Equals(prev, folder, StringComparison.OrdinalIgnoreCase)) existingFolderById[pid] = "";   // two folders claim the id: no reuse
+            if (!existingFoldersById.ContainsKey(pid)) existingFoldersById[pid] = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            if (!existingFoldersById[pid].ContainsKey(folder)) existingFoldersById[pid][folder] = 0;
+            foreach (MediaReference reference in references)
+            {
+                string linkedFolder = MediaNormalize(MediaFolderOf(reference.Path));
+                string folderKey = MediaNormalize(folder);
+                if (linkedFolder == folderKey || linkedFolder.EndsWith("/" + folderKey, StringComparison.OrdinalIgnoreCase)) existingFoldersById[pid][folder]++;
+            }
+        }
+        foreach (var personFolders in existingFoldersById)
+        {
+            var ranked = new List<KeyValuePair<string, int>>(personFolders.Value);
+            ranked.Sort((left, right) => right.Value.CompareTo(left.Value));
+            if (ranked.Count == 1 || ranked[0].Value > ranked[1].Value) existingFolderById[personFolders.Key] = ranked[0].Key;
+            else result.Warnings.Add("Several folders belong to " + personFolders.Key + ", with no uniquely preferred linked folder. Existing files stay in place; files outside those folders need a folder choice before moving.");
         }
         Func<string, string> folderFor = delegate (string id)
         {
@@ -1055,14 +1072,27 @@ static class KinshipAtlasLauncher
             if (!byId.TryGetValue(id, out owner) || owner == null) return "";
             string existing;
             if (existingFolderById.TryGetValue(id, out existing) && existing.Length > 0) return existing;
+            if (existingFoldersById.ContainsKey(id) && existingFoldersById[id].Count > 1) return "";
             return MediaPersonFolder(owner);
+        };
+        Func<string, string, string> folderForFile = delegate (string id, string current)
+        {
+            string preferred = folderFor(id);
+            if (preferred.Length > 0) return preferred;
+            Dictionary<string, int> candidates;
+            if (existingFoldersById.TryGetValue(id, out candidates) && candidates.ContainsKey(current)) return current;
+            return "";
         };
         foreach (string pid in byId.Keys)
         {
-            string folder = MediaNormalize(folderFor(pid));
-            if (folder.Length == 0) continue;
-            if (!foldersOf.ContainsKey(folder)) foldersOf[folder] = new List<string>();
-            foldersOf[folder].Add(pid);
+            var candidates = existingFoldersById.ContainsKey(pid) ? new List<string>(existingFoldersById[pid].Keys) : new List<string> { folderFor(pid) };
+            foreach (string candidate in candidates)
+            {
+                string folder = MediaNormalize(candidate);
+                if (folder.Length == 0) continue;
+                if (!foldersOf.ContainsKey(folder)) foldersOf[folder] = new List<string>();
+                foldersOf[folder].Add(pid);
+            }
         }
         string archiveKey = MediaNormalize(archiveFolder);
         Func<string, bool> isArchive = delegate (string folder)
@@ -1076,7 +1106,9 @@ static class KinshipAtlasLauncher
             if (entries.ContainsKey(key)) return key;
             string relative = MediaNormalize(MediaRelativeReference(path, mediaFolderName));
             if (relative != key && entries.ContainsKey(relative)) return relative;
-            foreach (string candidate in entries.Keys) if (SameMediaPath(relative, candidate)) return candidate;
+            var matches = new List<string>();
+            foreach (string candidate in entries.Keys) if (SameMediaPath(relative, candidate)) matches.Add(candidate);
+            if (matches.Count == 1) return matches[0];
             return key;
         };
         var byName = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -1113,7 +1145,6 @@ static class KinshipAtlasLauncher
             return candidates.Count == 1 ? candidates[0] : key;
         };
 
-        List<MediaReference> references = ReadGedcomMedia(records);
         var users = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         var mediumsOf = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         Action<string, string> addUser = delegate (string key, string id)
@@ -1171,6 +1202,7 @@ static class KinshipAtlasLauncher
         {
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (MediaEntry entry in entries.Values) if (MediaNormalize(entry.Folder) == MediaNormalize(folder)) names.Add(entry.Name);
+            foreach (MediaAction action in result.Actions) if (MediaNormalize(MediaFolderOf(action.ToPath)) == MediaNormalize(folder)) names.Add(MediaFileName(action.ToPath));
             return names;
         };
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1193,12 +1225,13 @@ static class KinshipAtlasLauncher
                 string keeperId = personIds[0];
                 foreach (string candidate in personIds)
                 {
-                    if (MediaNormalize(folderFor(candidate)) == MediaNormalize(entry.Folder)) { keeperId = candidate; break; }
+                    if (MediaNormalize(folderForFile(candidate, entry.Folder)) == MediaNormalize(entry.Folder)) { keeperId = candidate; break; }
                 }
                 for (int index = 0; index < personIds.Count; index++)
                 {
                     string id = personIds[index];
-                    string folder = folderFor(id);
+                    string folder = folderForFile(id, entry.Folder);
+                    if (folder.Length == 0) continue;
                     string wanted = folder + "/" + entry.Name;
                     string wantedKey = MediaNormalize(wanted);
                     if (wantedKey == key) continue;
@@ -1208,16 +1241,16 @@ static class KinshipAtlasLauncher
                     string kind = id == keeperId ? "move" : "copy";
                     if (occupant != null && kind == "move")
                     {
-                        List<string> existingOwners;
-                        owners.TryGetValue(wantedKey, out existingOwners);
-                        bool sameImage = string.Join(",", existingOwners ?? new List<string>()) == string.Join(",", personIds)
-                            || (occupant.Size > 0 && entry.Size > 0 && occupant.Size == entry.Size);
-                        if (sameImage) continue;
-                        kind = "replace";
+                        // Equal sizes or owners do not prove equal contents.
+                        toPath = folder + "/" + UniqueMediaName(entry.Name, namesIn(folder));
                     }
                     else if (occupant != null || used.Contains(wantedKey))
                     {
-                        if (occupant != null && occupant.Size > 0 && entry.Size > 0 && occupant.Size == entry.Size) continue;   // already copied earlier
+                        if (occupant != null && kind == "copy")
+                        {
+                            result.Warnings.Add("\"" + wanted + "\" already exists. The source was kept; use Find duplicate images to compare exact contents.");
+                            continue;
+                        }
                         // Without sizes, a copy an earlier run made is still
                         // recognised by its numbered name ("name (2).jpg"…)
                         // sitting beside the wanted "name.jpg" in the folder.
@@ -1243,7 +1276,7 @@ static class KinshipAtlasLauncher
             string targetFolder = archiveTarget;
             if (named != null && named.Count == 1)
             {
-                targetFolder = folderFor(named[0]);
+                targetFolder = folderForFile(named[0], current);
                 archiveKind = "move";
                 ownerId = named[0];
             }
@@ -1251,6 +1284,7 @@ static class KinshipAtlasLauncher
             {
                 string personId = chosen[key][0];
                 targetFolder = folderFor(personId);
+                if (targetFolder.Length == 0) continue;
                 archiveKind = "move";
                 ownerId = personId;
                 result.Warnings.Add("\"" + entry.Relative + "\" is an unlinked card image, so it moves to the person's folder instead of the archive.");
@@ -1315,7 +1349,7 @@ static class KinshipAtlasLauncher
             string value = match.Groups[2].Value.Trim();
             bool quoted = value.Length > 1 && value.StartsWith("\"") && value.EndsWith("\"");
             string key = MediaNormalize(quoted ? value.Substring(1, value.Length - 2) : value);
-            if (key != from && !(byName && MediaFileName(key).ToLowerInvariant() == fileName)) continue;
+            if (key != from && !key.EndsWith("/" + from, StringComparison.OrdinalIgnoreCase) && !(byName && MediaFileName(key).ToLowerInvariant() == fileName)) continue;
             lines[index] = match.Groups[1].Value + (quoted ? "\"" + replacement + "\"" : replacement) + carriage;
             changed = true;
         }
@@ -1325,7 +1359,7 @@ static class KinshipAtlasLauncher
     // Removes every FILE line that names the given file. Line endings and
     // everything else are kept; the text is returned as it was when nothing
     // pointed at the file.
-    static string RemoveGedcomFileReferences(string gedcomText, string oldPath)
+    static string RemoveGedcomFileReferences(string gedcomText, string oldPath, HashSet<string> ambiguousNames = null)
     {
         string target = MediaNormalize(oldPath);
         if (target.Length == 0) return gedcomText;
@@ -1341,7 +1375,7 @@ static class KinshipAtlasLauncher
                 string value = match.Groups[1].Value.Trim();
                 bool quoted = value.Length > 1 && value.StartsWith("\"") && value.EndsWith("\"");
                 string key = MediaNormalize(quoted ? value.Substring(1, value.Length - 2) : value);
-                if (key == target || key == fileName) { changed = true; continue; }
+                if (key == target || key.EndsWith("/" + target, StringComparison.OrdinalIgnoreCase) || (key == fileName && (ambiguousNames == null || !ambiguousNames.Contains(fileName)))) { changed = true; continue; }
             }
             kept.Add(rawLine);
         }
@@ -1499,8 +1533,9 @@ static class KinshipAtlasLauncher
         MediaOrganiseResult plan;
         try
         {
-            List<GedcomRecord> gedcomRecords = records ?? SplitGedcomRecords(gedcomText);
-            plan = ComputeMediaOrganise(gedcomRecords, ReadMediaPeople(peopleJson), mediaEntries, archiveFolder, ReadHeroPicks(json), mediaFolderName);
+            List<GedcomRecord> gedcomRecords = SplitGedcomRecords(gedcomText);
+            plan = ComputeMediaOrganise(gedcomRecords, ReadMediaPeople(peopleJson), mediaEntries, archiveFolder, ReadHeroPicks(json), mediaFolderName,
+                Array.ConvertAll(Directory.GetDirectories(mediaDir), directory => Path.GetFileName(directory)));
         }
         catch
         {
@@ -1514,12 +1549,16 @@ static class KinshipAtlasLauncher
         var renames = new StringBuilder("[");
         bool first = true;
         bool firstRename = true;
-        foreach (MediaAction action in plan.Actions)
+        int moved = 0, copied = 0, replaced = 0, archived = 0, failed = 0;
+        var actions = new List<MediaAction>(plan.Actions);
+        actions.Sort((left, right) => (left.Kind == "copy" ? 0 : 1).CompareTo(right.Kind == "copy" ? 0 : 1));
+        foreach (MediaAction action in actions)
         {
             string toPath;
             try { toPath = PlaceMediaFile(mediaDir, action); }
             catch (Exception error)
             {
+                failed++;
                 if (!first) moves.Append(',');
                 first = false;
                 moves.Append("{\"kind\":").Append(Js(action.Kind)).Append(",\"fromPath\":").Append(Js(action.FromPath))
@@ -1530,15 +1569,15 @@ static class KinshipAtlasLauncher
             first = false;
             moves.Append("{\"kind\":").Append(Js(action.Kind)).Append(",\"fromPath\":").Append(Js(action.FromPath))
               .Append(",\"toPath\":").Append(Js(toPath)).Append(",\"ok\":true}");
+            if (action.Kind == "move") moved++;
+            else if (action.Kind == "copy") copied++;
+            else if (action.Kind == "replace") replaced++;
+            else if (action.Kind == "archive") archived++;
             if (action.Kind == "copy") continue;
-            string before = gedcomText;
             gedcomText = RewriteGedcomFile(gedcomText, action.FromPath, toPath, ambiguousNames);
-            if (gedcomText != before)
-            {
-                if (!firstRename) renames.Append(',');
-                firstRename = false;
-                renames.Append("{\"from\":").Append(Js(action.FromPath)).Append(",\"to\":").Append(Js(toPath)).Append('}');
-            }
+            if (!firstRename) renames.Append(',');
+            firstRename = false;
+            renames.Append("{\"from\":").Append(Js(action.FromPath)).Append(",\"to\":").Append(Js(toPath)).Append('}');
         }
         moves.Append(']');
         renames.Append(']');
@@ -1546,13 +1585,11 @@ static class KinshipAtlasLauncher
         // its place here, however it spelled the path before.
         try { gedcomText = RepointGedcomFiles(gedcomText, ListMediaEntries(mediaDir), mediaFolderName, archiveFolder); } catch { }
         try { WritePrimaryData(appDir); } catch { }
-        int failed = 0;
-        foreach (MediaAction action in plan.Actions) if (moves.ToString().Contains("\"fromPath\":" + Js(action.FromPath) + ",\"toPath\":" + Js(action.ToPath) + ",\"ok\":false")) failed++;
         return "{\"ok\":true,\"moves\":" + moves + ",\"renames\":" + renames +
-            ",\"summary\":{\"moved\":" + plan.Actions.FindAll(a => a.Kind == "move").Count +
-            ",\"copied\":" + plan.Actions.FindAll(a => a.Kind == "copy").Count +
-            ",\"replaced\":" + plan.Actions.FindAll(a => a.Kind == "replace").Count +
-            ",\"archived\":" + plan.Actions.FindAll(a => a.Kind == "archive").Count +
+            ",\"summary\":{\"moved\":" + moved +
+            ",\"copied\":" + copied +
+            ",\"replaced\":" + replaced +
+            ",\"archived\":" + archived +
             ",\"failed\":" + failed + "},\"warnings\":" + MediaWarningsJson(plan.Warnings) +
             ",\"unsupported\":[] ,\"gedcomText\":" + Js(gedcomText) + "}";
     }
@@ -1604,7 +1641,7 @@ static class KinshipAtlasLauncher
             reply = MediaOrganiseReply(appDir, mediaDir, json, records, peopleJson);
         }
         catch { reply = "{\"error\":\"The media folder could not be organised. Some files may already have moved.\"}"; }
-        Send(ctx, reply.Contains("\"error\"") ? 500 : 200, Encoding.UTF8.GetBytes(reply), "application/json");
+        Send(ctx, reply.StartsWith("{\"error\":", StringComparison.Ordinal) ? 500 : 200, Encoding.UTF8.GetBytes(reply), "application/json");
     }
 
     // POST /api/duplicates: lists the exact duplicate images and PDFs (apply
@@ -1631,12 +1668,14 @@ static class KinshipAtlasLauncher
         string gedcomText;
         try { gedcomText = File.ReadAllText(gedcomPath); } catch { SendJson(ctx, 500, "{\"error\":\"The GEDCOM file could not be read.\"}"); return; }
         bool apply = System.Text.RegularExpressions.Regex.IsMatch(json, "\"apply\"\\s*:\\s*true");
+        string requestedText = JsonString(json, "gedcomText");
+        if (apply && requestedText != null && System.Text.RegularExpressions.Regex.IsMatch(requestedText, "(^|\\n)0 TRLR\\s*$")) gedcomText = requestedText;
         try
         {
             if (apply)
             {
                 string reply = DuplicatesApplyReply(mediaDir, gedcomText, json);
-                SendJson(ctx, reply.Contains("\"error\"") ? 500 : 200, reply);
+                SendJson(ctx, reply.StartsWith("{\"error\":", StringComparison.Ordinal) ? 500 : 200, reply);
             }
             else
             {
@@ -1697,15 +1736,16 @@ static class KinshipAtlasLauncher
         string keepPath = Path.GetFullPath(Path.Combine(root, keepRelative.Replace('/', '\\')));
         if (!keepPath.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !File.Exists(keepPath)) return "{\"error\":\"The file to keep is no longer in the media folder.\"}";
         string keepHash = Sha256Hex(File.ReadAllBytes(keepPath));
+        HashSet<string> ambiguousNames = AmbiguousMediaNames(ListMediaEntries(mediaDir));
         string archiveFolder = (JsonString(json, "archiveFolder") ?? "Archive").Trim();
         if (archiveFolder.Length == 0) archiveFolder = "Archive";
         var removed = new StringBuilder("[");
         var failed = new StringBuilder("[");
         bool firstRemoved = true;
         bool firstFailed = true;
-        foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(json, "\"files\"\\s*:\\s*\\[(.*?)\\]"))
-        {
-            foreach (System.Text.RegularExpressions.Match item in System.Text.RegularExpressions.Regex.Matches(match.Groups[1].Value, "\"((?:[^\"\\\\]|\\\\.)*)\""))
+        var fileList = System.Text.RegularExpressions.Regex.Match(json, "\"files\"\\s*:\\s*\\[((?:\\s*\"(?:[^\"\\\\]|\\\\.)*\"\\s*,?)*)\\]");
+        if (!fileList.Success || fileList.Groups[1].Value.Trim().Length == 0) return "{\"error\":\"No duplicate files were selected.\"}";
+        foreach (System.Text.RegularExpressions.Match item in System.Text.RegularExpressions.Regex.Matches(fileList.Groups[1].Value, "\"((?:[^\"\\\\]|\\\\.)*)\""))
             {
                 string relative = System.Text.RegularExpressions.Regex.Unescape(item.Groups[1].Value).Replace('\\', '/');
                 string full = Path.GetFullPath(Path.Combine(root, relative));
@@ -1713,6 +1753,7 @@ static class KinshipAtlasLauncher
                 try
                 {
                     if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !File.Exists(full)) error = "The file is no longer in the media folder.";
+                    else if (string.Equals(full, keepPath, StringComparison.OrdinalIgnoreCase)) error = "The copy that is kept cannot be removed.";
                     else if (Sha256Hex(File.ReadAllBytes(full)) != keepHash) error = "The file is not an exact copy of the one kept, so it was left alone.";
                     else
                     {
@@ -1725,7 +1766,7 @@ static class KinshipAtlasLauncher
                             File.Copy(full, target);
                         }
                         File.Delete(full);
-                        gedcomText = RemoveGedcomFileReferences(gedcomText, relative);
+                        gedcomText = RemoveGedcomFileReferences(gedcomText, relative, ambiguousNames);
                     }
                 }
                 catch (Exception ex) { error = ex.Message; }
@@ -1742,7 +1783,6 @@ static class KinshipAtlasLauncher
                     failed.Append("{\"file\":").Append(Js(relative)).Append(",\"error\":").Append(Js(error)).Append('}');
                 }
             }
-        }
         removed.Append(']');
         failed.Append(']');
         try { WritePrimaryData(Path.GetDirectoryName(Path.GetDirectoryName(mediaDir.TrimEnd('\\')))); } catch { }

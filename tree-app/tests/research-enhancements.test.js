@@ -204,7 +204,17 @@ test('Biography is a life event with a long-text editor and a TITL headline', ()
   assert.ok(html.includes('id="lifeEventTitleText"'), 'a title field exists');
   // Long text is written as NOTE plus CONT lines and read back.
   assert.match(slice('function longTextNoteLines(text)', 'function setLifeEventLongNote'), /3 CONT/, 'paragraphs become CONT lines');
-  assert.match(source, /else if \(tag === 'TITL'\) activeEvent\.title/, 'the parser reads TITL');
+  const parser = vm.createContext({});
+  vm.runInContext(slice('const eventNames = {', 'const countryFlagAliases')
+    + fs.readFileSync(path.join(root, 'src', 'modules', '03-gedcom-primitives.js'), 'utf8')
+    + fs.readFileSync(path.join(root, 'src', 'modules', '05-gedcom-parse.js'), 'utf8'), parser);
+  const parsed = parser.parseGedcom([
+    '0 HEAD', '0 @I1@ INDI', '1 NAME Sample /Example/', '1 EVEN', '2 TYPE Biography',
+    '2 TITL Example life story', '2 NOTE First paragraph', '3 CONT Second paragraph',
+    '2 OBJE', '3 FILE story.pdf', '3 TITL Attached document title', '0 TRLR'
+  ].join('\n'));
+  assert.equal(parsed.people.get('I1').events[0].title, 'Example life story',
+    'the parser reads the event headline, not an attached document title');
 });
 
 test('Biography contributes to the Research Score', () => {
@@ -248,6 +258,7 @@ test('keyword matching is whole-word, case-insensitive and priority-ordered', ()
   assert.equal(api.mediaClassificationFor('Obituary for John Smith').rule.keyword, 'obituary');
   const military = api.mediaClassificationFor('Military service file');
   assert.equal(military.rule.keyword, 'military service', 'the longer phrase beats the single word');
+  assert.equal(api.mediaClassificationFor('Membership certificate for Example Society').classification, 'membership');
   // A generic word still matches; text with no keyword at all does not.
   assert.equal(api.mediaClassificationFor('a photograph of a farm').classification, 'family-photo');
   assert.equal(api.mediaClassificationFor('a scanned page of handwriting'), null, 'no match means no suggestion');
@@ -308,6 +319,24 @@ test('the classification tool reads source text and keeps an undo snapshot', () 
   assert.match(tool, /source\.title, source\.author, source\.text, source\.description/, 'title, author and text are used');
   assert.match(tool, /mediaClassificationUndoStack\.push\(previous\)/, 'the previous values are kept for Undo');
   assert.match(tool, /const before = state\.mediaTypes\.get\(key\) \|\| ''/, 'the previous value is read before writing');
+});
+
+test('classification review omits current classifications that already match the suggestion', () => {
+  const context = vm.createContext({
+    state: {
+      people: new Map([['I1', person({ mediaPaths: ['correct.jpg', 'change.jpg', 'new.jpg', 'no-rule.jpg', 'PROTECTED.JPG'] })]]),
+      families: new Map(), sources: new Map(),
+      mediaTypes: new Map([['correct.jpg', 'portrait'], ['change.jpg', 'birth'], ['protected.jpg', 'portrait']])
+    },
+    normalizeMediaPath: (path) => path.toLowerCase(),
+    mediaTypeOptions: [['portrait', 'Portrait'], ['birth', 'Birth']],
+    mediaClassificationFor: (text) => text.includes('no-rule') ? null
+      : text.includes('PROTECTED') ? { classification: 'birth', rule: { id: 'birth', keyword: 'birth' } }
+      : { classification: 'portrait', rule: { id: 'portrait', keyword: 'portrait', description: 'Portrait' } }
+  });
+  vm.runInContext(slice('function mediaClassificationSourceText(path, links)', 'let mediaClassificationRows ='), context);
+  const rows = vm.runInContext('mediaClassificationScan([])', context);
+  assert.deepEqual(Array.from(rows, (row) => row.path), ['change.jpg', 'new.jpg']);
 });
 
 // ---------- Parts 9 and 10: Administration ----------

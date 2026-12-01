@@ -217,6 +217,7 @@
     const failed = [];
     if (state.mediaDirectoryHandle) {
       // The folder is open here: copy and delete the files in this tab.
+      const ambiguousNames = await mediaOrganiseAmbiguousNames();
       const directoryHandle = state.mediaDirectoryHandle;
       const stamp = new Date().toISOString().slice(0, 10);
       for (const { files } of work) {
@@ -235,7 +236,7 @@
               await core.placeMediaFile(handle, archive, name);
             }
             await parent.removeEntry(segments.at(-1));
-            gedcomText = core.removeGedcomFileReferences(gedcomText, file.relativePath);
+            gedcomText = core.removeGedcomFileReferences(gedcomText, file.relativePath, { ambiguousNames });
             removed.push({ file: file.relativePath, action: mode });
           } catch (error) {
             failed.push({ file: file.relativePath, error: error?.message || 'The file could not be removed.' });
@@ -383,7 +384,7 @@
       const section = document.createElement('section');
       section.className = `duplicate-media-group${group.protected ? ' is-protected' : ''}`;
       const heading = document.createElement('h4');
-      const where = duplicateFolderLabel(group.folder || group.keeper.folder || '');
+      const where = duplicateFolderLabel(group.folder || group.files.find((file) => file.keeper)?.folder || '');
       heading.textContent = `${duplicateSize(group.bytes)} · ${group.files.length} copies in ${where}${group.protected ? ' · in use, so it is left alone' : ''}`;
       section.append(heading);
       for (const file of group.files) {
@@ -464,6 +465,15 @@
   // Drops the removed files from the index, the library cache and the records, so
   // nothing keeps showing a file that is gone, then saves the GEDCOM.
   async function afterDuplicateRemoval(result, removedPaths) {
+    if (!removedPaths.size) return;
+    for (const [id, paths] of state.additionalMedia) {
+      const kept = paths.filter((path) => {
+        const file = resolveMediaFile(path);
+        return !removedPaths.has(normalizeMediaPath(file ? state.mediaRelativePaths.get(file) || path : path));
+      });
+      if (kept.length) state.additionalMedia.set(id, kept);
+      else state.additionalMedia.delete(id);
+    }
     const nextText = result.gedcomText || '';
     if (nextText && nextText !== (state.gedcomText || serializeGedcomRecords(state.gedcomRecords))) {
       state.gedcomText = nextText;
@@ -483,7 +493,8 @@
     state.mediaLibraryCacheKey = '';
     state.mediaFaceAnalysis = null;
     releaseMediaUrls();
-    if (state.mediaDirectoryHandle) await indexMediaDirectory(state.mediaDirectoryHandle);
+    await refreshMediaFolderForScan();
+    saveAdditionalMedia();
     await persistActiveSession();
     if (state.selectedId) setFocus(state.selectedId, true); else render();
     if (state.gedcomDirty) await saveGedcomFile({ interactive: true });
@@ -505,14 +516,17 @@
       await afterDuplicateRemoval(result, removedPaths);
       const failed = result.failed || [];
       const removedCount = (result.removed || []).length;
-      ui.summary.textContent = `${removedCount} file${removedCount === 1 ? '' : 's'} ${mode === 'delete' ? 'deleted' : 'archived'}${failed.length ? `; ${failed.length} could not be removed (${failed[0].error})` : ''}.`;
       duplicateGroups = duplicateGroups
         .map((group) => ({ ...group, files: group.files.filter((file) => !removedPaths.has(normalizeMediaPath(file.relativePath))) }))
         .filter((group) => group.files.length > 1);
       duplicateSelected.clear();
       renderDuplicateGroups(duplicateGroups);
+      ui.summary.textContent = `${removedCount} file${removedCount === 1 ? '' : 's'} ${mode === 'delete' ? 'deleted' : 'archived'}${failed.length ? `; ${failed.length} could not be removed (${failed[0].error})` : ''}.`;
+      if (failed.length) showToast(ui.summary.textContent);
     } catch (error) {
+      console.error('Duplicate removal failed:', error);
       ui.summary.textContent = error?.message || 'The duplicate files could not be removed.';
+      showToast(ui.summary.textContent);
     } finally {
       duplicateBusy = false;
       setDuplicateBusy(false);

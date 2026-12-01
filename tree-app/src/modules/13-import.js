@@ -17,11 +17,11 @@
   // Merging a matched person adds only details the open tree lacks; values that differ are reported and never overwritten.
   const mergeSkippedTags = new Set(['FAMS', 'FAMC', 'CHAN', 'RIN', '_UID', 'UID', 'AFN', 'RFN', 'REFN']);
   const mergeSingletonTags = new Set(['SEX', 'BIRT', 'DEAT', 'BURI', 'CREM']);
-  const mergeSingleValueTags = new Set(['DATE', 'PLAC', 'TYPE', 'AGE', 'CAUS', 'PAGE', 'QUAY', 'GIVN', 'SURN', 'NPFX', 'NSFX', 'SPFX', 'NICK']);
+  const mergeSingleValueTags = new Set(['DATE', 'PLAC', 'TYPE', 'RELI', '_DEPARTURE', 'AGE', 'CAUS', 'PAGE', 'QUAY', 'GIVN', 'SURN', 'NPFX', 'NSFX', 'SPFX', 'NICK']);
   const mergeTagNames = {
     DATE: 'date', PLAC: 'place', TYPE: 'type', AGE: 'age', CAUS: 'cause', PAGE: 'page', QUAY: 'source quality',
     GIVN: 'given names', SURN: 'surname', NICK: 'nickname', NOTE: 'note', SOUR: 'source citation', OBJE: 'media',
-    ADDR: 'address', NAME: 'name', SEX: 'sex', CREM: 'Cremation', TITL: 'title', RELI: 'religion', NATI: 'nationality'
+    ADDR: 'address', NAME: 'name', SEX: 'sex', CREM: 'Cremation', TITL: 'title', RELI: 'religion', _DEPARTURE: 'place of departure', NATI: 'nationality'
   };
   const mergeLinePattern = /^(\d+)\s+(?:@[^@]+@\s+)?([A-Za-z0-9_]+)(?:\s+(.*))?$/;
   const mergeNormalize = (value) => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
@@ -153,42 +153,116 @@
     return lines;
   }
 
-  // People only match when first given name, surname and birth date text are the same (ignoring case and spacing).
+  // People only match when first given name, surname and birth date agree exactly; year-only and fuzzy matches require review.
   function importMatchKey(person) {
     const birthDate = person.events.find((event) => event.type === 'BIRT' && event.date)?.date || '';
-    if (!birthDate) return '';
     const normalize = (value) => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
     const firstName = String(person.givenName || '').trim().split(/\s+/)[0] || '';
-    return [normalize(firstName), normalize(person.surname), normalize(birthDate)].join('|');
+    if (!birthDate || !firstName || !person.surname) return '';
+    return [normalize(firstName), normalize(person.surname), datePickerValue(birthDate) || normalize(birthDate)].join('|');
+  }
+
+  function importBirthYear(person) {
+    const date = person.events.find((event) => event.type === 'BIRT' && event.date)?.date || '';
+    // About/Abt. do not change the stated year. Ranges spanning years are not a single-year match.
+    const years = [...new Set(date.match(/\b\d{4}\b/g) || [])];
+    return years.length === 1 ? years[0] : '';
+  }
+
+  function importNameParts(person) {
+    const normalize = (value) => String(value || '').normalize('NFKD').toLocaleLowerCase()
+      .replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, '');
+    return [normalize(String(person.givenName || '').trim().split(/\s+/)[0]), normalize(person.surname)];
+  }
+
+  function importSoundex(name) {
+    if (!/^[a-z]{3,}$/.test(name)) return '';
+    const groups = { b: '1', f: '1', p: '1', v: '1', c: '2', g: '2', j: '2', k: '2', q: '2', s: '2', x: '2', z: '2',
+      d: '3', t: '3', l: '4', m: '5', n: '5', r: '6' };
+    let code = name[0];
+    let previous = groups[name[0]] || '';
+    for (const letter of name.slice(1)) {
+      if (letter === 'h' || letter === 'w') continue;
+      const digit = groups[letter] || '';
+      if (digit && digit !== previous) code += digit;
+      previous = digit;
+    }
+    return code.padEnd(4, '0').slice(0, 4);
+  }
+
+  function importNamesSimilar(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    if (Math.min(a.length, b.length) < 3) return false;
+    const sound = importSoundex(a);
+    if (sound && sound === importSoundex(b)) return true;
+    const budget = Math.min(a.length, b.length) >= 7 ? 2 : 1;
+    return boundedEditDistance(a, b, budget) <= budget;
   }
 
   // Works out which people in an import file are new and connected to the open tree, without changing anything.
   function planGedcomImport(text) {
     const incoming = parseGedcom(text);
     const existingByKey = new Map();
+    const existingByYear = new Map();
     for (const person of state.people.values()) {
       const key = importMatchKey(person);
-      if (!key) continue;
-      if (!existingByKey.has(key)) existingByKey.set(key, []);
-      existingByKey.get(key).push(person.id);
+      if (key) {
+        if (!existingByKey.has(key)) existingByKey.set(key, []);
+        existingByKey.get(key).push(person.id);
+      }
+      const year = importBirthYear(person);
+      if (!year) continue;
+      if (!existingByYear.has(year)) existingByYear.set(year, []);
+      existingByYear.get(year).push({ person, names: importNameParts(person) });
     }
-    // anchors: people in the file who match exactly one existing person; links to them become links into the tree.
-    const anchors = new Map();
+    const exactAnchors = new Map();
     const candidates = new Set();
+    const reviews = [];
     let noBirthDate = 0;
-    let alreadyInTree = 0;
-    let ambiguous = 0;
     for (const person of incoming.people.values()) {
-      const key = importMatchKey(person);
-      if (!key) { noBirthDate += 1; continue; }
-      const matches = existingByKey.get(key);
-      if (matches) {
-        alreadyInTree += 1;
-        if (matches.length === 1) anchors.set(person.id, matches[0]);
-        else ambiguous += 1;
+      const year = importBirthYear(person);
+      if (!year) { noBirthDate += 1; continue; }
+      const exact = existingByKey.get(importMatchKey(person)) || [];
+      if (exact.length === 1) {
+        exactAnchors.set(person.id, exact[0]);
         continue;
       }
-      candidates.add(person.id);
+      const names = importNameParts(person);
+      const matches = (existingByYear.get(year) || [])
+        .filter((entry) => exact.includes(entry.person.id)
+          || names.some(Boolean) && names.every((name, index) => name === entry.names[index])
+          || importNamesSimilar(names[0], entry.names[0]) && importNamesSimilar(names[1], entry.names[1]))
+        .map((entry) => ({
+          existingId: entry.person.id,
+          reason: names[0] === entry.names[0] && names[1] === entry.names[1]
+            ? names.every(Boolean) ? 'Same first name, surname and birth year; check the original dates and other details.'
+              : 'Available name details and birth year agree, but the name is incomplete. Check other evidence.'
+            : 'Similar or sounds-like first name and surname, with the same birth year.'
+        }));
+      if (matches.length) reviews.push({ incomingId: person.id, matches });
+      else candidates.add(person.id);
+    }
+    return resolveGedcomImportReviews({
+      incoming, exactAnchors, candidates, reviews, reviewChoices: new Map(), mergeCache: new Map(),
+      noBirthDate, total: incoming.people.size
+    });
+  }
+
+  function resolveGedcomImportReviews(plan) {
+    const { incoming } = plan;
+    const anchors = new Map(plan.exactAnchors);
+    const candidates = new Set(plan.candidates);
+    let unresolved = 0;
+    let skipped = 0;
+    for (const review of plan.reviews) {
+      const choice = plan.reviewChoices.get(review.incomingId);
+      if (!choice) { unresolved += 1; continue; }
+      if (choice === 'new') candidates.add(review.incomingId);
+      else if (choice === 'skip') skipped += 1;
+      else if (choice.startsWith('match:') && review.matches.some((match) => match.existingId === choice.slice(6))
+        && state.people.has(choice.slice(6))) anchors.set(review.incomingId, choice.slice(6));
+      else throw new Error('An import review choice no longer identifies a valid matching person.');
     }
     const neighbours = new Map();
     for (const family of incoming.families.values()) {
@@ -203,8 +277,8 @@
     for (const id of candidates) {
       if ([...(neighbours.get(id) || [])].some((other) => anchors.has(other))) { importIds.add(id); queue.push(id); }
     }
-    while (queue.length) {
-      for (const other of neighbours.get(queue.shift()) || []) {
+    for (let index = 0; index < queue.length; index += 1) {
+      for (const other of neighbours.get(queue[index]) || []) {
         if (candidates.has(other) && !importIds.has(other)) { importIds.add(other); queue.push(other); }
       }
     }
@@ -212,13 +286,17 @@
     const existingRecords = new Map(state.gedcomRecords.filter((record) => record.xref).map((record) => [record.xref, record]));
     const merges = [];
     for (const [incomingId, existingId] of anchors) {
-      const additions = importMergeAdditions(incomingRecords.get(incomingId)?.lines, existingRecords.get(existingId)?.lines, incomingRecords, existingRecords);
+      const key = JSON.stringify([incomingId, existingId]);
+      if (!plan.mergeCache.has(key)) plan.mergeCache.set(key,
+        importMergeAdditions(incomingRecords.get(incomingId)?.lines, existingRecords.get(existingId)?.lines, incomingRecords, existingRecords));
+      const additions = plan.mergeCache.get(key);
       if (additions.blocks.length || additions.fills.length) merges.push({ incomingId, existingId, ...additions });
     }
-    return {
-      incoming, anchors, importIds, noBirthDate, alreadyInTree, ambiguous, merges,
-      total: incoming.people.size, newPeople: candidates.size, unconnected: candidates.size - importIds.size
-    };
+    Object.assign(plan, {
+      anchors, importIds, merges, unresolved, skipped, alreadyInTree: anchors.size,
+      newPeople: candidates.size, unconnected: candidates.size - importIds.size
+    });
+    return plan;
   }
 
   function appendRecordLine(record, line) {
@@ -231,6 +309,10 @@
   // Appends the planned people with their life events, families and cited records, re-numbering every xref,
   // then adds the missing details of each chosen matched person to their existing record.
   function applyGedcomImport(plan, mergeIds = new Set()) {
+    if (plan.reviews) {
+      resolveGedcomImportReviews(plan);
+      if (plan.unresolved) throw new Error('Review every possible match before importing.');
+    }
     const { incoming, anchors, importIds } = plan;
     const incomingRecords = new Map(incoming.gedcomRecords.filter((record) => record.xref).map((record) => [record.xref, record]));
     const existingRecords = new Map(state.gedcomRecords.filter((record) => record.xref).map((record) => [record.xref, record]));
@@ -1459,7 +1541,6 @@
     elements.fileInput.value = ''; elements.mediaInput.value = ''; elements.mediaButton.disabled = true; elements.search.value = ''; elements.search.disabled = true;
     document.querySelector('#openGedcomLabel').hidden = false;
     elements.clear.disabled = true; elements.back.disabled = true; elements.forward.disabled = true;
-    document.querySelector('#importGedcomButton').disabled = true;
     elements.printMapButton.disabled = true;
     state.showSiblings = false;
     elements.showSiblings.checked = false;
@@ -2382,13 +2463,27 @@
     renderLifeEventMedia();
     lifeEvent.mediaAdd.focus();
   });
-  lifeEvent.remove.addEventListener('click', () => {
+  lifeEvent.remove.addEventListener('click', async () => {
+    if (!state.pendingLifeEvent || (state.pendingLifeEvent.ordinal === null && !state.pendingLifeEvent.familyId)) return;
     if (lifeEvent.remove.dataset.confirm !== 'true') {
       lifeEvent.remove.dataset.confirm = 'true';
-      lifeEvent.remove.textContent = 'Click again to confirm delete';
+      lifeEvent.remove.textContent = 'Confirm delete life event';
+      lifeEvent.deleteHint.textContent = state.pendingLifeEvent.familyId
+        ? 'This removes the shared family event from both spouses, not the relationship. Linked source records and media files are kept. Click Confirm delete life event to continue.'
+        : 'This removes this life event and its nested GEDCOM details. Linked source records and media files are kept. Click Confirm delete life event to continue.';
+      lifeEvent.deleteHint.hidden = false;
       return;
     }
-    saveLifeEvent(true).catch(() => {});
+    lifeEvent.remove.disabled = true;
+    try {
+      await saveLifeEvent(true);
+    } catch (error) {
+      console.error('Life event deletion failed:', error);
+      lifeEvent.error.textContent = 'The life event could not be deleted. Please try again.';
+      lifeEvent.error.hidden = false;
+    } finally {
+      lifeEvent.remove.disabled = false;
+    }
   });
   lifeEvent.dialog.addEventListener('close', () => {
     state.pendingLifeEvent = null;

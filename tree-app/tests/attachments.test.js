@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const vm = require('node:vm');
 const core = require('../helpers/media-organise.js');
 const fsTools = require('../helpers/media-organise-fs.js');
 
@@ -13,6 +14,43 @@ const appDir = path.join(__dirname, '..');
 const tablePath = path.join(appDir, 'data', 'attachment-types.json');
 const table = JSON.parse(fs.readFileSync(tablePath, 'utf8'));
 const configSource = fs.readFileSync(path.join(appDir, 'src', 'modules', '00b-attachment-types.js'), 'utf8');
+const previewSource = fs.readFileSync(path.join(appDir, 'src', 'modules', '21-attachment-preview.js'), 'utf8');
+
+function previewReader(fetch) {
+  const context = vm.createContext({
+    fetch, attachmentPreviewMaxText: 2 * 1024 * 1024, mediaUrl: (file) => file.kinshipUrl
+  });
+  vm.runInContext(previewSource.slice(previewSource.indexOf('async function attachmentPreviewText('),
+    previewSource.indexOf('// Shows one attachment.')), context);
+  return context.attachmentPreviewText;
+}
+
+test('text previews fetch URL-backed placeholders but read local and empty files directly', async () => {
+  const requests = [];
+  const read = previewReader(async (url) => {
+    requests.push(url);
+    return new Response('Synthetic attachment contents.');
+  });
+  const placeholder = new Blob([]);
+  placeholder.kinshipUrl = '/media/Example%20%5BI1%5D/notes.txt';
+  assert.equal(await read(placeholder), 'Synthetic attachment contents.');
+  assert.equal(await read(new Blob(['Local attachment contents.'])), 'Local attachment contents.');
+  assert.equal(await read(new Blob([])), '');
+  assert.deepEqual(requests, [placeholder.kinshipUrl]);
+});
+
+test('text preview limits use the fetched contents, not the zero-byte placeholder size', async () => {
+  const limit = 2 * 1024 * 1024;
+  const read = previewReader(async () => new Response('x'.repeat(limit + 1)));
+  const text = await read({ size: 0, kinshipUrl: '/media/large.txt' });
+  assert.equal(text.slice(0, limit), 'x'.repeat(limit));
+  assert.equal(text.slice(limit), '\n\n[Preview truncated at 2 MB. Open the file to read the rest.]');
+});
+
+test('a failed helper response is not mistaken for an empty attachment', async () => {
+  const read = previewReader(async () => new Response('', { status: 404 }));
+  await assert.rejects(read({ size: 0, kinshipUrl: '/media/missing.txt' }), /could not be read.*HTTP 404/);
+});
 
 test('the app and the shared JSON list exactly the same attachment types', () => {
   const images = [...configSource.match(/images: Object\.freeze\(\[([^\]]+)\]\)/)[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);

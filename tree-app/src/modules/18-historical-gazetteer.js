@@ -143,26 +143,6 @@
     return result;
   }
 
-  // Levenshtein distance capped at a small budget, so lookups stay fast even
-  // with a few thousand names.
-  function historicalEditDistance(a, b, max) {
-    if (Math.abs(a.length - b.length) > max) return max + 1;
-    let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
-    for (let i = 1; i <= a.length; i += 1) {
-      const current = [i];
-      let rowMin = i;
-      for (let j = 1; j <= b.length; j += 1) {
-        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-        const value = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost);
-        current.push(value);
-        if (value < rowMin) rowMin = value;
-      }
-      if (rowMin > max) return max + 1;
-      previous = current;
-    }
-    return previous[b.length];
-  }
-
   function findHistoricalFuzzy(placeText) {
     if (!historicalFuzzyIndex) buildHistoricalIndexes();
     const key = normalizeHistoricalPlace(placeText);
@@ -175,7 +155,7 @@
     let bestDistance = budget + 1;
     for (const name of historicalFuzzyIndex.keys()) {
       if (Math.abs(name.length - key.length) > budget) continue;
-      const distance = historicalEditDistance(key, name, budget);
+      const distance = boundedEditDistance(key, name, budget);
       if (distance < bestDistance || (distance === bestDistance && name.length === key.length)) {
         bestDistance = distance;
         bestName = name;

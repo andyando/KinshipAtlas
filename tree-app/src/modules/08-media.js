@@ -243,7 +243,7 @@
     ['certificate', 'Award/Certificate/Honour/Medal'], ['birth', 'Birth'],
     ['building-house', 'Building / house'], ['census', 'Census'], ['death', 'Death'], ['directory', 'Directory'],
     ['document', 'Document'], ['petition', 'Election/Petition'], ['electoral-roll', 'Electoral roll'],
-    ['family-photo', 'Family photo'], ['letter', 'Letter'], ['map-plan', 'Map / plan'],
+    ['family-photo', 'Family photo'], ['letter', 'Letter'], ['map-plan', 'Map / plan'], ['membership', 'Membership'],
     ['military-records', 'Military records'], ['newspaper', 'Newspaper'], ['other', 'Other'],
     ['portrait', 'Portrait'], ['travel', 'Travel'], ['unclassified', 'Unclassified'], ['wedding', 'Wedding'],
     ['will-probate', 'Will / Probate']

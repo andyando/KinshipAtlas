@@ -160,10 +160,12 @@ function mediaClassificationScan(rules = mediaClassificationAllRules()) {
   const links = mediaClassificationLinks();
   const rows = [];
   for (const [path, entries] of links) {
+    const current = mediaClassificationCurrent(path);
+    if (current === 'portrait') continue;
     const { text, sourceNames } = mediaClassificationSourceText(path, entries);
     const suggestion = mediaClassificationFor(text, rules);
     if (!suggestion) continue;
-    const current = mediaClassificationCurrent(path);
+    if (current === suggestion.classification) continue;
     rows.push({
       path,
       current,
@@ -299,8 +301,8 @@ function renderMediaClassificationDialog() {
   host.replaceChildren();
   if (summary) {
     summary.textContent = rows.length
-      ? `${rows.length.toLocaleString()} attachment${rows.length === 1 ? '' : 's'} match a keyword rule · ${mediaClassificationReview.selected.size.toLocaleString()} selected`
-      : 'No attachment matched a keyword rule. Add or change rules under Settings > Administration.';
+      ? `${rows.length.toLocaleString()} attachment${rows.length === 1 ? '' : 's'} with a different suggested classification · ${mediaClassificationReview.selected.size.toLocaleString()} selected`
+      : 'No classification changes suggested. Portraits, matching classifications and attachments without a keyword match are not listed.';
   }
   if (applySelected) applySelected.disabled = !mediaClassificationReview.selected.size;
   if (applyAll) applyAll.disabled = !rows.length;
@@ -309,7 +311,7 @@ function renderMediaClassificationDialog() {
   if (!rows.length) {
     const empty = document.createElement('p');
     empty.className = 'media-classification-empty';
-    empty.textContent = 'Nothing to review. Attachments are matched against each source\'s title and text, so a source with no title or keywords will not suggest anything.';
+    empty.textContent = 'Nothing to review. Portraits are always excluded. Only other keyword matches with a different current classification are shown.';
     host.append(empty);
     return;
   }
@@ -318,7 +320,7 @@ function renderMediaClassificationDialog() {
   table.className = 'media-classification-table';
   const head = document.createElement('div');
   head.className = 'media-classification-row media-classification-head';
-  for (const label of ['', 'File', 'Current', 'Suggested', 'Matched keyword', 'Reason', 'Source']) {
+  for (const label of ['', 'Preview', 'File', 'Current', 'Suggested', 'Matched keyword', 'Reason', 'Source']) {
     const cell = document.createElement('span');
     cell.textContent = label;
     head.append(cell);
@@ -334,6 +336,10 @@ function renderMediaClassificationDialog() {
     check.dataset.mediaClassificationSelect = row.path;
     // A checkbox inside a label: the row's own text is not a link, so this is safe.
     item.append(check);
+    const preview = document.createElement('span');
+    preview.className = 'media-classification-preview';
+    preview.append(mediaLibraryThumbnail({ file: resolveMediaFile(row.path), path: row.path }));
+    item.append(preview);
 
     const file = document.createElement('span');
     file.className = 'media-classification-file';

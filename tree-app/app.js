@@ -296,8 +296,27 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     return String(value || '').toLocaleLowerCase();
   }
 
+  // Levenshtein distance capped at a small budget for interactive lookups.
+  function boundedEditDistance(a, b, max) {
+    if (Math.abs(a.length - b.length) > max) return max + 1;
+    let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i += 1) {
+      const current = [i];
+      let rowMin = i;
+      for (let j = 1; j <= b.length; j += 1) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        const value = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost);
+        current.push(value);
+        if (value < rowMin) rowMin = value;
+      }
+      if (rowMin > max) return max + 1;
+      previous = current;
+    }
+    return previous[b.length];
+  }
+
   function createEvent(type, value = '') {
-    return { type, value: cleanEventDisplayText(value), date: '', place: '', detail: '', title: '', notes: [], sources: [], mediaPaths: [], ordinal: -1, notable: false };
+    return { type, value: cleanEventDisplayText(value), date: '', place: '', departure: '', detail: '', title: '', religion: '', notes: [], sources: [], mediaPaths: [], ordinal: -1, notable: false };
   }
 
   function cleanGedcomValue(value) {
@@ -619,7 +638,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         if (level === 1 && tag === 'SEX') { record.sex = value; activeEvent = null; continue; }
         if (level === 1 && tag === 'FAMC') { record.parentFamilyIds.push(splitXref(value)); activeEvent = null; continue; }
         if (level === 1 && tag === 'FAMS') { record.spouseFamilyIds.push(splitXref(value)); activeEvent = null; continue; }
-        if (level === 1 && tag !== 'SOUR' && tag !== 'NOTE') activeEvent = null;
+        if (level === 1) activeEvent = null;
         if (activeName && level === 2 && tag === 'TYPE') { activeName.type = value.trim().toUpperCase(); continue; }
         if (tag === 'GIVN' && level === 2) {
           if (!activeName || activeName === record.nameEntries[0]) record.givenName = value;
@@ -640,16 +659,18 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
           continue;
         }
         if (activeEvent && level >= 2) {
-          if (tag === 'DATE') activeEvent.date = cleanEventDisplayText(value);
-          else if (tag === 'PLAC') activeEvent.place = cleanEventDisplayText(value);
+          if (tag === 'DATE' && level === 2) activeEvent.date = cleanEventDisplayText(value);
+          else if (tag === 'PLAC' && level === 2) activeEvent.place = cleanEventDisplayText(value);
+          else if (tag === '_DEPARTURE' && level === 2) activeEvent.departure = cleanEventDisplayText(value);
           else if (tag === 'LATI' && level >= 3) activeEvent.lat = parseGedcomCoordinate(value) ?? undefined;
           else if (tag === 'LONG' && level >= 3) activeEvent.lon = parseGedcomCoordinate(value) ?? undefined;
-          else if (tag === 'TYPE') activeEvent.detail = cleanEventDisplayText(value);
+          else if (tag === 'TYPE' && level === 2) activeEvent.detail = cleanEventDisplayText(value);
+          else if (tag === 'RELI' && level === 2) activeEvent.religion = cleanEventDisplayText(value);
           // TITL is the headline of a biography, an award or a similar typed event.
           // _NOTABLE is the research marker set from the life event editor. It is
           // a custom tag, so other software leaves it untouched.
           else if (tag === '_NOTABLE' && level === 2) activeEvent.notable = /^(y|yes|1|true)$/i.test(String(value || '').trim());
-          else if (tag === 'TITL') activeEvent.title = cleanEventDisplayText(value);
+          else if (tag === 'TITL' && level === 2) activeEvent.title = cleanEventDisplayText(value);
           // CONC continues the current line; CONT starts a new one, so a long
           // biography keeps its paragraph breaks when it is read back.
           else if (tag === 'CONC') {
@@ -677,7 +698,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         if (level === 1 && tag === 'HUSB') { record.husbandId = splitXref(value); activeEvent = null; continue; }
         if (level === 1 && tag === 'WIFE') { record.wifeId = splitXref(value); activeEvent = null; continue; }
         if (level === 1 && tag === 'CHIL') { record.childIds.push(splitXref(value)); activeEvent = null; continue; }
-        if (level === 1 && tag !== 'SOUR' && tag !== 'NOTE') activeEvent = null;
+        if (level === 1) activeEvent = null;
         if (tag === 'SOUR') {
           const sourceId = splitXref(value);
           if (sourceId) {
@@ -687,10 +708,10 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
           continue;
         }
         if (activeEvent && level >= 2) {
-          if (tag === 'DATE') activeEvent.date = cleanEventDisplayText(value);
-          else if (tag === 'PLAC') activeEvent.place = cleanEventDisplayText(value);
+          if (tag === 'DATE' && level === 2) activeEvent.date = cleanEventDisplayText(value);
+          else if (tag === 'PLAC' && level === 2) activeEvent.place = cleanEventDisplayText(value);
           else if (tag === 'TYPE' && level === 2 && activeEvent === record.marriage) activeEvent.detail = cleanEventDisplayText(value);
-          else if (tag === 'TITL') activeEvent.title = cleanEventDisplayText(value);
+          else if (tag === 'TITL' && level === 2) activeEvent.title = cleanEventDisplayText(value);
           else if (tag === 'CONC') {
             if (activeEvent.notes.length) activeEvent.notes[activeEvent.notes.length - 1] += cleanEventDisplayText(value);
             else activeEvent.notes.push(cleanEventDisplayText(value));
@@ -1282,7 +1303,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     ['certificate', 'Award/Certificate/Honour/Medal'], ['birth', 'Birth'],
     ['building-house', 'Building / house'], ['census', 'Census'], ['death', 'Death'], ['directory', 'Directory'],
     ['document', 'Document'], ['petition', 'Election/Petition'], ['electoral-roll', 'Electoral roll'],
-    ['family-photo', 'Family photo'], ['letter', 'Letter'], ['map-plan', 'Map / plan'],
+    ['family-photo', 'Family photo'], ['letter', 'Letter'], ['map-plan', 'Map / plan'], ['membership', 'Membership'],
     ['military-records', 'Military records'], ['newspaper', 'Newspaper'], ['other', 'Other'],
     ['portrait', 'Portrait'], ['travel', 'Travel'], ['unclassified', 'Unclassified'], ['wedding', 'Wedding'],
     ['will-probate', 'Will / Probate']
@@ -2010,7 +2031,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
 
   // Removes matching FILE lines and OBJE pointers within lines[from, to); returns the number removed.
   // An embedded OBJE left with no other files is removed whole so no empty OBJE remains.
-  function removeMediaReferences(lines, from, to, fileMatches, pointerMatches) {
+  function removeMediaReferences(lines, from, to, fileMatches, pointerMatches, limit = Infinity) {
     const blockEnd = (start, level) => {
       let end = start + 1;
       while (end < lines.length) {
@@ -2025,7 +2046,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       const field = parseGedcomField(lines[index]);
       if (field?.tag !== 'FILE' && field?.tag !== 'OBJE') continue;
       const pointer = field.tag === 'OBJE' ? splitXref(field.value) : '';
-      if (field.tag === 'OBJE' ? !(pointer && pointerMatches(pointer)) : !fileMatches(field.value)) continue;
+      if (field.tag === 'OBJE' ? !(pointer && pointerMatches(pointer)) : !fileMatches(field.value, index)) continue;
       let start = index;
       let end = blockEnd(index, field.level);
       if (field.tag === 'FILE') {
@@ -2038,9 +2059,9 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         const parent = parentIndex >= from ? parseGedcomField(lines[parentIndex]) : null;
         if (parent?.tag === 'OBJE' && parent.level === field.level - 1 && !splitXref(parent.value)) {
           const parentEnd = blockEnd(parentIndex, parent.level);
-          const otherFile = lines.slice(parentIndex + 1, parentEnd).some((line) => {
+          const otherFile = lines.slice(parentIndex + 1, parentEnd).some((line, offset) => {
             const sibling = parseGedcomField(line);
-            return sibling?.tag === 'FILE' && sibling.level === field.level && !fileMatches(sibling.value);
+            return sibling?.tag === 'FILE' && sibling.level === field.level && !fileMatches(sibling.value, parentIndex + 1 + offset);
           });
           if (!otherFile) { start = parentIndex; end = parentEnd; }
         }
@@ -2049,6 +2070,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       to -= end - start;
       index = start - 1;
       removed += 1;
+      if (removed >= limit) break;
     }
     return removed;
   }
@@ -2352,7 +2374,6 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     elements.search.value = '';
     elements.search.disabled = false;
     elements.clear.disabled = false;
-    document.querySelector('#importGedcomButton').disabled = false;
     elements.mapViewButton.disabled = false;
     elements.reportsButton.disabled = false;
     elements.mediaLibraryButton.disabled = false;
@@ -2921,7 +2942,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   // Recently added favourites first (newest first), then people whose notable
   // events are most recent, de-duplicated, up to five cards.
   function dashboardRecentActivity(scoreFor) {
-    const panel = dashboardPanel('Recent Activity', 'Favourites you added recently, then people with recent notable events.');
+    const panel = dashboardPanel('Favourites & Notable Events', 'Favourites you added recently, then people with recent notable events.');
     const picked = [];
     const seen = new Set();
     if (typeof favouritesMap === 'function') {
@@ -3943,6 +3964,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
           OCCU: 'occupation',
           EDUC: 'education',
           MILT: 'military',
+          AWARD: 'award',
+          TRAVEL: 'travel',
           RELI: 'religion',
           EVEN: 'calendarPlus'
         };
@@ -3962,28 +3985,33 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         label.textContent = eventTitle(event);
         const detail = document.createElement('div');
         detail.className = 'event-detail';
-        const nonPlaceParts = [event.date, event.value, ...event.notes].map(cleanEventDisplayText).filter(Boolean);
-        const place = cleanEventDisplayText(event.place);
-        if (place) {
-          // The place gets its own line with a 📍 button that opens it on a map.
-          const placeRow = document.createElement('span');
-          placeRow.className = 'event-place-row';
-          const placeText = document.createElement('span');
-          placeText.textContent = place;
-          placeRow.append(placeText);
-          const mapButton = makePlaceMapButton(event.place, 'event-place-map');
-          if (mapButton) placeRow.append(mapButton);
-          // A notable event shows a star to the right of the map icon, so the
-          // person record makes it visible without opening the Research Centre.
-          if (event.notable) {
-            const star = document.createElement('span');
-            star.className = 'event-notable-star';
-            star.textContent = '★';
-            star.title = 'Notable Event';
-            star.setAttribute('aria-label', 'Notable Event');
-            placeRow.append(star);
+        const nonPlaceParts = [event.date, event.religion, event.value, ...event.notes].map(cleanEventDisplayText).filter(Boolean);
+        const places = (evenConfig?.key === 'TRAVEL'
+          ? [['Departure', event.departure], ['Arrival', event.place]]
+          : [['', event.place]])
+          .map(([label, place]) => ({ label, place: cleanEventDisplayText(place) })).filter(({ place }) => place);
+        if (places.length) {
+          for (const [index, { label, place }] of places.entries()) {
+            // The place gets its own line with a 📍 button that opens it on a map.
+            const placeRow = document.createElement('span');
+            placeRow.className = 'event-place-row';
+            const placeText = document.createElement('span');
+            placeText.textContent = label ? `${label}: ${place}` : place;
+            placeRow.append(placeText);
+            const mapButton = makePlaceMapButton(place, 'event-place-map');
+            if (mapButton) placeRow.append(mapButton);
+            // A notable event shows a star to the right of the map icon, so the
+            // person record makes it visible without opening the Research Centre.
+            if (event.notable && index === places.length - 1) {
+              const star = document.createElement('span');
+              star.className = 'event-notable-star';
+              star.textContent = '★';
+              star.title = 'Notable Event';
+              star.setAttribute('aria-label', 'Notable Event');
+              placeRow.append(star);
+            }
+            detail.append(placeRow);
           }
-          detail.append(placeRow);
           if (nonPlaceParts.length) {
             const rest = document.createElement('span');
             rest.className = 'event-detail-rest';
@@ -4533,6 +4561,15 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       sexIcon.appendChild(createButtonIcon(person.sex === 'M' ? 'male' : 'female'));
       kicker.append(' ', sexIcon);
     }
+    for (const religion of personReligions(person)) {
+      const icon = document.createElement('span');
+      icon.className = 'person-religion-icon';
+      icon.setAttribute('role', 'img');
+      icon.setAttribute('aria-label', `Recorded religion: ${religion.label}`);
+      icon.title = `${religion.label} — latest dated Religious selection, or tied/undated choices where uncertain`;
+      icon.append(createButtonIcon(religion.icon));
+      kicker.append(icon);
+    }
     const title = document.createElement('h2'); title.textContent = person.name;
     const life = document.createElement('p'); life.className = 'detail-life'; life.textContent = lifespan(person);
     const id = document.createElement('span'); id.className = 'detail-id'; id.textContent = `GEDCOM @${person.id}@`;
@@ -4667,6 +4704,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   // Entries live in the journal store, not the GEDCOM; this section only reads it.
   function renderResearchJournal(person) {
     if (typeof journalEntries !== 'function') return null;
+    researchRecordsMap();
     const entries = journalEntries(person.id);
     const hypotheses = typeof hypothesesFor === 'function' ? hypothesesFor(person.id) : [];
     const journalSection = section(`Research Journal${entries.length ? ` (${entries.length})` : ''}`);
@@ -4736,6 +4774,11 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     return journalSection.wrapper;
   }
 
+  function refreshResearchJournalViews(personId) {
+    if (state.selectedId === personId) renderDetails();
+    if (researchMode && researchWorkspaceId === personId) renderResearchCentre();
+  }
+
   function journalEmpty(text) {
     const p = document.createElement('p');
     p.className = 'journal-empty';
@@ -4773,7 +4816,10 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     remove.className = 'journal-mini-button is-danger';
     remove.textContent = 'Delete';
     remove.addEventListener('click', () => {
-      if (journalDeleteEntry(personId, entry.id)) { renderDetails(); showToast('Journal entry deleted.'); }
+      if (journalDeleteEntry(personId, entry.id)) {
+        refreshResearchJournalViews(personId);
+        showToast('Journal entry deleted.');
+      } else showToast('The journal entry could not be deleted. Your notes have been kept.');
     });
     actions.append(edit, remove);
     head.append(actions);
@@ -5674,7 +5720,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   // One small thumbnail per file — the same 56px square the person record's hero
   // image uses — so the table keeps the picture without the card's height.
   function mediaLibraryThumbnail(entry) {
-    if (entry.file && isImageFile(entry.file)) {
+    if (entry.file && isImageFile(entry.file) && isRenderableImage(entry.file.name)) {
       const url = mediaUrl(entry.file);
       const link = document.createElement('a');
       link.className = 'media-library-row-thumb-link';
@@ -6338,13 +6384,24 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     emigration: '<path d="M2 22h20"/><path d="M6.36 17.4 4 17l-2-4 1.1-.55a2 2 0 0 1 1.8 0l.17.1a2 2 0 0 0 1.8 0L8 12 5 6l.9-.45a2 2 0 0 1 2.09.2l4.02 3a2 2 0 0 0 2.1.2l4.19-2.06a2.41 2.41 0 0 1 1.73-.17L21 7a1.4 1.4 0 0 1 .87 1.99l-.38.76c-.23.46-.6.84-1.07 1.08L7.58 17.2a2 2 0 0 1-1.22.18Z"/>',
     burial: '<path d="M8 5h8l2 4v9l-2 1H8l-2-1V9z"/><path d="M10 5v14"/>',
     occupation: '<rect x="3" y="7" width="18" height="12" rx="2"/><path d="M9 7V5h6v2"/><path d="M3 12h18"/>',
-    military: '<path d="M12 2l2.5 5L20 8l-4 4 1 6-5-3-5 3 1-6-4-4 5.5-1z"/>',
+    military: '<path d="M5 3h14v5H5zM8 3v5m4-5v5m4-5v5M9 8l3 3 3-3"/><path d="m12 11 1.5 3 3.3.5-2.4 2.3.6 3.2-3-1.5L9 20l.6-3.2-2.4-2.3 3.3-.5Z"/>',
+    award: '<path d="M7 3h10v5a5 5 0 0 1-10 0ZM7 5H3v2a4 4 0 0 0 4 4m10-6h4v2a4 4 0 0 1-4 4M12 13v5M8 21h8M9 18h6v3H9Z"/>',
+    travel: '<path d="M3 14h18l-3 5H7ZM6 14V8h11v6M9 8V5h5v3M10 5V3M9 11h1m3 0h1M2 21c2 1.5 3 1.5 5 0 2 1.5 3 1.5 5 0 2 1.5 3 1.5 5 0 2 1.5 3 1.5 5 0"/>',
     education: '<path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v4c0 2 3 4 6 4s6-2 6-4v-4"/>',
     census: '<rect x="5" y="3" width="14" height="18" rx="1"/><path d="M8 8h8"/><path d="M8 12h8"/><path d="M8 16h5"/>',
     dna: '<path d="M8 3c6 4 6 14 0 18"/><path d="M16 3c-6 4-6 14 0 18"/><path d="M9 7h6"/><path d="M8 12h8"/><path d="M9 17h6"/>',
     photo: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-6 6"/>',
     document: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/>',
     religion: '<path d="M12 4v16"/><path d="M7 9h10"/>',
+    religionWheel: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 2v8m0 4v8M2 12h8m4 0h8M5 5l5.5 5.5m3 3L19 19M5 19l5.5-5.5m3-3L19 5"/>',
+    religionYinYang: '<circle cx="12" cy="12" r="9"/><path d="M12 3a4.5 4.5 0 0 1 0 9 4.5 4.5 0 0 0 0 9 9 9 0 0 1 0-18" fill="currentColor"/><circle cx="12" cy="7.5" r="1.2" fill="var(--paper)" stroke="none"/><circle cx="12" cy="16.5" r="1.2" fill="currentColor" stroke="none"/>',
+    religionOm: '<path d="M4 10c3-4 8-1 5 2 6-3 10 5 4 7-5 2-10-1-10-5m6-2c-4 1-3 5 0 4m5-6c2 2 5 1 5-2m-5-3c2 2 5 1 6-1"/><circle cx="17" cy="2.5" r=".7" fill="currentColor"/>',
+    religionCrescent: '<path d="M15 3a9 9 0 1 0 5 15A8 8 0 0 1 15 3Z"/><path d="m19 4 .8 2.4h2.5l-2 1.5.7 2.3-2-1.4-2 1.4.7-2.3-2-1.5h2.5Z"/>',
+    religionStar: '<path d="m12 2 9 16H3Zm0 20L3 6h18Z"/>',
+    religionOrthodox: '<path d="M12 2v20M8 6h8M5 10h14M8 16l8 3"/>',
+    religionGlobe: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5 6.5h14M5 17.5h14"/>',
+    religionKhanda: '<circle cx="12" cy="11" r="4.5"/><path d="M12 2 10 7l2 3 2-3Zm0 8v12M5 4C-1 12 4 18 10 20M19 4c6 8 1 14-5 16M5 4l1 5m13-5-1 5M7 18l-2 3m12-3 2 3"/>',
+    religionSpirit: '<path d="M5 21V10a7 7 0 0 1 14 0v11l-3-2-4 2-4-2Z"/><circle cx="9.5" cy="10" r="1" fill="currentColor"/><circle cx="14.5" cy="10" r="1" fill="currentColor"/><path d="M10 15h4"/>',
     // Gender signs: small circle low-left, stem/arrow extends up-right (♂) or a
     // stem with crossbar below the circle (♀). Scaled to the 24x24 view box.
     male: '<circle cx="10" cy="14" r="5"/><path d="M14 10l6-6M20 4h-5M20 4v5"/>',
@@ -7481,9 +7538,11 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     { key: 'EDUC', label: 'Education', tag: 'EDUC', descLabel: 'School or qualification', mode: 'value' },
     { key: 'OCCU', label: 'Occupation', tag: 'OCCU', descLabel: 'Occupation', mode: 'value' },
     { key: 'MILT', label: 'Military', tag: 'EVEN', type: 'Military Service', descLabel: 'Unit / rank / notes', mode: 'value' },
+    { key: 'MEMBERSHIP', label: 'Membership', tag: 'EVEN', type: 'Membership', descLabel: 'Organisation / membership details', mode: 'value' },
     { key: 'RELI', label: 'Religious', tag: 'EVEN', type: 'Religious', descLabel: 'Description / notes', mode: 'value' },
     { key: 'EMIG', label: 'Departure', tag: 'EMIG', type: 'Departure', descLabel: 'Notes', mode: 'note' },
     { key: 'IMMI', label: 'Arrival', tag: 'IMMI', type: 'Arrival', descLabel: 'Notes', mode: 'note' },
+    { key: 'TRAVEL', label: 'Travel', tag: 'EVEN', type: 'Travel', descLabel: 'Details', mode: 'value' },
     { key: 'BURI', label: 'Burial', tag: 'BURI', descLabel: 'Cemetery / notes', mode: 'note' },
     { key: 'CREM', label: 'Cremation', tag: 'CREM', descLabel: 'Cemetery / notes', mode: 'note' },
     { key: 'BIRT', label: 'Birth', tag: 'BIRT', descLabel: 'Notes', mode: 'note' },
@@ -7512,6 +7571,55 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     { key: 'OTHER', label: 'Other', tag: 'EVEN', custom: true, descLabel: 'Description / notes', mode: 'value' }
   ];
 
+  const religionOptions = [
+    ['Buddhism', 'religionWheel'], ['Catholic (Christian Branch)', 'religion'],
+    ['Chinese Traditional Religions', 'religionYinYang'], ['Christianity', 'religion'],
+    ['Hinduism', 'religionOm'], ['Islam', 'religionCrescent'], ['Jainism', 'religionWheel'],
+    ['Judaism', 'religionStar'], ['Orthodox (Christian Branch)', 'religionOrthodox'],
+    ['Other', 'religionGlobe'], ['Protestant (Christian Branch)', 'religion'],
+    ['Sikhism', 'religionKhanda'], ['Spiritism', 'religionSpirit']
+  ];
+
+  function religionDateRange(value) {
+    const text = String(value || '').trim().toUpperCase().replace(/^(?:ABT\.?|ABOUT|CAL|EST)\s+/, '')
+      .replace(/\b(JANUARY|FEBRUARY|MARCH|APRIL|JUNE|JULY|AUGUST|SEPTEMBER|OCTOBER|NOVEMBER|DECEMBER)\b/g, (month) => month.slice(0, 3))
+      .replace(/,/g, ' ').replace(/\s+/g, ' ');
+    const range = text.match(/^(?:BET|FROM)\s+(.+?)\s+(?:AND|TO)\s+(.+)$/);
+    if (range) {
+      const from = religionDateRange(range[1]);
+      const to = religionDateRange(range[2]);
+      return from && to && from[0] <= to[1] ? [from[0], to[1]] : null;
+    }
+    const bound = text.match(/^(BEF|AFT)\s+(.+)$/);
+    if (bound) {
+      const date = religionDateRange(bound[2]);
+      return !date ? null : bound[1] === 'BEF' ? [-Infinity, date[0] - 1] : [date[1] + 1, Infinity];
+    }
+    const exact = datePickerValue(text);
+    if (exact) {
+      const date = Number(exact.replaceAll('-', ''));
+      return [date, date];
+    }
+    const partial = text.match(/^(?:([A-Z]{3})\s+)?(\d{4})$/);
+    if (!partial) return null;
+    const year = Number(partial[2]) * 10000;
+    if (!partial[1]) return [year + 101, year + 1231];
+    const month = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'].indexOf(partial[1]) + 1;
+    return month ? [year + month * 100 + 1, year + month * 100 + 31] : null;
+  }
+
+  function personReligions(person) {
+    const selections = person.events.filter((event) => lifeEventConfigFor(event)?.key === 'RELI' && event.religion)
+      .map((event) => ({ option: religionOptions.find(([label]) => label.toLocaleLowerCase() === event.religion.toLocaleLowerCase()),
+        range: religionDateRange(event.date) }));
+    const dated = selections.filter((entry) => entry.range);
+    const latest = dated.length
+      ? dated.filter((entry) => !dated.some((other) => other.range[0] > entry.range[1]))
+      : selections;
+    return [...new Map(latest.filter((entry) => entry.option)
+      .map(({ option }) => [option[0], { label: option[0], icon: option[1] }])).values()];
+  }
+
   // The extra GEDCOM subfields each event type can hold, on top of the fields
   // every event shares (date, place, description, sources, media). Used only by
   // the type-change preview: a typed EVEN (Military, Award, Other) keeps extra
@@ -7521,6 +7629,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   // unless the event is a Biography, so it is never reported as lost data.
   const lifeEventExtraFields = {
     MILT: ['REGI', 'RANK', '_SERN'],
+    RELI: ['RELI'],
+    TRAVEL: ['_DEPARTURE'],
     MARR: ['TYPE'],
     DIV: ['TYPE']
   };
@@ -7553,7 +7663,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   }
 
   function lifeEventExtraFieldLabel(tag) {
-    return ({ REGI: 'Regiment', RANK: 'Rank', _SERN: 'Service number', TITL: 'Title', TYPE: 'Type detail' })[tag] || tag;
+    return ({ REGI: 'Regiment', RANK: 'Rank', _SERN: 'Service number', TITL: 'Title', TYPE: 'Type detail', RELI: 'Religion', _DEPARTURE: 'Place of departure' })[tag] || tag;
   }
 
   function lifeEventConfigFor(event) {
@@ -7576,8 +7686,12 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     customField: document.querySelector('#lifeEventCustomTypeField'),
     custom: document.querySelector('#lifeEventCustomType'),
     date: document.querySelector('#lifeEventDate'),
+    dateField: document.querySelector('#lifeEventDateField'),
     picker: document.querySelector('#lifeEventDatePicker'),
     place: document.querySelector('#lifeEventPlace'),
+    placeLabel: document.querySelector('#lifeEventPlaceLabel'),
+    departureField: document.querySelector('#lifeEventDepartureField'),
+    departure: document.querySelector('#lifeEventDeparture'),
     descLabel: document.querySelector('#lifeEventDescriptionLabel'),
     descField: document.querySelector('#lifeEventDescriptionField'),
     desc: document.querySelector('#lifeEventDescription'),
@@ -7596,6 +7710,9 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     newSurname: document.querySelector('#lifeEventNewSpouseSurname'),
     marriageTypeField: document.querySelector('#lifeEventMarriageTypeField'),
     marriageType: document.querySelector('#lifeEventMarriageType'),
+    religionField: document.querySelector('#lifeEventReligionField'),
+    religion: document.querySelector('#lifeEventReligion'),
+    deleteHint: document.querySelector('#lifeEventDeleteHint'),
     error: document.querySelector('#lifeEventError'),
     remove: document.querySelector('#lifeEventDelete'),
     notable: document.querySelector('#lifeEventNotable'),
@@ -7999,8 +8116,10 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       return '';
     }
     if (config.custom && !clean(fields.custom.value)) return 'Enter a name for this event, such as Census or Probate.';
-    if (pending.ordinal === null && !clean(fields.date.value) && !clean(fields.place.value) && !clean(fields.desc.value)) {
-      return 'Enter a date, place or description for this event.';
+    if (pending.ordinal === null && !clean(fields.date.value) && !clean(fields.place.value) && !clean(fields.desc.value)
+      && !(config.key === 'TRAVEL' && clean(fields.departure.value))) {
+      return config.key === 'TRAVEL' ? 'Enter a date, departure, arrival or details for this event.'
+        : 'Enter a date, place or description for this event.';
     }
     return '';
   }
@@ -8282,6 +8401,10 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     fields.customField.hidden = !config.custom;
     fields.spouseField.hidden = !config.family;
     fields.marriageTypeField.hidden = config.tag !== 'MARR';
+    fields.religionField.hidden = config.key !== 'RELI';
+    fields.departureField.hidden = config.key !== 'TRAVEL';
+    fields.dateField.classList.toggle('life-event-wide', config.key === 'TRAVEL');
+    fields.placeLabel.textContent = config.key === 'TRAVEL' ? 'Place of arrival' : 'Place';
     syncNewSpouseFields();
   }
 
@@ -8365,6 +8488,18 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     // Notable Event marker: stored as 2 _NOTABLE Y inside the event block.
     syncLifeEventNotable(Boolean(editing && event.notable));
     fields.title.textContent = editing ? 'Edit life event' : 'Add life event';
+    fields.remove.hidden = !editing;
+    fields.remove.disabled = false;
+    fields.remove.textContent = 'Delete life event';
+    delete fields.remove.dataset.confirm;
+    fields.deleteHint.hidden = true;
+    fields.religion.replaceChildren(new Option('Select religion (optional)', ''),
+      ...religionOptions.map(([label]) => new Option(label, label)));
+    if (event?.religion && !religionOptions.some(([label]) => label === event.religion)) {
+      fields.religion.add(new Option(`${event.religion} (recorded value)`, event.religion));
+    }
+    fields.religion.value = event?.religion || '';
+    fields.departure.value = event?.departure || '';
     fields.type.replaceChildren();
     clearLongText();
     fields.marriageType.value = '';
@@ -8395,13 +8530,14 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       syncLifeEventTypeChangeNote();
       const longText = config.mode === 'longtext';
       const original = {
-        date: event.date, place: event.place,
+        date: event.date, place: event.place, departure: event.departure || '',
         desc: config.mode === 'value' ? event.value : event.notes.join(' '),
         // A long-text event keeps its story separately from the one-line note.
         longText: longText ? event.notes.join('\n') : '',
         title: longText ? event.title || '' : '',
         custom: config.custom ? event.detail : '',
         marriageType: config.tag === 'MARR' ? event.detail : '',
+        religion: event.religion || '',
         notable: Boolean(event.notable)
       };
       state.pendingLifeEvent.original = original;
@@ -8650,7 +8786,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const config = pending.ordinal === null
       ? lifeEventTypes.find((entry) => entry.key === fields.type.value) || lifeEventTypes[0]
       : (selectedConfig || pending.config);
-    const typeChange = pending.ordinal !== null && selectedConfig && selectedConfig.key !== originalConfig?.key;
+    const typeChange = !deleteEvent && pending.ordinal !== null && selectedConfig && selectedConfig.key !== originalConfig?.key;
     if (typeChange) {
       const summary = lifeEventTypeChangeSummary(originalConfig, config);
       // Family events live on a FAM record; a marriage converted to an individual
@@ -8686,6 +8822,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const titleValue = longText ? clean(fields.titleText?.value || '') : '';
     const description = longText ? '' : clean(fields.desc.value);
     const customType = clean(fields.custom.value);
+    const religion = config.key === 'RELI' ? clean(fields.religion.value) : '';
+    const departure = config.key === 'TRAVEL' ? clean(fields.departure.value) : '';
     const notable = Boolean(fields.notable?.getAttribute?.('aria-pressed') === 'true');
     const lines = [...personRecord.lines];
 
@@ -8695,14 +8833,20 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       lines.splice(start, lifeEventBlockEnd(lines, start) - start);
     } else if (pending.ordinal === null) {
       if (config.custom && !customType) return showError('Enter a name for this event, such as Census or Probate.');
-      if (!date && !place && !description && !longValue) return showError('Enter a date, place or description for this event.');
+      if (!date && !place && !description && !longValue && !religion && !departure) {
+        return showError(config.key === 'RELI' ? 'Select a religion or enter a date, place or description for this event.'
+          : config.key === 'TRAVEL' ? 'Enter a date, departure, arrival or details for this event.'
+          : 'Enter a date, place or description for this event.');
+      }
       const eventLines = [`1 ${config.tag}${config.mode === 'value' && description ? ` ${description}` : ''}`];
       // Only typed EVEN records (Military, Religious, Biography, Award, Other) carry a TYPE.
       const typeText = config.custom ? customType : config.tag === 'EVEN' ? config.type : '';
       if (typeText) eventLines.push(`2 TYPE ${typeText}`);
+      if (religion) eventLines.push(`2 RELI ${religion}`);
       if (longText && titleValue) eventLines.push(`2 TITL ${titleValue}`);
       if (date) eventLines.push(`2 DATE ${date}`);
       if (place) eventLines.push(`2 PLAC ${place}`);
+      if (departure) eventLines.push(`2 _DEPARTURE ${departure}`);
       if (notable) eventLines.push('2 _NOTABLE Y');
       if (config.mode === 'note' && description) eventLines.push(`2 NOTE ${description}`);
       if (longText && longValue) eventLines.push(...longTextNoteLines(longValue));
@@ -8731,6 +8875,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         if (citations.changed) replaceEventCitations(lines, newStart, citations.lines);
         if (date !== original.date) setLifeEventSubfield(lines, newStart, 'DATE', date);
         if (place !== original.place) setLifeEventSubfield(lines, newStart, 'PLAC', place);
+        if (config.key === 'RELI') setLifeEventSubfield(lines, newStart, 'RELI', religion);
+        if (config.key === 'TRAVEL') setLifeEventSubfield(lines, newStart, '_DEPARTURE', departure);
         const newType = lifeEventTypes.find((entry) => entry.key === config.key) || config;
         if (newType.mode === 'note' && description !== original.desc) setLifeEventNote(lines, newStart, description);
         if (newType.mode === 'value' && description !== original.desc) {
@@ -8757,6 +8903,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       if (config.custom && customType !== original.custom) setLifeEventSubfield(lines, start, 'TYPE', customType);
       if (date !== original.date) setLifeEventSubfield(lines, start, 'DATE', date);
       if (place !== original.place) setLifeEventSubfield(lines, start, 'PLAC', place);
+      if (config.key === 'RELI' && religion !== original.religion) setLifeEventSubfield(lines, start, 'RELI', religion);
+      if (config.key === 'TRAVEL' && departure !== original.departure) setLifeEventSubfield(lines, start, '_DEPARTURE', departure);
     if (notable !== Boolean(original.notable)) setLifeEventSubfield(lines, start, '_NOTABLE', notable ? 'Y' : '');
       if (config.mode === 'note' && description !== original.desc) setLifeEventNote(lines, start, description);
       if (longText) {
@@ -8768,12 +8916,12 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     personRecord.lines = lines;
     commitNewSources(citations.newSources);
     refreshAfterGedcomMutation(pending.personId);
-    activityEvent(pending.personId, config.label, {
+    if (!deleteEvent) activityEvent(pending.personId, config.label, {
       updated: pending.ordinal !== null,
       eventKey: `${pending.ordinal === null ? 'new' : pending.ordinal}`
     });
     // Marking an event notable is a research milestone in its own right.
-    if (notable && typeof activityResearch === 'function') {
+    if (!deleteEvent && notable && typeof activityResearch === 'function') {
       activityResearch('notable-event-added', pending.personId, config.label);
     }
     for (const source of citations.newSources || []) {
@@ -8800,7 +8948,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     type.replaceChildren();
     for (const item of journalEntryTypes) type.append(new Option(item.label, item.id));
     type.value = entry?.type || 'note';
-    form.querySelector('#journalEntryDate').value = entry?.date || new Date().toISOString().slice(0, 10);
+    form.querySelector('#journalEntryDate').value = entry ? entry.date : new Date().toISOString().slice(0, 10);
     form.querySelector('#journalEntryName').value = entry?.title || '';
     form.querySelector('#journalEntryNotes').value = entry?.notes || '';
     form.querySelector('#journalEntryTags').value = (entry?.tags || []).join(', ');
@@ -8837,7 +8985,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       return;
     }
     document.querySelector('#journalEntryDialog').close();
-    if (state.selectedId === personId) renderDetails();
+    refreshResearchJournalViews(personId);
     showToast(form.dataset.editing === 'true' ? 'Journal entry updated.' : 'Journal entry added.');
   }
 
@@ -8889,7 +9037,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       return;
     }
     document.querySelector('#hypothesisDialog').close();
-    if (state.selectedId === personId) renderDetails();
+    refreshResearchJournalViews(personId);
     showToast('Hypothesis saved.');
   }
 
@@ -9517,6 +9665,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const findings = findDuplicateRelationships();
     latestRelationFindings = findings;
     list.replaceChildren();
+    summary.classList.toggle('maintenance-result-success', !findings.length);
+    summary.setAttribute('role', 'status');
     document.querySelector('#duplicateRelationSelectAll').checked = false;
     if (!findings.length) {
       summary.textContent = 'No duplicate relationships found. Every person is connected to each parent and spouse once.';
@@ -9924,11 +10074,11 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   // Merging a matched person adds only details the open tree lacks; values that differ are reported and never overwritten.
   const mergeSkippedTags = new Set(['FAMS', 'FAMC', 'CHAN', 'RIN', '_UID', 'UID', 'AFN', 'RFN', 'REFN']);
   const mergeSingletonTags = new Set(['SEX', 'BIRT', 'DEAT', 'BURI', 'CREM']);
-  const mergeSingleValueTags = new Set(['DATE', 'PLAC', 'TYPE', 'AGE', 'CAUS', 'PAGE', 'QUAY', 'GIVN', 'SURN', 'NPFX', 'NSFX', 'SPFX', 'NICK']);
+  const mergeSingleValueTags = new Set(['DATE', 'PLAC', 'TYPE', 'RELI', '_DEPARTURE', 'AGE', 'CAUS', 'PAGE', 'QUAY', 'GIVN', 'SURN', 'NPFX', 'NSFX', 'SPFX', 'NICK']);
   const mergeTagNames = {
     DATE: 'date', PLAC: 'place', TYPE: 'type', AGE: 'age', CAUS: 'cause', PAGE: 'page', QUAY: 'source quality',
     GIVN: 'given names', SURN: 'surname', NICK: 'nickname', NOTE: 'note', SOUR: 'source citation', OBJE: 'media',
-    ADDR: 'address', NAME: 'name', SEX: 'sex', CREM: 'Cremation', TITL: 'title', RELI: 'religion', NATI: 'nationality'
+    ADDR: 'address', NAME: 'name', SEX: 'sex', CREM: 'Cremation', TITL: 'title', RELI: 'religion', _DEPARTURE: 'place of departure', NATI: 'nationality'
   };
   const mergeLinePattern = /^(\d+)\s+(?:@[^@]+@\s+)?([A-Za-z0-9_]+)(?:\s+(.*))?$/;
   const mergeNormalize = (value) => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
@@ -10060,42 +10210,116 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     return lines;
   }
 
-  // People only match when first given name, surname and birth date text are the same (ignoring case and spacing).
+  // People only match when first given name, surname and birth date agree exactly; year-only and fuzzy matches require review.
   function importMatchKey(person) {
     const birthDate = person.events.find((event) => event.type === 'BIRT' && event.date)?.date || '';
-    if (!birthDate) return '';
     const normalize = (value) => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
     const firstName = String(person.givenName || '').trim().split(/\s+/)[0] || '';
-    return [normalize(firstName), normalize(person.surname), normalize(birthDate)].join('|');
+    if (!birthDate || !firstName || !person.surname) return '';
+    return [normalize(firstName), normalize(person.surname), datePickerValue(birthDate) || normalize(birthDate)].join('|');
+  }
+
+  function importBirthYear(person) {
+    const date = person.events.find((event) => event.type === 'BIRT' && event.date)?.date || '';
+    // About/Abt. do not change the stated year. Ranges spanning years are not a single-year match.
+    const years = [...new Set(date.match(/\b\d{4}\b/g) || [])];
+    return years.length === 1 ? years[0] : '';
+  }
+
+  function importNameParts(person) {
+    const normalize = (value) => String(value || '').normalize('NFKD').toLocaleLowerCase()
+      .replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, '');
+    return [normalize(String(person.givenName || '').trim().split(/\s+/)[0]), normalize(person.surname)];
+  }
+
+  function importSoundex(name) {
+    if (!/^[a-z]{3,}$/.test(name)) return '';
+    const groups = { b: '1', f: '1', p: '1', v: '1', c: '2', g: '2', j: '2', k: '2', q: '2', s: '2', x: '2', z: '2',
+      d: '3', t: '3', l: '4', m: '5', n: '5', r: '6' };
+    let code = name[0];
+    let previous = groups[name[0]] || '';
+    for (const letter of name.slice(1)) {
+      if (letter === 'h' || letter === 'w') continue;
+      const digit = groups[letter] || '';
+      if (digit && digit !== previous) code += digit;
+      previous = digit;
+    }
+    return code.padEnd(4, '0').slice(0, 4);
+  }
+
+  function importNamesSimilar(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    if (Math.min(a.length, b.length) < 3) return false;
+    const sound = importSoundex(a);
+    if (sound && sound === importSoundex(b)) return true;
+    const budget = Math.min(a.length, b.length) >= 7 ? 2 : 1;
+    return boundedEditDistance(a, b, budget) <= budget;
   }
 
   // Works out which people in an import file are new and connected to the open tree, without changing anything.
   function planGedcomImport(text) {
     const incoming = parseGedcom(text);
     const existingByKey = new Map();
+    const existingByYear = new Map();
     for (const person of state.people.values()) {
       const key = importMatchKey(person);
-      if (!key) continue;
-      if (!existingByKey.has(key)) existingByKey.set(key, []);
-      existingByKey.get(key).push(person.id);
+      if (key) {
+        if (!existingByKey.has(key)) existingByKey.set(key, []);
+        existingByKey.get(key).push(person.id);
+      }
+      const year = importBirthYear(person);
+      if (!year) continue;
+      if (!existingByYear.has(year)) existingByYear.set(year, []);
+      existingByYear.get(year).push({ person, names: importNameParts(person) });
     }
-    // anchors: people in the file who match exactly one existing person; links to them become links into the tree.
-    const anchors = new Map();
+    const exactAnchors = new Map();
     const candidates = new Set();
+    const reviews = [];
     let noBirthDate = 0;
-    let alreadyInTree = 0;
-    let ambiguous = 0;
     for (const person of incoming.people.values()) {
-      const key = importMatchKey(person);
-      if (!key) { noBirthDate += 1; continue; }
-      const matches = existingByKey.get(key);
-      if (matches) {
-        alreadyInTree += 1;
-        if (matches.length === 1) anchors.set(person.id, matches[0]);
-        else ambiguous += 1;
+      const year = importBirthYear(person);
+      if (!year) { noBirthDate += 1; continue; }
+      const exact = existingByKey.get(importMatchKey(person)) || [];
+      if (exact.length === 1) {
+        exactAnchors.set(person.id, exact[0]);
         continue;
       }
-      candidates.add(person.id);
+      const names = importNameParts(person);
+      const matches = (existingByYear.get(year) || [])
+        .filter((entry) => exact.includes(entry.person.id)
+          || names.some(Boolean) && names.every((name, index) => name === entry.names[index])
+          || importNamesSimilar(names[0], entry.names[0]) && importNamesSimilar(names[1], entry.names[1]))
+        .map((entry) => ({
+          existingId: entry.person.id,
+          reason: names[0] === entry.names[0] && names[1] === entry.names[1]
+            ? names.every(Boolean) ? 'Same first name, surname and birth year; check the original dates and other details.'
+              : 'Available name details and birth year agree, but the name is incomplete. Check other evidence.'
+            : 'Similar or sounds-like first name and surname, with the same birth year.'
+        }));
+      if (matches.length) reviews.push({ incomingId: person.id, matches });
+      else candidates.add(person.id);
+    }
+    return resolveGedcomImportReviews({
+      incoming, exactAnchors, candidates, reviews, reviewChoices: new Map(), mergeCache: new Map(),
+      noBirthDate, total: incoming.people.size
+    });
+  }
+
+  function resolveGedcomImportReviews(plan) {
+    const { incoming } = plan;
+    const anchors = new Map(plan.exactAnchors);
+    const candidates = new Set(plan.candidates);
+    let unresolved = 0;
+    let skipped = 0;
+    for (const review of plan.reviews) {
+      const choice = plan.reviewChoices.get(review.incomingId);
+      if (!choice) { unresolved += 1; continue; }
+      if (choice === 'new') candidates.add(review.incomingId);
+      else if (choice === 'skip') skipped += 1;
+      else if (choice.startsWith('match:') && review.matches.some((match) => match.existingId === choice.slice(6))
+        && state.people.has(choice.slice(6))) anchors.set(review.incomingId, choice.slice(6));
+      else throw new Error('An import review choice no longer identifies a valid matching person.');
     }
     const neighbours = new Map();
     for (const family of incoming.families.values()) {
@@ -10110,8 +10334,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     for (const id of candidates) {
       if ([...(neighbours.get(id) || [])].some((other) => anchors.has(other))) { importIds.add(id); queue.push(id); }
     }
-    while (queue.length) {
-      for (const other of neighbours.get(queue.shift()) || []) {
+    for (let index = 0; index < queue.length; index += 1) {
+      for (const other of neighbours.get(queue[index]) || []) {
         if (candidates.has(other) && !importIds.has(other)) { importIds.add(other); queue.push(other); }
       }
     }
@@ -10119,13 +10343,17 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const existingRecords = new Map(state.gedcomRecords.filter((record) => record.xref).map((record) => [record.xref, record]));
     const merges = [];
     for (const [incomingId, existingId] of anchors) {
-      const additions = importMergeAdditions(incomingRecords.get(incomingId)?.lines, existingRecords.get(existingId)?.lines, incomingRecords, existingRecords);
+      const key = JSON.stringify([incomingId, existingId]);
+      if (!plan.mergeCache.has(key)) plan.mergeCache.set(key,
+        importMergeAdditions(incomingRecords.get(incomingId)?.lines, existingRecords.get(existingId)?.lines, incomingRecords, existingRecords));
+      const additions = plan.mergeCache.get(key);
       if (additions.blocks.length || additions.fills.length) merges.push({ incomingId, existingId, ...additions });
     }
-    return {
-      incoming, anchors, importIds, noBirthDate, alreadyInTree, ambiguous, merges,
-      total: incoming.people.size, newPeople: candidates.size, unconnected: candidates.size - importIds.size
-    };
+    Object.assign(plan, {
+      anchors, importIds, merges, unresolved, skipped, alreadyInTree: anchors.size,
+      newPeople: candidates.size, unconnected: candidates.size - importIds.size
+    });
+    return plan;
   }
 
   function appendRecordLine(record, line) {
@@ -10138,6 +10366,10 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   // Appends the planned people with their life events, families and cited records, re-numbering every xref,
   // then adds the missing details of each chosen matched person to their existing record.
   function applyGedcomImport(plan, mergeIds = new Set()) {
+    if (plan.reviews) {
+      resolveGedcomImportReviews(plan);
+      if (plan.unresolved) throw new Error('Review every possible match before importing.');
+    }
     const { incoming, anchors, importIds } = plan;
     const incomingRecords = new Map(incoming.gedcomRecords.filter((record) => record.xref).map((record) => [record.xref, record]));
     const existingRecords = new Map(state.gedcomRecords.filter((record) => record.xref).map((record) => [record.xref, record]));
@@ -11366,7 +11598,6 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     elements.fileInput.value = ''; elements.mediaInput.value = ''; elements.mediaButton.disabled = true; elements.search.value = ''; elements.search.disabled = true;
     document.querySelector('#openGedcomLabel').hidden = false;
     elements.clear.disabled = true; elements.back.disabled = true; elements.forward.disabled = true;
-    document.querySelector('#importGedcomButton').disabled = true;
     elements.printMapButton.disabled = true;
     state.showSiblings = false;
     elements.showSiblings.checked = false;
@@ -12289,13 +12520,27 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     renderLifeEventMedia();
     lifeEvent.mediaAdd.focus();
   });
-  lifeEvent.remove.addEventListener('click', () => {
+  lifeEvent.remove.addEventListener('click', async () => {
+    if (!state.pendingLifeEvent || (state.pendingLifeEvent.ordinal === null && !state.pendingLifeEvent.familyId)) return;
     if (lifeEvent.remove.dataset.confirm !== 'true') {
       lifeEvent.remove.dataset.confirm = 'true';
-      lifeEvent.remove.textContent = 'Click again to confirm delete';
+      lifeEvent.remove.textContent = 'Confirm delete life event';
+      lifeEvent.deleteHint.textContent = state.pendingLifeEvent.familyId
+        ? 'This removes the shared family event from both spouses, not the relationship. Linked source records and media files are kept. Click Confirm delete life event to continue.'
+        : 'This removes this life event and its nested GEDCOM details. Linked source records and media files are kept. Click Confirm delete life event to continue.';
+      lifeEvent.deleteHint.hidden = false;
       return;
     }
-    saveLifeEvent(true).catch(() => {});
+    lifeEvent.remove.disabled = true;
+    try {
+      await saveLifeEvent(true);
+    } catch (error) {
+      console.error('Life event deletion failed:', error);
+      lifeEvent.error.textContent = 'The life event could not be deleted. Please try again.';
+      lifeEvent.error.hidden = false;
+    } finally {
+      lifeEvent.remove.disabled = false;
+    }
   });
   lifeEvent.dialog.addEventListener('close', () => {
     state.pendingLifeEvent = null;
@@ -12991,14 +13236,16 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   elements.updateAppButton.addEventListener('click', checkApplicationUpdates);
 
   const gedcomImport = {
-    button: document.querySelector('#importGedcomButton'), input: document.querySelector('#importGedcomInput'),
+    input: document.querySelector('#importGedcomInput'),
     dialog: document.querySelector('#importGedcomDialog'), title: document.querySelector('#importGedcomTitle'),
     file: document.querySelector('#importGedcomFile'), message: document.querySelector('#importGedcomMessage'),
     stats: document.querySelector('#importGedcomStats'), peopleSection: document.querySelector('#importGedcomPeopleSection'),
     people: document.querySelector('#importGedcomPeople'), hint: document.querySelector('#importGedcomHint'),
     confirm: document.querySelector('#confirmGedcomImport'), cancel: document.querySelector('#cancelGedcomImport'),
     mergeSection: document.querySelector('#importGedcomMergeSection'), merges: document.querySelector('#importGedcomMerges'),
-    mergeAll: document.querySelector('#importGedcomMergeAll'), mergeTotal: document.querySelector('#importGedcomMergeTotal')
+    mergeAll: document.querySelector('#importGedcomMergeAll'), mergeTotal: document.querySelector('#importGedcomMergeTotal'),
+    reviewSection: document.querySelector('#importGedcomReviewSection'), reviews: document.querySelector('#importGedcomReviews'),
+    reviewTotal: document.querySelector('#importGedcomReviewTotal')
   };
   let pendingGedcomImport = null;
   const countLabel = (count, one, many) => `${count.toLocaleString()} ${count === 1 ? one : many}`;
@@ -13012,11 +13259,15 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   }
 
   function renderGedcomImportMerges(plan) {
+    const previous = new Map([...gedcomImport.merges.children].map((row) => [row.dataset.importMergeKey, row]));
     gedcomImport.merges.replaceChildren(...plan.merges.map((merge) => {
+      const key = JSON.stringify([merge.incomingId, merge.existingId]);
+      if (previous.has(key)) return previous.get(key);
       const incomingPerson = plan.incoming.people.get(merge.incomingId);
       const existingPerson = state.people.get(merge.existingId);
       const item = document.createElement('li');
       item.className = 'import-merge-row';
+      item.dataset.importMergeKey = key;
       const choice = document.createElement('label');
       choice.className = 'import-merge-choice';
       const box = document.createElement('input');
@@ -13071,6 +13322,36 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     return plan.merges.filter((merge) => ids.has(merge.incomingId));
   }
 
+  function renderGedcomImportReviews(plan) {
+    gedcomImport.reviewSection.hidden = !plan.reviews.length;
+    gedcomImport.reviews.replaceChildren(...plan.reviews.map((review) => {
+      const person = plan.incoming.people.get(review.incomingId);
+      const row = document.createElement('li');
+      row.className = 'import-merge-row';
+      const label = document.createElement('label');
+      label.className = 'import-review-choice';
+      const name = document.createElement('strong');
+      name.textContent = `${person.name} · b. ${birthDateOf(person)} · file @${person.id}@`;
+      const select = document.createElement('select');
+      select.dataset.importReview = person.id;
+      select.setAttribute('aria-label', `Review possible matches for ${person.name}, file @${person.id}@`);
+      select.add(new Option('Choose how to handle this person...', ''));
+      for (const match of review.matches) {
+        const existing = state.people.get(match.existingId);
+        const place = existing.events.find((event) => event.type === 'BIRT')?.place || '';
+        select.add(new Option(`Link to ${existing.name} · b. ${birthDateOf(existing)}${place ? ` · ${place}` : ''} · tree @${existing.id}@`, `match:${existing.id}`));
+      }
+      select.add(new Option('Import as a separate person (only if related)', 'new'));
+      select.add(new Option('Skip this person', 'skip'));
+      label.append(name, select);
+      const reason = document.createElement('p');
+      reason.className = 'dialog-hint';
+      reason.textContent = [...new Set(review.matches.map((match) => match.reason))].join(' ');
+      row.append(label, reason);
+      return row;
+    }));
+  }
+
   function syncGedcomImportConfirm() {
     const plan = pendingGedcomImport;
     if (!plan) return;
@@ -13079,8 +13360,9 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const parts = [];
     if (plan.importIds.size) parts.push(`Import ${countLabel(plan.importIds.size, 'person', 'people')}`);
     if (chosen.length) parts.push(`${parts.length ? 'merge' : 'Merge'} ${countLabel(chosen.length, 'person', 'people')}`);
-    gedcomImport.confirm.textContent = parts.length ? `${parts.join(', ')} & save` : 'Choose people to merge';
-    gedcomImport.confirm.disabled = !parts.length;
+    gedcomImport.confirm.textContent = plan.unresolved ? `Review ${countLabel(plan.unresolved, 'possible match', 'possible matches')} first`
+      : parts.length ? `${parts.join(', ')} & save` : 'Nothing selected to import or merge';
+    gedcomImport.confirm.disabled = Boolean(plan.unresolved) || !parts.length;
     gedcomImport.mergeAll.checked = plan.merges.length > 0 && chosen.length === plan.merges.length;
     gedcomImport.mergeAll.indeterminate = chosen.length > 0 && chosen.length < plan.merges.length;
     gedcomImport.mergeTotal.textContent = chosen.length
@@ -13088,14 +13370,18 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       : 'No matching people selected; their records will not be changed.';
   }
 
-  function showGedcomImportPreview(fileName, plan) {
-    const canImport = plan.importIds.size > 0 || plan.merges.length > 0;
-    pendingGedcomImport = canImport ? plan : null;
-    gedcomImport.file.textContent = fileName;
+  function renderGedcomImportPreview(plan) {
+    const canImport = plan.importIds.size > 0 || plan.merges.length > 0 || plan.reviews.length > 0;
+    gedcomImport.reviewTotal.textContent = plan.unresolved
+      ? `${countLabel(plan.unresolved, 'possible match still needs', 'possible matches still need')} a choice. Importing is disabled until every match is reviewed.`
+      : 'Every possible match has a choice. Check the final people-to-add and optional merge lists below before saving.';
     const mergeText = plan.merges.length
       ? `${countLabel(plan.merges.length, 'person', 'people')} already in your tree ${plan.merges.length === 1 ? 'has' : 'have'} extra details in this file that you can merge.`
       : '';
-    if (plan.importIds.size) {
+    if (plan.unresolved) {
+      gedcomImport.title.textContent = 'Review possible matches before importing';
+      gedcomImport.message.textContent = 'Same-year and similar-name records are not automatically treated as new people. Link each to an existing person, explicitly import a separate person, or skip it. The import counts and family links update as you choose.';
+    } else if (plan.importIds.size) {
       gedcomImport.title.textContent = 'Import new GEDCOM records';
       gedcomImport.message.textContent = `${countLabel(plan.importIds.size, 'new person', 'new people')} related to your current family tree will be added.${mergeText ? ` ${mergeText}` : ''}`;
     } else if (plan.merges.length) {
@@ -13103,7 +13389,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       gedcomImport.message.textContent = `There is nobody new to add, but ${mergeText.charAt(0).toLocaleLowerCase()}${mergeText.slice(1)}`;
     } else if (!plan.newPeople && plan.anchors.size) {
       gedcomImport.title.textContent = 'Nothing new to import';
-      gedcomImport.message.textContent = 'Everyone in this file who has a birth date is already in your current family tree, and the file has no extra details for them, so there is nothing to add.';
+      gedcomImport.message.textContent = 'No new related people are selected, and the matched records have no extra details to add. Skipped records and records without a usable birth year are not imported.';
     } else {
       gedcomImport.title.textContent = 'No related people found';
       gedcomImport.message.textContent = 'The imported file does not have any people related to your current family tree, so nothing was imported. To open this file on its own, use the "Start Again" menu option instead.';
@@ -13111,11 +13397,13 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const rows = [
       ['People in the file', plan.total, true],
       ['New and related to this tree (will be added)', plan.importIds.size, plan.importIds.size > 0],
-      ['Already in this tree (same first name, last name and birth date)', plan.alreadyInTree, false],
+      ['Matched to this tree (exact matches or links you approved)', plan.alreadyInTree, false],
       ['Already in this tree, with extra details that can be merged', plan.merges.length, false],
-      ['Match more than one person in this tree (cannot be merged)', plan.ambiguous || 0, false],
+      ['Possible match groups identified', plan.reviews.length, false],
+      ['Possible matches still awaiting a choice', plan.unresolved, false],
+      ['Skipped by your review choices (not imported)', plan.skipped, false],
       ['New but not related to this tree (not imported)', plan.unconnected, false],
-      ['No birth date recorded (not imported)', plan.noBirthDate, false]
+      ['No usable birth year recorded (not imported)', plan.noBirthDate, false]
     ];
     gedcomImport.stats.replaceChildren(...rows.filter(([, value, always]) => always || value).map(([label, value]) => {
       const item = document.createElement('li');
@@ -13149,17 +13437,36 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     gedcomImport.confirm.hidden = !canImport;
     syncGedcomImportConfirm();
     gedcomImport.cancel.textContent = canImport ? 'Cancel' : 'OK';
-    gedcomImport.dialog.showModal();
-    (!canImport ? gedcomImport.cancel : gedcomImport.confirm.disabled ? gedcomImport.mergeAll : gedcomImport.confirm).focus();
   }
+
+  function showGedcomImportPreview(fileName, plan) {
+    pendingGedcomImport = plan;
+    gedcomImport.file.textContent = fileName;
+    gedcomImport.merges.replaceChildren();
+    renderGedcomImportReviews(plan);
+    renderGedcomImportPreview(plan);
+    gedcomImport.dialog.showModal();
+    gedcomImport.cancel.focus();
+  }
+  gedcomImport.reviews.addEventListener('change', (event) => {
+    const select = event.target.closest('select[data-import-review]');
+    const plan = pendingGedcomImport;
+    if (!select || !plan) return;
+    if (select.value) plan.reviewChoices.set(select.dataset.importReview, select.value);
+    else plan.reviewChoices.delete(select.dataset.importReview);
+    resolveGedcomImportReviews(plan);
+    renderGedcomImportPreview(plan);
+  });
   gedcomImport.merges.addEventListener('change', syncGedcomImportConfirm);
   gedcomImport.mergeAll.addEventListener('change', () => {
     for (const box of gedcomImport.merges.querySelectorAll('input[data-merge-id]')) box.checked = gedcomImport.mergeAll.checked;
     syncGedcomImportConfirm();
   });
 
-  setButtonContent(gedcomImport.button, 'import', 'Import new GEDCOM records');
-  gedcomImport.button.addEventListener('click', () => { if (state.people.size) gedcomImport.input.click(); });
+  function openGedcomImport() {
+    if (!state.people.size) { showToast('Open a GEDCOM first, then choose the file to import.'); return; }
+    gedcomImport.input.click();
+  }
   gedcomImport.input.addEventListener('change', async () => {
     const file = gedcomImport.input.files?.[0];
     gedcomImport.input.value = '';
@@ -13179,6 +13486,10 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   });
   gedcomImport.confirm.addEventListener('click', () => {
     const plan = pendingGedcomImport;
+    if (!plan || plan.unresolved) {
+      showToast('Review every possible match before importing.');
+      return;
+    }
     const mergeIds = new Set(selectedGedcomMerges().map((merge) => merge.incomingId));
     pendingGedcomImport = null;
     gedcomImport.dialog.close();
@@ -13401,74 +13712,58 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     return '';
   }
 
-  // Files a person record already names, by normalised path or bare name.
+  // Resolve each person's existing links to its actual file, not just its name:
+  // different people's folders can legitimately contain a file with that name.
   function mediaOrganiseLinkedKeys() {
-    const keys = new Set();
-    const add = (path) => {
-      if (!path) return;
-      keys.add(normalizeMediaPath(path));
-      keys.add(normalizeMediaPath(splitName(path)));
-    };
-    for (const person of state.people.values()) for (const path of person.mediaPaths || []) add(path);
-    for (const family of state.families.values()) for (const event of [family.marriage, family.divorce]) for (const path of event?.mediaPaths || []) add(path);
+    const keys = new Map();
+    for (const person of state.people.values()) {
+      const paths = new Set();
+      for (const path of person.mediaPaths || []) {
+        const file = resolveMediaFile(path);
+        paths.add(normalizeMediaPath(file ? state.mediaRelativePaths.get(file) || path : path));
+      }
+      keys.set(person.id, paths);
+    }
     return keys;
   }
 
-  // Walks the folder open in the tab — or, in helper mode, the media files the
-  // launcher already indexed — and adopts every unlinked media file that sits
+  // Refreshes the folder index and adopts every unlinked media file that sits
   // inside a person folder. Returns how many were linked.
-  async function adoptMediaInPersonFolders() {
-    if (!state.people.size) return 0;
+  async function adoptMediaInPersonFolders({ refresh = true } = {}) {
+    if (!state.people.size || (!state.mediaDirectoryHandle && !state.mediaHelper)) return 0;
+    if (refresh) await refreshMediaFolderForScan();
     const core = mediaOrganiseHelpers();
     const linked = mediaOrganiseLinkedKeys();
     let adopted = 0;
     let changed = false;
     const adopt = (relativePath) => {
-      if (linked.has(normalizeMediaPath(relativePath)) || linked.has(normalizeMediaPath(splitName(relativePath)))) return;
       const segments = relativePath.split('/');
       if (segments.length < 2) return;
       const personId = mediaOrganiseFolderOwnerOf(segments[0]);
       if (!personId) return;
       const person = state.people.get(personId);
       if (!person) return;
+      const key = normalizeMediaPath(relativePath);
+      if (linked.get(personId).has(key)) return;
       if (!person.mediaPaths.includes(relativePath)) person.mediaPaths.push(relativePath);
       const paths = state.additionalMedia.get(personId) || [];
       if (!paths.includes(relativePath)) paths.push(relativePath);
       state.additionalMedia.set(personId, paths);
-      linked.add(normalizeMediaPath(relativePath));
-      linked.add(normalizeMediaPath(splitName(relativePath)));
+      linked.get(personId).add(key);
       adopted += 1;
       changed = true;
     };
-    if (state.mediaDirectoryHandle) {
-      const walk = async (directory, prefix) => {
-        for await (const [name, entry] of directory.entries()) {
-          const relativePath = prefix ? `${prefix}/${name}` : name;
-          if (entry.kind === 'directory') { await walk(entry, relativePath); continue; }
-          if (!core.isMediaFile(name)) continue;
-          adopt(relativePath);
-        }
-      };
-      try {
-        await walk(state.mediaDirectoryHandle, '');
-      } catch (error) {
-        console.warn('Person folders could not be checked for new media.', error);
-        return adopted;
+    for (const files of state.mediaIndex?.byName.values() || []) {
+      for (const file of files) {
+        const path = state.mediaRelativePaths.get(file);
+        if (path && core.isMediaFile(path)) adopt(path);
       }
-    } else if (state.mediaHelper && Array.isArray(window.KINSHIP_PRIMARY?.media)) {
-      // Helper mode: the launcher's primary-data.js lists every media file in
-      // the library with its person-folder path.
-      for (const item of window.KINSHIP_PRIMARY.media) {
-        if (item?.path) adopt(item.path);
-      }
-    } else {
-      return 0;
     }
     if (changed) {
-      savePrimaryMedia();
-      saveAdditionalMedia();
+      if (!saveAdditionalMedia()) showToast('New attachments are available in this tab only; browser storage is unavailable.');
       // The media library and details panel pick up the new links.
-      if (state.selectedId) setFocus(state.selectedId, true); else render();
+      state.mediaLibraryCache = null;
+      render();
     }
     return adopted;
   }
@@ -13482,8 +13777,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         const relativePath = prefix ? `${prefix}/${name}` : name;
         if (entry.kind === 'directory') { await walk(entry, relativePath); continue; }
         if (!core.isMediaFile(name)) continue;
-        // Sizes let the planner recognise a copy an earlier organise run left in
-        // the destination folder (same name and size = already copied).
+        // Sizes describe the plan; only exact bytes can establish duplicates.
         let size = 0;
         try { size = (await entry.getFile()).size; } catch { size = 0; }
         files.push({ relativePath, size });
@@ -13510,13 +13804,14 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     };
     await walk(directoryHandle, '');
     const request = mediaOrganiseRequest();
-    const organised = core.computeMediaOrganiseState(request.records, request.people, files, {
+    const organised = core.computeMediaOrganiseState(state.gedcomRecords, request.people, files, {
       gedcomText: request.gedcomText,
       archiveFolder: request.archiveFolder,
       mediaFolderName: request.mediaFolderName,
       heroPicks: new Map(Object.entries(request.heroPicks)),
       softNamedFolders: mediaOrganiseSoftNamedFolders(),
-      linkedPaths: request.linkedPaths
+      linkedPaths: request.linkedPaths,
+      folders
     });
     const unusedFolders = core.findUnusedFolders({ ...organised, archiveFolder: request.archiveFolder, folders });
     return { organised, plan: core.planMediaOrganise(organised), unusedFolders };
@@ -13546,7 +13841,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     // File names more than one media file shares: a FILE line naming such a
     // name is only rewritten when it spells the exact path.
     const ambiguous = ambiguousNames || new Set();
-    for (const action of plan.actions) {
+    for (const action of [...plan.actions].sort((a, b) => Number(a.kind !== 'copy') - Number(b.kind !== 'copy'))) {
       const segments = action.toPath.split('/');
       try {
         let fromDirectory = directoryHandle;
@@ -13561,9 +13856,11 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         await core.placeMediaFile(source, toDirectory, segments.at(-1));
         // A move or archive takes the file away; a copy leaves it in place.
         if (action.kind !== 'copy') await fromParent.removeEntry(fromName);
-        gedcomText = core.rewriteGedcomFile(gedcomText, action.fromPath, action.toPath, { ambiguousNames: ambiguous });
-        renames.push({ from: action.fromPath, to: action.toPath });
-        summary[action.kind] += 1;
+        if (action.kind !== 'copy') {
+          gedcomText = core.rewriteGedcomFile(gedcomText, action.fromPath, action.toPath, { ambiguousNames: ambiguous });
+          renames.push({ from: action.fromPath, to: action.toPath });
+        }
+        summary[{ move: 'moved', copy: 'copied', replace: 'replaced', archive: 'archived' }[action.kind]] += 1;
       } catch (error) {
         if (error?.name === 'NotFoundError') summary.missing += 1;
         else summary.failed += 1;
@@ -13907,14 +14204,13 @@ This cannot be undone.`)) return;
       const result = folderMode ? await applyMediaOrganiseWithFolder(mediaOrganisePlanState, ambiguousNames) : await applyMediaOrganiseWithHelper();
       // The GEDCOM now points at the files' new places.
       const nextText = result.gedcomText || '';
+      const selectionsChanged = applyMediaOrganiseHeroRenames(result.renames || []);
       if (nextText && nextText !== (state.gedcomText || serializeGedcomRecords(state.gedcomRecords))) {
         state.gedcomText = nextText;
         state.gedcomRecords = splitGedcomRecords(nextText);
         reparseGedcomRecords();
         markGedcomDirty();
-      }
-      // Card images follow the files they were picked from.
-      applyMediaOrganiseHeroRenames(result.renames || []);
+      } else if (selectionsChanged) reparseGedcomRecords();
       // Every FILE line naming a media file of this folder ends up pointing at
       // its place here, however it spelled the path before (an old install's
       // absolute path, a folder since renamed).
@@ -13977,8 +14273,7 @@ This cannot be undone.`)) return;
     return state.gedcomDirty ? `${done}${left} Save to GEDCOM keeps the new file paths.` : `${done}${left}`;
   }
 
-  // Moves each hero image choice with its file: a full-path choice stays a full
-  // path, a file-name choice keeps the file name.
+  // Saved attachment and card-image choices must follow moves before reparsing.
   function applyMediaOrganiseHeroRenames(renames) {
     const changes = new Map();
     for (const { from, to } of renames) changes.set(normalizeMediaPath(from), to);
@@ -13989,6 +14284,16 @@ This cannot be undone.`)) return;
       try { for (const stored of Object.values(readSelection(state.primaryMediaKey) || {})) if (typeof stored === 'string' && stored.includes('/')) { fullPath = true; break; } } catch { }
     }
     let changed = false;
+    for (const [personId, paths] of state.additionalMedia) {
+      const updated = paths.map((path) => {
+        const matches = renames.filter(({ from }) => mediaOrganiseHelpers().sameMediaPath(normalizeMediaPath(path), from));
+        return matches.length === 1 ? matches[0].to : path;
+      });
+      if (updated.some((path, index) => path !== paths[index])) {
+        state.additionalMedia.set(personId, [...new Set(updated)]);
+        changed = true;
+      }
+    }
     for (const [personId, stored] of [...state.primaryMedia]) {
       const to = changes.get(normalizeMediaPath(stored));
       if (!to || to === stored) continue;
@@ -14225,6 +14530,7 @@ This cannot be undone.`)) return;
     const failed = [];
     if (state.mediaDirectoryHandle) {
       // The folder is open here: copy and delete the files in this tab.
+      const ambiguousNames = await mediaOrganiseAmbiguousNames();
       const directoryHandle = state.mediaDirectoryHandle;
       const stamp = new Date().toISOString().slice(0, 10);
       for (const { files } of work) {
@@ -14243,7 +14549,7 @@ This cannot be undone.`)) return;
               await core.placeMediaFile(handle, archive, name);
             }
             await parent.removeEntry(segments.at(-1));
-            gedcomText = core.removeGedcomFileReferences(gedcomText, file.relativePath);
+            gedcomText = core.removeGedcomFileReferences(gedcomText, file.relativePath, { ambiguousNames });
             removed.push({ file: file.relativePath, action: mode });
           } catch (error) {
             failed.push({ file: file.relativePath, error: error?.message || 'The file could not be removed.' });
@@ -14391,7 +14697,7 @@ This cannot be undone.`)) return;
       const section = document.createElement('section');
       section.className = `duplicate-media-group${group.protected ? ' is-protected' : ''}`;
       const heading = document.createElement('h4');
-      const where = duplicateFolderLabel(group.folder || group.keeper.folder || '');
+      const where = duplicateFolderLabel(group.folder || group.files.find((file) => file.keeper)?.folder || '');
       heading.textContent = `${duplicateSize(group.bytes)} · ${group.files.length} copies in ${where}${group.protected ? ' · in use, so it is left alone' : ''}`;
       section.append(heading);
       for (const file of group.files) {
@@ -14472,6 +14778,15 @@ This cannot be undone.`)) return;
   // Drops the removed files from the index, the library cache and the records, so
   // nothing keeps showing a file that is gone, then saves the GEDCOM.
   async function afterDuplicateRemoval(result, removedPaths) {
+    if (!removedPaths.size) return;
+    for (const [id, paths] of state.additionalMedia) {
+      const kept = paths.filter((path) => {
+        const file = resolveMediaFile(path);
+        return !removedPaths.has(normalizeMediaPath(file ? state.mediaRelativePaths.get(file) || path : path));
+      });
+      if (kept.length) state.additionalMedia.set(id, kept);
+      else state.additionalMedia.delete(id);
+    }
     const nextText = result.gedcomText || '';
     if (nextText && nextText !== (state.gedcomText || serializeGedcomRecords(state.gedcomRecords))) {
       state.gedcomText = nextText;
@@ -14491,7 +14806,8 @@ This cannot be undone.`)) return;
     state.mediaLibraryCacheKey = '';
     state.mediaFaceAnalysis = null;
     releaseMediaUrls();
-    if (state.mediaDirectoryHandle) await indexMediaDirectory(state.mediaDirectoryHandle);
+    await refreshMediaFolderForScan();
+    saveAdditionalMedia();
     await persistActiveSession();
     if (state.selectedId) setFocus(state.selectedId, true); else render();
     if (state.gedcomDirty) await saveGedcomFile({ interactive: true });
@@ -14513,14 +14829,17 @@ This cannot be undone.`)) return;
       await afterDuplicateRemoval(result, removedPaths);
       const failed = result.failed || [];
       const removedCount = (result.removed || []).length;
-      ui.summary.textContent = `${removedCount} file${removedCount === 1 ? '' : 's'} ${mode === 'delete' ? 'deleted' : 'archived'}${failed.length ? `; ${failed.length} could not be removed (${failed[0].error})` : ''}.`;
       duplicateGroups = duplicateGroups
         .map((group) => ({ ...group, files: group.files.filter((file) => !removedPaths.has(normalizeMediaPath(file.relativePath))) }))
         .filter((group) => group.files.length > 1);
       duplicateSelected.clear();
       renderDuplicateGroups(duplicateGroups);
+      ui.summary.textContent = `${removedCount} file${removedCount === 1 ? '' : 's'} ${mode === 'delete' ? 'deleted' : 'archived'}${failed.length ? `; ${failed.length} could not be removed (${failed[0].error})` : ''}.`;
+      if (failed.length) showToast(ui.summary.textContent);
     } catch (error) {
+      console.error('Duplicate removal failed:', error);
       ui.summary.textContent = error?.message || 'The duplicate files could not be removed.';
+      showToast(ui.summary.textContent);
     } finally {
       duplicateBusy = false;
       setDuplicateBusy(false);
@@ -14663,6 +14982,8 @@ function syncOrphanSelection() {
 function renderOrphanRecords(records) {
   const ui = orphanElements();
   ui.list.replaceChildren();
+  ui.summary.classList.toggle('maintenance-result-success', !records.length);
+  ui.summary.setAttribute('role', 'status');
   if (!records.length) {
     ui.summary.textContent = 'No orphan records found: every person in this tree is linked to someone.';
     return;
@@ -14734,6 +15055,7 @@ async function scanOrphanRecords() {
   orphanSelected.clear();
   ui.list.replaceChildren();
   ui.summary.textContent = '';
+  ui.summary.classList.remove('maintenance-result-success');
   setButtonContent(ui.scan, 'scanFace', 'Scanning…');
   setOrphanBusy(true);
   try {
@@ -14801,6 +15123,7 @@ function openOrphanRecordsDialog() {
   ui.list.replaceChildren();
   ui.status.replaceChildren();
   ui.summary.textContent = 'People in this GEDCOM with no parent, child, spouse or sibling link.';
+  ui.summary.classList.remove('maintenance-result-success');
   if (!state.people.size) ui.summary.textContent = 'Open a GEDCOM first.';
   setButtonContent(ui.scan, 'scanFace', 'Scan for orphans');
   ui.scan.disabled = false;
@@ -14821,8 +15144,8 @@ if (orphanDialog) {
 // ---------------------------------------------------------------------------
 // One workspace for every cleanup, repair and verification tool. The page
 // replaces the contents of the main panel (see setTreeMaintenanceMode in
-// module 10) and groups the tools into Data Quality, Media Maintenance, Tree
-// Repair, Optimisation and Statistics.
+// module 10) and groups the tools into Data Quality, GEDCOM Maintenance,
+// Media Maintenance, Optimisation and Statistics.
 //
 // Every card is one tool: icon, title, description, its latest result and a
 // single action button that opens that tool's dialog. Nothing here edits
@@ -15048,10 +15371,13 @@ function renderTreeMaintenanceOverview(snapshot, hasMedia) {
     wrapper.append(term, value);
     ui.overviewGrid.append(wrapper);
   }
-  const scanned = treeMaintenanceStats.orphans !== null;
+  const checked = [
+    treeMaintenanceStats.orphans !== null ? `${treeMaintenanceStats.orphans.toLocaleString()} orphan${treeMaintenanceStats.orphans === 1 ? '' : 's'}` : '',
+    treeMaintenanceStats.duplicates !== null ? `${treeMaintenanceStats.duplicates.toLocaleString()} possible duplicate pair${treeMaintenanceStats.duplicates === 1 ? '' : 's'}` : ''
+  ].filter(Boolean);
   ui.overviewStatus.textContent = treeMaintenanceScanRunning
     ? 'Running checks…'
-    : scanned ? `Checked · ${treeMaintenanceStats.orphans.toLocaleString()} orphan${treeMaintenanceStats.orphans === 1 ? '' : 's'} · ${treeMaintenanceStats.duplicates.toLocaleString()} possible duplicate pair${treeMaintenanceStats.duplicates === 1 ? '' : 's'}`
+    : checked.length ? `Checked · ${checked.join(' · ')}`
       : 'Checks have not run yet. Use Smart Cleanup to scan everything at once.';
   ui.fileName.textContent = state.fileName || 'No tree loaded';
 }
@@ -15129,6 +15455,15 @@ function renderTreeMaintenance() {
 
   ui.media.replaceChildren(
     treeMaintenanceCard({
+      icon: 'media',
+      title: 'Media Library',
+      description: 'Review every attached image and document, reclassify files in bulk and update profile images.',
+      status: `${snapshot.attachments.toLocaleString()} attachment${snapshot.attachments === 1 ? '' : 's'} across ${snapshot.people.toLocaleString()} people.`,
+      open: () => { setTreeMaintenanceMode(false); setMediaLibraryMode(true); },
+      actionLabel: 'Open library',
+      enabled: hasTree || mediaLinked
+    }),
+    treeMaintenanceCard({
       icon: 'scanFace',
       title: 'Scan faces',
       description: 'Scan every image in the media folder, including unlinked files and subfolders, regardless of Media Library filters. Review the results before applying Portrait classifications.',
@@ -15193,13 +15528,12 @@ function renderTreeMaintenance() {
       actionLabel: 'Open defaults'
     }),
     treeMaintenanceCard({
-      icon: 'media',
-      title: 'Media Library',
-      description: 'Review every attached image and document, reclassify files in bulk and update profile images.',
-      status: `${snapshot.attachments.toLocaleString()} attachment${snapshot.attachments === 1 ? '' : 's'} across ${snapshot.people.toLocaleString()} people.`,
-      open: () => { setTreeMaintenanceMode(false); setMediaLibraryMode(true); },
-      actionLabel: 'Open library',
-      enabled: hasTree || mediaLinked
+      icon: 'import',
+      title: 'Import New GEDCOM records',
+      description: 'Preview related people from another GEDCOM and choose additional records to import or merge into the open tree.',
+      open: openGedcomImport,
+      actionLabel: 'Choose GEDCOM',
+      enabled: hasTree
     })
   );
 
@@ -15429,9 +15763,9 @@ if (mediaOrganiseToolDialog) {
 //   broken   a reference that resolves to no file in the folder (a FILE line
 //            the app's own media resolver cannot open)
 //
-// The scan only reads. Nothing here edits the tree, so the same report can be
-// produced from the maintenance workspace and from anywhere else that calls
-// window.KinshipMediaValidation.scan().
+// The path check only reads; scanning also adopts new person-folder attachments.
+// Confirmed cleanup removes the reported FILE references
+// through the usual GEDCOM save path; it never deletes files on disk.
 
 const mediaValidationKinds = {
   missing: { label: 'Missing files', description: 'Recorded in the GEDCOM and a supported attachment type, but not found in the media folder.', icon: 'folder' },
@@ -15454,7 +15788,8 @@ function mediaValidationElements() {
     list: dialog.querySelector('#mediaValidationList'),
     status: dialog.querySelector('#mediaValidationStatus'),
     count: dialog.querySelector('#mediaValidationCount'),
-    scan: dialog.querySelector('#mediaValidationScanButton')
+    scan: dialog.querySelector('#mediaValidationScanButton'),
+    deleteAll: dialog.querySelector('#mediaValidationDeleteAllButton')
   };
 }
 
@@ -15500,60 +15835,53 @@ function mediaValidationKnownNames() {
   return names;
 }
 
-// Every media path the tree references: person attachments, life event media
-// on people and families, and paths held by "0 @X@ OBJE" records that a
-// pointer refers to. Each finding names the person (or family) it affects and
-// the life event it sits in, so it can be opened.
+// One reference per actual FILE line, including empty paths and shared media
+// records. Keeping its location lets cleanup remove only the reported link.
 function mediaValidationReferences() {
   const references = [];
-  // The same path is often reached twice: once as a person's attachment and
-  // once as the FILE line inside their life event. The event is the more useful
-  // label, so it replaces the plain attachment rather than doubling the row.
-  const byKey = new Map();
-  const push = (path, owner, recordId, event) => {
-    if (!path) return;
-    const key = `${recordId}\u0000${normalizeMediaPath(path)}`;
-    const existing = byKey.get(key);
-    if (existing && !(event && !existing.event)) return;
-    byKey.set(key, { path, recordId, owner, event: event || '' });
-  };
-  for (const person of state.people.values()) {
-    for (const path of mediaPathsForPerson(person.id)) push(path, person.name, person.id, '');
-  }
-  // FILE lines inside a life event, which mediaPathsForPerson may not carry
-  // (a census scan, a wedding photo) and which name their event.
-  for (const record of state.gedcomRecords) {
-    if (record.tag !== 'INDI' && record.tag !== 'FAM') continue;
-    const person = record.tag === 'INDI' ? state.people.get(record.xref) : null;
+  const recordPeople = (record) => {
+    if (record.tag === 'INDI') return state.people.has(record.xref) ? [record.xref] : [];
     const family = record.tag === 'FAM' ? state.families.get(record.xref) : null;
-    const owner = person ? person.name : family ? `Family ${[family.husbandId, family.wifeId].filter(Boolean).map((id) => state.people.get(id)?.name || `@${id}@`).join(' & ') || `@${record.xref}@`}` : `@${record.xref}@`;
-    const recordId = record.tag === 'INDI' ? record.xref : family?.husbandId || family?.wifeId || '';
+    return family ? [...new Set([family.husbandId, family.wifeId, ...(family.childIds || [])].filter((id) => state.people.has(id)))] : [];
+  };
+  const objectPeople = new Map();
+  for (const record of state.gedcomRecords) {
+    const ids = recordPeople(record);
+    for (const line of record.lines) {
+      const field = parseGedcomField(line);
+      if (field?.tag !== 'OBJE') continue;
+      const pointer = splitXref(field.value);
+      if (!pointer) continue;
+      if (!objectPeople.has(pointer)) objectPeople.set(pointer, new Set());
+      for (const id of ids) objectPeople.get(pointer).add(id);
+    }
+  }
+  for (const record of state.gedcomRecords) {
+    if (record.tag === 'HEAD') continue;
+    const people = new Set(recordPeople(record));
+    if (record.tag === 'OBJE') {
+      for (const id of objectPeople.get(record.xref) || []) people.add(id);
+    }
+    const personIds = [...people];
+    const names = personIds.map((id) => state.people.get(id).name).join(', ');
+    const owner = record.tag === 'OBJE'
+      ? `Media @${record.xref}@${names ? ` · ${names}` : ''}`
+      : names || `${record.tag} @${record.xref || ''}@`;
     let event = '';
-    for (const line of record.lines || []) {
+    for (let lineIndex = 1; lineIndex < record.lines.length; lineIndex += 1) {
+      const line = record.lines[lineIndex];
       const field = parseGedcomField(line);
       if (!field) continue;
       if (field.level === 1) event = eventTags.has(field.tag) ? field.tag : '';
-      if (field.tag !== 'FILE' || !field.value.trim()) continue;
-      push(field.value.trim(), owner, recordId, event);
+      if (field.tag !== 'FILE') continue;
+      if (mediaOrganiseHelpers().isGedcomFileReference(field.value)) continue;
+      references.push({
+        path: field.value.trim(), owner, recordId: personIds[0] || '', personIds,
+        event, gedcomRecord: record, lineIndex, line
+      });
     }
   }
-  // A top-level OBJE record holds the FILE paths its pointers stand for.
-  const objectFiles = mediaRecordFiles(state.gedcomRecords);
-  if (objectFiles.size) {
-    for (const record of state.gedcomRecords) {
-      if (record.tag !== 'INDI') continue;
-      const person = state.people.get(record.xref);
-      if (!person) continue;
-      for (const line of record.lines || []) {
-        const field = parseGedcomField(line);
-        if (field?.tag !== 'OBJE') continue;
-        const pointer = splitXref(field.value);
-        if (!pointer) continue;
-        for (const path of objectFiles.get(pointer) || []) push(path, person.name, person.id, '');
-      }
-    }
-  }
-  return [...byKey.values()];
+  return references;
 }
 
 // The scan itself: read-only, and usable without the dialog. A recorded path is
@@ -15620,6 +15948,7 @@ function renderMediaValidation() {
   const filter = normalizeDirectoryName(ui.search.value.trim());
   const counts = { missing: 0, invalid: 0, unsupported: 0, broken: 0 };
   for (const finding of mediaValidationFindings) counts[finding.kind] += 1;
+  ui.deleteAll.disabled = mediaValidationBusy || !(counts.missing + counts.invalid);
   const findings = filter
     ? mediaValidationFindings.filter((finding) => normalizeDirectoryName(`${finding.path} ${finding.owner}`).includes(filter))
     : mediaValidationFindings;
@@ -15690,6 +16019,7 @@ function mediaValidationRow(finding) {
   open.className = 'dialog-button dialog-button-quiet media-validation-open';
   open.type = 'button';
   open.textContent = 'Open person';
+  open.dataset.mediaValidationPerson = finding.reference.recordId;
   open.disabled = !state.people.has(finding.reference.recordId);
   open.addEventListener('click', () => {
     const id = finding.reference.recordId;
@@ -15697,13 +16027,107 @@ function mediaValidationRow(finding) {
     setTreeMaintenanceMode(false);
     setFocus(id, true);
   });
-  row.append(file, where, path, detail, open);
+  const actions = document.createElement('span');
+  actions.className = 'media-validation-actions';
+  actions.append(open);
+  if (finding.kind === 'missing' || finding.kind === 'invalid') {
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'dialog-button dialog-button-danger';
+    remove.textContent = 'Delete link';
+    remove.disabled = mediaValidationBusy;
+    remove.addEventListener('click', () => deleteMediaValidationLinks([finding]));
+    actions.append(remove);
+  }
+  row.append(file, where, path, detail, actions);
   return row;
+}
+
+function removeMediaValidationLinks(findings) {
+  const current = scanMediaValidation().findings;
+  const targets = findings.filter((finding) => finding.kind === 'missing' || finding.kind === 'invalid');
+  if (!targets.length) throw new Error('No missing-file or invalid-path links were selected.');
+  const records = new Map();
+  for (const finding of targets) {
+    const reference = finding.reference;
+    if (!current.some((item) => (item.kind === 'missing' || item.kind === 'invalid')
+      && item.reference.gedcomRecord === reference.gedcomRecord
+      && item.reference.lineIndex === reference.lineIndex && item.reference.line === reference.line)) {
+      throw new Error('The tree or media folder has changed. Scan media again before deleting links.');
+    }
+    if (!records.has(reference.gedcomRecord)) records.set(reference.gedcomRecord, new Set());
+    records.get(reference.gedcomRecord).add(reference.lineIndex);
+  }
+  let removed = 0;
+  for (const [record, indices] of records) {
+    for (const index of [...indices].sort((a, b) => b - a)) {
+      removed += removeMediaReferences(record.lines, 1, record.lines.length, (value, lineIndex) => lineIndex === index, () => false, 1);
+    }
+  }
+  const emptyObjects = new Set([...records.keys()].filter((record) => record.tag === 'OBJE'
+    && !record.lines.some((line) => parseGedcomField(line)?.tag === 'FILE')).map((record) => record.xref));
+  if (emptyObjects.size) {
+    for (const record of state.gedcomRecords) {
+      removeMediaReferences(record.lines, 1, record.lines.length, () => false, (pointer) => emptyObjects.has(pointer));
+    }
+    state.gedcomRecords = state.gedcomRecords.filter((record) => !(record.tag === 'OBJE' && emptyObjects.has(record.xref)));
+  }
+  // Saved extra links must not resurrect a reference removed from the GEDCOM.
+  // Keep the extra link if another GEDCOM occurrence still uses the same path.
+  const parsed = parseGedcom(serializeGedcomRecords(state.gedcomRecords));
+  let additionalChanged = false;
+  for (const finding of targets) {
+    const key = normalizeMediaPath(finding.path);
+    for (const id of finding.reference.personIds) {
+      if (parsed.people.get(id)?.mediaPaths.some((path) => normalizeMediaPath(path) === key)) continue;
+      const paths = state.additionalMedia.get(id);
+      if (!paths) continue;
+      const kept = paths.filter((path) => normalizeMediaPath(path) !== key);
+      if (kept.length === paths.length) continue;
+      if (kept.length) state.additionalMedia.set(id, kept);
+      else state.additionalMedia.delete(id);
+      additionalChanged = true;
+    }
+  }
+  reparseGedcomRecords();
+  markGedcomDirty();
+  if (additionalChanged) saveAdditionalMedia();
+  savePrimaryMedia();
+  render();
+  return removed;
+}
+
+async function deleteMediaValidationLinks(findings = mediaValidationFindings) {
+  if (mediaValidationBusy) return;
+  const targets = findings.filter((finding) => finding.kind === 'missing' || finding.kind === 'invalid');
+  if (!targets.length) { showToast('No missing-file or invalid-path links to delete.'); return; }
+  if (!window.confirm(`Delete ${targets.length} broken file link${targets.length === 1 ? '' : 's'} from the GEDCOM?\n\nOnly the listed missing-file and invalid-path references are removed. A shared media reference affects everyone using it. Files on disk, unsupported types and unchecked links are kept. The GEDCOM is saved afterwards.`)) return;
+  mediaValidationBusy = true;
+  setMediaValidationBusy(true, 'Deleting broken links…');
+  try {
+    if (state.mediaDirectoryHandle || state.mediaHelper) await refreshMediaFolderForScan();
+    const removed = removeMediaValidationLinks(targets);
+    const saved = await saveGedcomFile({ interactive: true });
+    showToast(saved
+      ? `Removed ${removed} broken file link${removed === 1 ? '' : 's'} and saved the GEDCOM. Files on disk were kept.`
+      : `Removed ${removed} broken file link${removed === 1 ? '' : 's'} in this tab, but the GEDCOM is not saved. Use Save to GEDCOM to keep the changes.`);
+  } catch (error) {
+    console.error('Media link deletion failed:', error);
+    showToast(`Media links could not be deleted or saved: ${error.message || error}`);
+  } finally {
+    mediaValidationBusy = false;
+    setMediaValidationBusy(false);
+    await runMediaValidation();
+  }
 }
 
 function setMediaValidationBusy(on, text = 'Checking media paths…') {
   const ui = mediaValidationElements();
   ui.scan.disabled = Boolean(on);
+  ui.deleteAll.disabled = Boolean(on) || !mediaValidationFindings.some((finding) => finding.kind === 'missing' || finding.kind === 'invalid');
+  for (const button of ui.list.querySelectorAll('button')) {
+    button.disabled = Boolean(on) || (button.classList.contains('media-validation-open') && !state.people.has(button.dataset.mediaValidationPerson));
+  }
   ui.dialog.setAttribute('aria-busy', on ? 'true' : 'false');
   ui.list.classList.toggle('is-busy', Boolean(on));
   if (!on) {
@@ -15720,15 +16144,17 @@ async function runMediaValidation() {
   const ui = mediaValidationElements();
   if (mediaValidationBusy) return;
   mediaValidationBusy = true;
+  mediaValidationSummaryText = '';
   setButtonContent(ui.scan, 'scanFace', 'Scanning…');
   setMediaValidationBusy(true);
   try {
     // Let the spinner paint before the synchronous scan runs.
     await new Promise((resolve) => setTimeout(resolve, 0));
+    if (state.mediaDirectoryHandle || state.mediaHelper) await refreshMediaFolderForScan();
+    const adopted = await adoptMediaInPersonFolders({ refresh: false });
     const result = scanMediaValidation();
     mediaValidationFindings = result.findings;
     const total = result.counts.total;
-    ui.summary.textContent = !result.linked
     const parts = [
       result.counts.missing ? `${result.counts.missing.toLocaleString()} missing file${result.counts.missing === 1 ? '' : 's'}` : '',
       result.counts.invalid ? `${result.counts.invalid.toLocaleString()} invalid path${result.counts.invalid === 1 ? '' : 's'}` : '',
@@ -15744,6 +16170,7 @@ async function runMediaValidation() {
       ? `Checked against ${treeMaintenanceMediaEntries().size.toLocaleString()} file${treeMaintenanceMediaEntries().size === 1 ? '' : 's'} in the media folder.`
       : '';
     mediaValidationSummaryText = ui.status.textContent;
+    if (adopted) mediaValidationSummaryText += ` Added ${adopted} new attachment${adopted === 1 ? '' : 's'} from person folders.`;
     renderMediaValidation();
     // Only real problems feed the workspace card: an unsupported type is not
     // something the user can fix here.
@@ -15753,6 +16180,7 @@ async function runMediaValidation() {
     ui.summary.textContent = error?.message || 'The media paths could not be checked.';
     ui.list.replaceChildren();
     ui.summaryBox.hidden = true;
+    ui.deleteAll.disabled = true;
     treeMaintenanceStats.mediaValidation = null;
   } finally {
     mediaValidationBusy = false;
@@ -15780,6 +16208,7 @@ function openMediaValidationDialog() {
   if (!state.people.size) ui.summary.textContent = 'Open a GEDCOM first.';
   setButtonContent(ui.scan, 'scanFace', 'Scan media');
   ui.scan.disabled = false;
+  ui.deleteAll.disabled = true;
   showModalFocused(ui.dialog);
 }
 
@@ -15793,6 +16222,7 @@ const mediaValidationDialog = document.querySelector('#mediaValidationDialog');
 if (mediaValidationDialog) {
   mediaValidationDialog.querySelector('#closeMediaValidation').addEventListener('click', () => mediaValidationDialog.close());
   mediaValidationDialog.querySelector('#mediaValidationScanButton').addEventListener('click', runMediaValidation);
+  mediaValidationDialog.querySelector('#mediaValidationDeleteAllButton').addEventListener('click', () => deleteMediaValidationLinks());
   mediaValidationDialog.querySelector('#mediaValidationSearch').addEventListener('input', renderMediaValidation);
 }
 // ---------------------------------------------------------------------------
@@ -15888,11 +16318,17 @@ let attachmentPreviewCurrent = null;
 // the tab.
 async function attachmentPreviewText(file) {
   if (!file) return '';
-  if (file.size > attachmentPreviewMaxText) {
-    const slice = file.slice(0, attachmentPreviewMaxText);
+  let content = file;
+  if (file.kinshipUrl) {
+    const response = await fetch(mediaUrl(file));
+    if (!response.ok) throw new Error(`The attachment could not be read (HTTP ${response.status}).`);
+    content = await response.blob();
+  }
+  if (content.size > attachmentPreviewMaxText) {
+    const slice = content.slice(0, attachmentPreviewMaxText);
     return `${await slice.text()}\n\n[Preview truncated at 2 MB. Open the file to read the rest.]`;
   }
-  return file.text();
+  return content.text();
 }
 
 // Shows one attachment. `file` may be null for a recorded path whose file is
@@ -15900,7 +16336,8 @@ async function attachmentPreviewText(file) {
 async function openAttachmentPreview({ file, path, name, people = [], event = '' }) {
   const ui = attachmentPreviewElements();
   if (!ui) return;
-  attachmentPreviewCurrent = { file, path, name };
+  const current = { file, path, name };
+  attachmentPreviewCurrent = current;
   const displayName = name || file?.name || String(path || '').split(/[\\/]/).pop() || 'Attachment';
   const kind = attachmentKind(displayName);
   ui.title.textContent = displayName;
@@ -15915,20 +16352,45 @@ async function openAttachmentPreview({ file, path, name, people = [], event = ''
   ui.locate.dataset.attachmentPath = path || '';
   ui.external.hidden = !file;
   ui.external.dataset.attachmentExternal = '';
+  ui.external.onclick = () => {
+    if (!file) return;
+    const opened = window.open(mediaUrl(file), '_blank', 'noopener');
+    if (!opened) showToast('The browser blocked the new tab. Allow pop-ups for this page and try again.');
+  };
+  ui.locate.onclick = () => {
+    if (!path) return;
+    if (file) revealMediaInExplorer(path);
+    else openMediaFolderInTab(path);
+  };
+  if (!ui.dialog.open) showModalFocused(ui.dialog);
 
-  if (!file) {
+  let source = '';
+  let readError = '';
+  if (file && (kind === 'text' || kind === 'html')) {
+    ui.body.append(attachmentPreviewMessage('Loading attachment...'));
+    try {
+      source = await attachmentPreviewText(file);
+    } catch (error) {
+      console.error('Attachment preview failed:', error);
+      readError = `This attachment could not be read. ${error.message || error} Try Open in a new tab or Locate file.`;
+    }
+    if (attachmentPreviewCurrent !== current || !ui.dialog.open) return;
+    ui.body.replaceChildren();
+  }
+
+  if (readError) {
+    ui.body.append(attachmentPreviewMessage(readError));
+  } else if (!file) {
     ui.body.append(attachmentPreviewMessage(
       `This file is recorded in the GEDCOM but was not found in the media folder. Link the folder that holds "${displayName}", or run Media Validation to see where it is expected.`
     ));
   } else if (kind === 'text') {
-    const text = await attachmentPreviewText(file);
     const pre = document.createElement('pre');
     pre.className = 'attachment-preview-text';
     // textContent, never innerHTML: a .txt file is data, not markup.
-    pre.textContent = text || '(This file is empty.)';
+    pre.textContent = source || '(This file is empty.)';
     ui.body.append(pre);
   } else if (kind === 'html') {
-    const source = await attachmentPreviewText(file);
     const frame = document.createElement('iframe');
     frame.className = 'attachment-preview-html';
     frame.setAttribute('title', `Preview of ${displayName}`);
@@ -15959,16 +16421,6 @@ async function openAttachmentPreview({ file, path, name, people = [], event = ''
   } else {
     ui.body.append(attachmentPreviewCard(displayName, 'This file type is not supported yet, so it cannot be previewed here.'));
   }
-
-  ui.external.onclick = () => {
-    if (!file) return;
-    const opened = window.open(mediaUrl(file), '_blank', 'noopener');
-    if (!opened) showToast('The browser blocked the new tab. Allow pop-ups for this page and try again.');
-  };
-  ui.locate.onclick = () => {
-    if (path) openMediaFolderInTab(path);
-  };
-  if (!ui.dialog.open) showModalFocused(ui.dialog);
 }
 
 function attachmentPreviewMessage(text) {
@@ -17512,7 +17964,10 @@ function researchJournalLoad() {
   for (const [personId, record] of Object.entries(people)) {
     const journal = (Array.isArray(record?.journal) ? record.journal : []).map(journalNormalizeEntry).filter(Boolean);
     const hypotheses = (Array.isArray(record?.hypotheses) ? record.hypotheses : []).map(hypothesisNormalize).filter(Boolean);
-    if (journal.length || hypotheses.length) researchJournal.set(personId, { journal, hypotheses });
+    const workspaceNotesMigrated = record?.workspaceNotesMigrated === true;
+    if (journal.length || hypotheses.length || workspaceNotesMigrated) {
+      researchJournal.set(personId, { journal, hypotheses, workspaceNotesMigrated });
+    }
   }
   return researchJournal;
 }
@@ -17523,10 +17978,11 @@ function researchJournalSave() {
   const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? { ...saved.trees } : {};
   const people = {};
   for (const [personId, record] of researchJournal) {
-    if (!record.journal.length && !record.hypotheses.length) continue;
+    if (!record.journal.length && !record.hypotheses.length && !record.workspaceNotesMigrated) continue;
     people[personId] = {
       journal: record.journal.map((entry) => ({ ...entry })),
-      hypotheses: record.hypotheses.map((entry) => ({ ...entry }))
+      hypotheses: record.hypotheses.map((entry) => ({ ...entry })),
+      workspaceNotesMigrated: record.workspaceNotesMigrated === true
     };
   }
   trees[researchJournalTreeKey()] = people;
@@ -17545,6 +18001,34 @@ function researchJournalFor(personId, { create = false } = {}) {
   return blank;
 }
 
+function journalMigrateWorkspaceNotes(personId, notes) {
+  const record = researchJournalFor(personId, { create: true });
+  if (record.workspaceNotesMigrated || !notes) return true;
+  const previous = record.journal;
+  const entries = [];
+  const timestamp = Date.now();
+  for (let offset = 0; offset < notes.length;) {
+    let end = Math.min(offset + 8000, notes.length);
+    if (end < notes.length && /[\uD800-\uDBFF]/.test(notes[end - 1])) end--;
+    entries.push(journalNormalizeEntry({
+      id: journalEntryId(), personId, type: 'note', date: '',
+      title: offset ? 'Workspace notes (continued)' : 'Workspace notes',
+      notes: notes.slice(offset, end), timestamp
+    }));
+    offset = end;
+  }
+  record.journal = [...previous, ...entries];
+  // Keep the marker even if every migrated entry is later deleted. A failed
+  // cleanup of the old store must not resurrect deliberately removed notes.
+  record.workspaceNotesMigrated = true;
+  if (!researchJournalSave()) {
+    record.journal = previous;
+    record.workspaceNotesMigrated = false;
+    return false;
+  }
+  return true;
+}
+
 // ---- Journal entries ----
 
 function journalEntries(personId) {
@@ -17559,10 +18043,11 @@ function journalSaveEntry(personId, entry) {
   const record = researchJournalFor(personId, { create: true });
   const normalized = journalNormalizeEntry({ ...entry, personId });
   if (!record || !normalized) return null;
+  const previous = [...record.journal];
   const index = record.journal.findIndex((item) => item.id === normalized.id);
   if (index >= 0) record.journal[index] = normalized;
   else record.journal.push(normalized);
-  researchJournalSave();
+  if (!researchJournalSave()) { record.journal = previous; return null; }
   if (typeof activityResearch === 'function') {
     activityResearch(index >= 0 ? 'journal-updated' : 'journal-added', personId, normalized.title || normalized.type);
   }
@@ -17573,10 +18058,11 @@ function journalDeleteEntry(personId, entryId) {
   const record = researchJournalFor(personId);
   if (!record) return false;
   const before = record.journal.length;
+  const previous = record.journal;
   const removed = record.journal.find((item) => item.id === entryId);
   record.journal = record.journal.filter((item) => item.id !== entryId);
   if (record.journal.length === before) return false;
-  researchJournalSave();
+  if (!researchJournalSave()) { record.journal = previous; return false; }
   if (typeof activityResearch === 'function' && removed) {
     activityResearch('journal-deleted', personId, removed.title || removed.type);
   }
@@ -17608,9 +18094,10 @@ function hypothesisSave(personId, hypothesis) {
   if (!record || !normalized) return null;
   const index = record.hypotheses.findIndex((item) => item.id === normalized.id);
   const previous = index >= 0 ? record.hypotheses[index] : null;
+  const previousHypotheses = [...record.hypotheses];
   if (index >= 0) record.hypotheses[index] = normalized;
   else record.hypotheses.push(normalized);
-  researchJournalSave();
+  if (!researchJournalSave()) { record.hypotheses = previousHypotheses; return null; }
   if (typeof activityResearch === 'function') {
     // A status change is its own milestone; otherwise it is an add or an update.
     let type = index >= 0 ? 'hypothesis-updated' : 'hypothesis-added';
@@ -17627,9 +18114,10 @@ function hypothesisDelete(personId, id) {
   const record = researchJournalFor(personId);
   if (!record) return false;
   const before = record.hypotheses.length;
+  const previous = record.hypotheses;
   record.hypotheses = record.hypotheses.filter((item) => item.id !== id);
   if (record.hypotheses.length === before) return false;
-  researchJournalSave();
+  if (!researchJournalSave()) { record.hypotheses = previous; return false; }
   if (typeof activityResearch === 'function') activityResearch('hypothesis-updated', personId, 'Hypothesis removed');
   return true;
 }
@@ -17797,6 +18285,19 @@ function loadResearchCentre() {
     if (Number.isFinite(priority)) researchPriorityOverrides.set(String(id).toLowerCase(), priority);
   }
   researchLoaded = true;
+  let migratedNotes = false;
+  let migrationFailed = false;
+  for (const record of researchRecords.values()) {
+    if (!record.notes) continue;
+    if (journalMigrateWorkspaceNotes(record.personId, record.notes)) {
+      record.notes = '';
+      migratedNotes = true;
+    } else migrationFailed = true;
+  }
+  if (migratedNotes && !saveResearchCentre()) {
+    showToast('Shared journal saved, but the old Workspace notes could not be cleared. The migration will safely retry next time.');
+  }
+  if (migrationFailed) showToast('Some Workspace notes could not be moved to the shared journal. The original notes have been retained.');
   researchInvalidate();
   syncResearchCentreControls();
 }
@@ -19348,17 +19849,14 @@ function renderResearchWorkspace(container) {
   section.append(tasks);
 
   // Notes and the brick-wall strategy.
-  const notes = researchSection('Research Notes', inBacklog
-    ? 'Saved with this tree. Nothing is written to the GEDCOM file.'
-    : 'Notes are kept once this person is in the backlog.');
-  const notesArea = document.createElement('textarea');
-  notesArea.className = 'research-notes';
-  notesArea.rows = 5;
-  notesArea.dataset.researchNotes = person.id;
-  notesArea.value = record?.notes || '';
-  notesArea.disabled = !inBacklog;
-  notesArea.placeholder = inBacklog ? 'What have you looked for? What did you find, and where?' : 'Add this person to the backlog to keep notes.';
-  notes.append(notesArea);
+  const notes = researchSection('Research Notes', 'The same journal and hypotheses as the Person Record. Saved with this tree, not in the GEDCOM.');
+  notes.append(renderResearchJournal(person));
+  if (record?.notes) {
+    const retained = document.createElement('p');
+    retained.className = 'journal-entry-notes';
+    retained.textContent = `Original Workspace notes (not yet migrated):\n${record.notes}`;
+    notes.append(retained);
+  }
   if (record?.brickWall) {
     const strategyArea = document.createElement('textarea');
     strategyArea.className = 'research-notes';
@@ -20436,11 +20934,6 @@ document.addEventListener('input', (event) => {
     }
     return;
   }
-  if (target.matches?.('[data-research-notes]')) {
-    const record = researchRecord(target.dataset.researchNotes);
-    if (record) { record.notes = target.value; record.updatedDate = new Date().toISOString(); }
-    return;
-  }
   if (target.matches?.('[data-research-strategy]')) {
     const record = researchRecord(target.dataset.researchStrategy);
     if (record) { record.strategy = target.value; record.updatedDate = new Date().toISOString(); }
@@ -20452,11 +20945,6 @@ document.addEventListener('input', (event) => {
 document.addEventListener('focusout', (event) => {
   const target = event.target;
   if (!target?.matches) return;
-  if (target.matches('[data-research-notes]')) {
-    const record = researchRecord(target.dataset.researchNotes);
-    if (record) { record.notes = target.value; saveResearchCentre(); }
-    return;
-  }
   if (target.matches('[data-research-strategy]')) {
     const record = researchRecord(target.dataset.researchStrategy);
     if (record) { record.strategy = target.value; saveResearchCentre(); }
@@ -20545,7 +21033,7 @@ const mediaClassificationStorageKey = 'kinship-atlas:media-classification-rules:
 // Classifications a rule may target. These ids match mediaTypeOptions exactly.
 const mediaClassificationIds = [
   'birth', 'building-house', 'census', 'certificate', 'death', 'directory', 'document',
-  'electoral-roll', 'family-photo', 'letter', 'map-plan', 'military-records', 'newspaper',
+  'electoral-roll', 'family-photo', 'letter', 'map-plan', 'membership', 'military-records', 'newspaper',
   'other', 'petition', 'portrait', 'travel', 'wedding', 'will-probate'
 ];
 
@@ -20576,6 +21064,7 @@ const defaultMediaClassificationRules = [
   { id: 'medal', keyword: 'medal', classification: 'certificate', priority: 85, enabled: true, description: 'A medal is an award.' },
   { id: 'award', keyword: 'award', classification: 'certificate', priority: 80, enabled: true, description: 'Award or honour.' },
   { id: 'certificate', keyword: 'certificate', classification: 'certificate', priority: 60, enabled: true, description: 'Generic certificate.' },
+  { id: 'membership', keyword: 'membership', classification: 'membership', priority: 90, enabled: true, description: 'Membership record or certificate.' },
   { id: 'newspaper', keyword: 'newspaper', classification: 'newspaper', priority: 70, enabled: true, description: 'Newspaper page or cutting.' },
   { id: 'letter', keyword: 'letter', classification: 'letter', priority: 70, enabled: true, description: 'Correspondence.' },
   { id: 'portrait', keyword: 'portrait', classification: 'portrait', priority: 85, enabled: true, description: 'Studio or formal portrait.' },
@@ -20862,10 +21351,12 @@ function mediaClassificationScan(rules = mediaClassificationAllRules()) {
   const links = mediaClassificationLinks();
   const rows = [];
   for (const [path, entries] of links) {
+    const current = mediaClassificationCurrent(path);
+    if (current === 'portrait') continue;
     const { text, sourceNames } = mediaClassificationSourceText(path, entries);
     const suggestion = mediaClassificationFor(text, rules);
     if (!suggestion) continue;
-    const current = mediaClassificationCurrent(path);
+    if (current === suggestion.classification) continue;
     rows.push({
       path,
       current,
@@ -21001,8 +21492,8 @@ function renderMediaClassificationDialog() {
   host.replaceChildren();
   if (summary) {
     summary.textContent = rows.length
-      ? `${rows.length.toLocaleString()} attachment${rows.length === 1 ? '' : 's'} match a keyword rule · ${mediaClassificationReview.selected.size.toLocaleString()} selected`
-      : 'No attachment matched a keyword rule. Add or change rules under Settings > Administration.';
+      ? `${rows.length.toLocaleString()} attachment${rows.length === 1 ? '' : 's'} with a different suggested classification · ${mediaClassificationReview.selected.size.toLocaleString()} selected`
+      : 'No classification changes suggested. Portraits, matching classifications and attachments without a keyword match are not listed.';
   }
   if (applySelected) applySelected.disabled = !mediaClassificationReview.selected.size;
   if (applyAll) applyAll.disabled = !rows.length;
@@ -21011,7 +21502,7 @@ function renderMediaClassificationDialog() {
   if (!rows.length) {
     const empty = document.createElement('p');
     empty.className = 'media-classification-empty';
-    empty.textContent = 'Nothing to review. Attachments are matched against each source\'s title and text, so a source with no title or keywords will not suggest anything.';
+    empty.textContent = 'Nothing to review. Portraits are always excluded. Only other keyword matches with a different current classification are shown.';
     host.append(empty);
     return;
   }
@@ -21020,7 +21511,7 @@ function renderMediaClassificationDialog() {
   table.className = 'media-classification-table';
   const head = document.createElement('div');
   head.className = 'media-classification-row media-classification-head';
-  for (const label of ['', 'File', 'Current', 'Suggested', 'Matched keyword', 'Reason', 'Source']) {
+  for (const label of ['', 'Preview', 'File', 'Current', 'Suggested', 'Matched keyword', 'Reason', 'Source']) {
     const cell = document.createElement('span');
     cell.textContent = label;
     head.append(cell);
@@ -21036,6 +21527,10 @@ function renderMediaClassificationDialog() {
     check.dataset.mediaClassificationSelect = row.path;
     // A checkbox inside a label: the row's own text is not a link, so this is safe.
     item.append(check);
+    const preview = document.createElement('span');
+    preview.className = 'media-classification-preview';
+    preview.append(mediaLibraryThumbnail({ file: resolveMediaFile(row.path), path: row.path }));
+    item.append(preview);
 
     const file = document.createElement('span');
     file.className = 'media-classification-file';
@@ -21729,26 +22224,6 @@ window.KinshipAdministration = {
     return result;
   }
 
-  // Levenshtein distance capped at a small budget, so lookups stay fast even
-  // with a few thousand names.
-  function historicalEditDistance(a, b, max) {
-    if (Math.abs(a.length - b.length) > max) return max + 1;
-    let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
-    for (let i = 1; i <= a.length; i += 1) {
-      const current = [i];
-      let rowMin = i;
-      for (let j = 1; j <= b.length; j += 1) {
-        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-        const value = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost);
-        current.push(value);
-        if (value < rowMin) rowMin = value;
-      }
-      if (rowMin > max) return max + 1;
-      previous = current;
-    }
-    return previous[b.length];
-  }
-
   function findHistoricalFuzzy(placeText) {
     if (!historicalFuzzyIndex) buildHistoricalIndexes();
     const key = normalizeHistoricalPlace(placeText);
@@ -21761,7 +22236,7 @@ window.KinshipAdministration = {
     let bestDistance = budget + 1;
     for (const name of historicalFuzzyIndex.keys()) {
       if (Math.abs(name.length - key.length) > budget) continue;
-      const distance = historicalEditDistance(key, name, budget);
+      const distance = boundedEditDistance(key, name, budget);
       if (distance < bestDistance || (distance === bestDistance && name.length === key.length)) {
         bestDistance = distance;
         bestName = name;

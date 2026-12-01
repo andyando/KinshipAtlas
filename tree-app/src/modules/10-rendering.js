@@ -53,7 +53,6 @@
     elements.search.value = '';
     elements.search.disabled = false;
     elements.clear.disabled = false;
-    document.querySelector('#importGedcomButton').disabled = false;
     elements.mapViewButton.disabled = false;
     elements.reportsButton.disabled = false;
     elements.mediaLibraryButton.disabled = false;
@@ -622,7 +621,7 @@
   // Recently added favourites first (newest first), then people whose notable
   // events are most recent, de-duplicated, up to five cards.
   function dashboardRecentActivity(scoreFor) {
-    const panel = dashboardPanel('Recent Activity', 'Favourites you added recently, then people with recent notable events.');
+    const panel = dashboardPanel('Favourites & Notable Events', 'Favourites you added recently, then people with recent notable events.');
     const picked = [];
     const seen = new Set();
     if (typeof favouritesMap === 'function') {
@@ -1644,6 +1643,8 @@
           OCCU: 'occupation',
           EDUC: 'education',
           MILT: 'military',
+          AWARD: 'award',
+          TRAVEL: 'travel',
           RELI: 'religion',
           EVEN: 'calendarPlus'
         };
@@ -1663,28 +1664,33 @@
         label.textContent = eventTitle(event);
         const detail = document.createElement('div');
         detail.className = 'event-detail';
-        const nonPlaceParts = [event.date, event.value, ...event.notes].map(cleanEventDisplayText).filter(Boolean);
-        const place = cleanEventDisplayText(event.place);
-        if (place) {
-          // The place gets its own line with a 📍 button that opens it on a map.
-          const placeRow = document.createElement('span');
-          placeRow.className = 'event-place-row';
-          const placeText = document.createElement('span');
-          placeText.textContent = place;
-          placeRow.append(placeText);
-          const mapButton = makePlaceMapButton(event.place, 'event-place-map');
-          if (mapButton) placeRow.append(mapButton);
-          // A notable event shows a star to the right of the map icon, so the
-          // person record makes it visible without opening the Research Centre.
-          if (event.notable) {
-            const star = document.createElement('span');
-            star.className = 'event-notable-star';
-            star.textContent = '★';
-            star.title = 'Notable Event';
-            star.setAttribute('aria-label', 'Notable Event');
-            placeRow.append(star);
+        const nonPlaceParts = [event.date, event.religion, event.value, ...event.notes].map(cleanEventDisplayText).filter(Boolean);
+        const places = (evenConfig?.key === 'TRAVEL'
+          ? [['Departure', event.departure], ['Arrival', event.place]]
+          : [['', event.place]])
+          .map(([label, place]) => ({ label, place: cleanEventDisplayText(place) })).filter(({ place }) => place);
+        if (places.length) {
+          for (const [index, { label, place }] of places.entries()) {
+            // The place gets its own line with a 📍 button that opens it on a map.
+            const placeRow = document.createElement('span');
+            placeRow.className = 'event-place-row';
+            const placeText = document.createElement('span');
+            placeText.textContent = label ? `${label}: ${place}` : place;
+            placeRow.append(placeText);
+            const mapButton = makePlaceMapButton(place, 'event-place-map');
+            if (mapButton) placeRow.append(mapButton);
+            // A notable event shows a star to the right of the map icon, so the
+            // person record makes it visible without opening the Research Centre.
+            if (event.notable && index === places.length - 1) {
+              const star = document.createElement('span');
+              star.className = 'event-notable-star';
+              star.textContent = '★';
+              star.title = 'Notable Event';
+              star.setAttribute('aria-label', 'Notable Event');
+              placeRow.append(star);
+            }
+            detail.append(placeRow);
           }
-          detail.append(placeRow);
           if (nonPlaceParts.length) {
             const rest = document.createElement('span');
             rest.className = 'event-detail-rest';
@@ -2234,6 +2240,15 @@
       sexIcon.appendChild(createButtonIcon(person.sex === 'M' ? 'male' : 'female'));
       kicker.append(' ', sexIcon);
     }
+    for (const religion of personReligions(person)) {
+      const icon = document.createElement('span');
+      icon.className = 'person-religion-icon';
+      icon.setAttribute('role', 'img');
+      icon.setAttribute('aria-label', `Recorded religion: ${religion.label}`);
+      icon.title = `${religion.label} — latest dated Religious selection, or tied/undated choices where uncertain`;
+      icon.append(createButtonIcon(religion.icon));
+      kicker.append(icon);
+    }
     const title = document.createElement('h2'); title.textContent = person.name;
     const life = document.createElement('p'); life.className = 'detail-life'; life.textContent = lifespan(person);
     const id = document.createElement('span'); id.className = 'detail-id'; id.textContent = `GEDCOM @${person.id}@`;
@@ -2368,6 +2383,7 @@
   // Entries live in the journal store, not the GEDCOM; this section only reads it.
   function renderResearchJournal(person) {
     if (typeof journalEntries !== 'function') return null;
+    researchRecordsMap();
     const entries = journalEntries(person.id);
     const hypotheses = typeof hypothesesFor === 'function' ? hypothesesFor(person.id) : [];
     const journalSection = section(`Research Journal${entries.length ? ` (${entries.length})` : ''}`);
@@ -2437,6 +2453,11 @@
     return journalSection.wrapper;
   }
 
+  function refreshResearchJournalViews(personId) {
+    if (state.selectedId === personId) renderDetails();
+    if (researchMode && researchWorkspaceId === personId) renderResearchCentre();
+  }
+
   function journalEmpty(text) {
     const p = document.createElement('p');
     p.className = 'journal-empty';
@@ -2474,7 +2495,10 @@
     remove.className = 'journal-mini-button is-danger';
     remove.textContent = 'Delete';
     remove.addEventListener('click', () => {
-      if (journalDeleteEntry(personId, entry.id)) { renderDetails(); showToast('Journal entry deleted.'); }
+      if (journalDeleteEntry(personId, entry.id)) {
+        refreshResearchJournalViews(personId);
+        showToast('Journal entry deleted.');
+      } else showToast('The journal entry could not be deleted. Your notes have been kept.');
     });
     actions.append(edit, remove);
     head.append(actions);
@@ -3375,7 +3399,7 @@
   // One small thumbnail per file — the same 56px square the person record's hero
   // image uses — so the table keeps the picture without the card's height.
   function mediaLibraryThumbnail(entry) {
-    if (entry.file && isImageFile(entry.file)) {
+    if (entry.file && isImageFile(entry.file) && isRenderableImage(entry.file.name)) {
       const url = mediaUrl(entry.file);
       const link = document.createElement('a');
       link.className = 'media-library-row-thumb-link';
@@ -4039,13 +4063,24 @@
     emigration: '<path d="M2 22h20"/><path d="M6.36 17.4 4 17l-2-4 1.1-.55a2 2 0 0 1 1.8 0l.17.1a2 2 0 0 0 1.8 0L8 12 5 6l.9-.45a2 2 0 0 1 2.09.2l4.02 3a2 2 0 0 0 2.1.2l4.19-2.06a2.41 2.41 0 0 1 1.73-.17L21 7a1.4 1.4 0 0 1 .87 1.99l-.38.76c-.23.46-.6.84-1.07 1.08L7.58 17.2a2 2 0 0 1-1.22.18Z"/>',
     burial: '<path d="M8 5h8l2 4v9l-2 1H8l-2-1V9z"/><path d="M10 5v14"/>',
     occupation: '<rect x="3" y="7" width="18" height="12" rx="2"/><path d="M9 7V5h6v2"/><path d="M3 12h18"/>',
-    military: '<path d="M12 2l2.5 5L20 8l-4 4 1 6-5-3-5 3 1-6-4-4 5.5-1z"/>',
+    military: '<path d="M5 3h14v5H5zM8 3v5m4-5v5m4-5v5M9 8l3 3 3-3"/><path d="m12 11 1.5 3 3.3.5-2.4 2.3.6 3.2-3-1.5L9 20l.6-3.2-2.4-2.3 3.3-.5Z"/>',
+    award: '<path d="M7 3h10v5a5 5 0 0 1-10 0ZM7 5H3v2a4 4 0 0 0 4 4m10-6h4v2a4 4 0 0 1-4 4M12 13v5M8 21h8M9 18h6v3H9Z"/>',
+    travel: '<path d="M3 14h18l-3 5H7ZM6 14V8h11v6M9 8V5h5v3M10 5V3M9 11h1m3 0h1M2 21c2 1.5 3 1.5 5 0 2 1.5 3 1.5 5 0 2 1.5 3 1.5 5 0 2 1.5 3 1.5 5 0"/>',
     education: '<path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v4c0 2 3 4 6 4s6-2 6-4v-4"/>',
     census: '<rect x="5" y="3" width="14" height="18" rx="1"/><path d="M8 8h8"/><path d="M8 12h8"/><path d="M8 16h5"/>',
     dna: '<path d="M8 3c6 4 6 14 0 18"/><path d="M16 3c-6 4-6 14 0 18"/><path d="M9 7h6"/><path d="M8 12h8"/><path d="M9 17h6"/>',
     photo: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-6 6"/>',
     document: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/>',
     religion: '<path d="M12 4v16"/><path d="M7 9h10"/>',
+    religionWheel: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 2v8m0 4v8M2 12h8m4 0h8M5 5l5.5 5.5m3 3L19 19M5 19l5.5-5.5m3-3L19 5"/>',
+    religionYinYang: '<circle cx="12" cy="12" r="9"/><path d="M12 3a4.5 4.5 0 0 1 0 9 4.5 4.5 0 0 0 0 9 9 9 0 0 1 0-18" fill="currentColor"/><circle cx="12" cy="7.5" r="1.2" fill="var(--paper)" stroke="none"/><circle cx="12" cy="16.5" r="1.2" fill="currentColor" stroke="none"/>',
+    religionOm: '<path d="M4 10c3-4 8-1 5 2 6-3 10 5 4 7-5 2-10-1-10-5m6-2c-4 1-3 5 0 4m5-6c2 2 5 1 5-2m-5-3c2 2 5 1 6-1"/><circle cx="17" cy="2.5" r=".7" fill="currentColor"/>',
+    religionCrescent: '<path d="M15 3a9 9 0 1 0 5 15A8 8 0 0 1 15 3Z"/><path d="m19 4 .8 2.4h2.5l-2 1.5.7 2.3-2-1.4-2 1.4.7-2.3-2-1.5h2.5Z"/>',
+    religionStar: '<path d="m12 2 9 16H3Zm0 20L3 6h18Z"/>',
+    religionOrthodox: '<path d="M12 2v20M8 6h8M5 10h14M8 16l8 3"/>',
+    religionGlobe: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5 6.5h14M5 17.5h14"/>',
+    religionKhanda: '<circle cx="12" cy="11" r="4.5"/><path d="M12 2 10 7l2 3 2-3Zm0 8v12M5 4C-1 12 4 18 10 20M19 4c6 8 1 14-5 16M5 4l1 5m13-5-1 5M7 18l-2 3m12-3 2 3"/>',
+    religionSpirit: '<path d="M5 21V10a7 7 0 0 1 14 0v11l-3-2-4 2-4-2Z"/><circle cx="9.5" cy="10" r="1" fill="currentColor"/><circle cx="14.5" cy="10" r="1" fill="currentColor"/><path d="M10 15h4"/>',
     // Gender signs: small circle low-left, stem/arrow extends up-right (♂) or a
     // stem with crossbar below the circle (♀). Scaled to the 24x24 view box.
     male: '<circle cx="10" cy="14" r="5"/><path d="M14 10l6-6M20 4h-5M20 4v5"/>',

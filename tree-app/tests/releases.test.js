@@ -70,6 +70,20 @@ test('installer package never picks up family files, quarantined updater or sign
   assert.ok(files.includes('tree-app/models/blaze_face_short_range.tflite'));
   assert.ok(!files.some((file) => /primary-data|kinship-defaults|kinship-selections|\.ged$|family_media|updater\.js|bundle\.json/.test(file)));
 });
+test('both installer platforms include every local entry-page script except private primary-data.js', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  for (const platform of ['win32', 'linux']) {
+    const files = packageFiles([], platform);
+    for (const [, script] of html.matchAll(/<script src="([^"]+)"/g)) {
+      if (script !== 'primary-data.js') assert.ok(files.includes(`tree-app/${script}`), `${platform} is missing ${script}`);
+    }
+    assert.ok(!files.includes('tree-app/kinship-selections.json'));
+    if (platform === 'linux') {
+      assert.ok(files.includes('tree-app/Start Kinship Atlas.sh'));
+      assert.ok(!files.includes('tree-app/Kinship Atlas.exe'));
+    }
+  }
+});
 test('app loads release checker before app.js and exposes only a release link', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   assert.ok(html.indexOf('src="release-check.js"') < html.indexOf('src="app.js"'));

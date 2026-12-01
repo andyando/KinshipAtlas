@@ -550,6 +550,8 @@
     const findings = findDuplicateRelationships();
     latestRelationFindings = findings;
     list.replaceChildren();
+    summary.classList.toggle('maintenance-result-success', !findings.length);
+    summary.setAttribute('role', 'status');
     document.querySelector('#duplicateRelationSelectAll').checked = false;
     if (!findings.length) {
       summary.textContent = 'No duplicate relationships found. Every person is connected to each parent and spouse once.';

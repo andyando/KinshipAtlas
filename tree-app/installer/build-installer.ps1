@@ -9,5 +9,5 @@ $package = $packageJson | ConvertFrom-Json
 & $Compiler (Join-Path $PSScriptRoot 'KinshipAtlas.iss')
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
 $installers = Get-Item (Join-Path $root "dist\KinshipAtlas-Setup-$($package.version).exe")
-$hash = (Get-FileHash -LiteralPath $installers.FullName -Algorithm SHA256).Hash.ToLower()
-"$hash  $($installers.Name)" | Set-Content (Join-Path $root 'dist\SHA256SUMS') -Encoding ascii
+& node (Join-Path $PSScriptRoot 'write-checksums.js')
+if ($LASTEXITCODE -ne 0) { throw 'Checksum generation failed.' }
