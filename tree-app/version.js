@@ -7,6 +7,14 @@
 window.KINSHIP_VERSION = {
   releases: [
     {
+      version: '1.29.2',
+      date: '2026-12-01',
+      changes: [
+        'Completed the public-history privacy cleanup by removing additional obsolete media inventories and diagnostic reports.',
+        'Includes the fictional examples, locally configured provider credentials and HTTPS validation fixes from 1.29.1, with rebuilt Windows and Linux installers that preserve existing family files.'
+      ]
+    },
+    {
       version: '1.29.1',
       date: '2026-12-01',
       changes: [
