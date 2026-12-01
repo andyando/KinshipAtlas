@@ -76,7 +76,7 @@ test('bloodline map filter controls pins and unplaced people, and resets without
   const mapSource = fs.readFileSync(path.join(__dirname, '..', 'map.js'), 'utf8');
   const start = mapSource.indexOf('    function rebuildPins()');
   const end = mapSource.indexOf('    function drawMarkers()', start);
-  const people = ['P', 'C', 'W', 'X'].map((id) => ({ id }));
+  const people = ['P', 'C', 'W', 'X'].map((id) => ({ id, events: [{ type: 'BIRT', date: '1900' }] }));
   let relatives = new Set(['P', 'C']);
   const context = vm.createContext({
     pins: [], unplaced: [], bloodRelativeIds: new Set(), bloodlineOnly: false,
@@ -89,7 +89,7 @@ test('bloodline map filter controls pins and unplaced people, and resets without
     options: { getPeople: () => people, getBloodlines: () => ({ all: relatives }) },
     latestPlace: (person) => ['P', 'W'].includes(person.id) ? { lat: 1, lon: 2 } : null,
     projectX: (value) => value, projectY: (value) => value,
-    // rebuildPins now stamps each pin with the event year for timeline playback.
+    // Recorded lifespan years define the timeline range.
     yearOf: (date) => { const m = String(date || '').match(/\b(\d{3,4})\b/); return m ? Number(m[1]) : null; },
     refreshTimeline: () => {},
     // No timeline is active in this test, so every pin is visible.

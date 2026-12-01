@@ -109,6 +109,9 @@
               <button class="menu-item theme-option" type="button" role="menuitemradio" data-theme-choice="royal" aria-checked="false">
                 <span class="theme-swatch" style="background:#5f6bd7" aria-hidden="true"></span> Royal Archive
               </button>
+              <button class="menu-item theme-option" type="button" role="menuitemradio" data-theme-choice="pink" aria-checked="false">
+                <span class="theme-swatch" style="background:#b23e78" aria-hidden="true"></span> Pink Fern
+              </button>
               <button id="customThemeMenuButton" class="menu-item menu-submenu-toggle" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="customThemePanel">
                 <svg class="button-icon menu-item-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18c1.4 0 2-.9 2-2 0-.6-.3-1-.6-1.4-.3-.4-.6-.8-.6-1.4 0-1.1.9-2 2-2h2.3A4.9 4.9 0 0 0 21 10.5C21 6.4 17 3 12 3Z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10.5" cy="7" r="1.2"/><circle cx="14.5" cy="6.5" r="1.2"/></svg>
                 Custom Theme
@@ -465,15 +468,23 @@
       <p id="importGedcomFile" class="media-delete-name"></p>
       <p id="importGedcomMessage"></p>
       <ul id="importGedcomStats" class="import-stats"></ul>
+      <div id="importGedcomNameReviewSection" class="import-merge-section" hidden>
+        <h3 class="import-people-heading">Same name, different birth date — review required</h3>
+        <p class="dialog-hint">A person in the file has the same first name and surname as somebody already in your tree, but a different birth year. This may be the same person with a conflicting date, or a genuinely different person (two children of the same name is common). Choose for each: add as a new person, link to one of the existing people, or skip.</p>
+        <p id="importGedcomNameReviewTotal" class="import-merge-total" aria-live="polite"></p>
+        <ul id="importGedcomNameReviews" class="import-merges import-reviews"></ul>
+      </div>
       <div id="importGedcomReviewSection" class="import-merge-section" hidden>
-        <h3 class="import-people-heading">Possible matches — review required</h3>
-        <p class="dialog-hint">The birth year agrees, ignoring About or Abt., and the first name and surname are identical, similar or sound alike. This is a suggestion, not proof of identity. Check the original birth dates, places and record IDs. Linking reuses the existing person for family links; extra details are only merged if you tick them below. Import as a separate person or skip when appropriate.</p>
-        <p id="importGedcomReviewTotal" class="import-merge-total" aria-live="polite"></p>
+        <h3 class="import-people-heading">Possible matches — treated as the same person</h3>
+        <p class="dialog-hint">The birth year agrees, ignoring About or Abt., and the first name and surname are identical, similar or sound alike. These people are treated as the same person already in your tree, so they are <strong>not</strong> imported again. Any extra details the file holds are offered in the merge list below; nothing already in your tree is changed.</p>
         <ul id="importGedcomReviews" class="import-merges import-reviews"></ul>
       </div>
       <div id="importGedcomPeopleSection" hidden>
-        <h3 class="import-people-heading">People to add</h3>
+        <h3 class="import-people-heading">New and related to this tree</h3>
+        <p class="dialog-hint">Tick the people you want added. Family links are only made for the people you import, so unticking somebody can leave their relatives unconnected and they will not be imported either.</p>
+        <label class="import-merge-all" id="importGedcomPeopleAll"><input id="importGedcomPeopleSelectAll" type="checkbox"> Select all</label>
         <ul id="importGedcomPeople" class="import-people"></ul>
+        <p id="importGedcomPeopleTotal" class="import-merge-total" aria-live="polite"></p>
       </div>
       <div id="importGedcomMergeSection" class="import-merge-section" hidden>
         <h3 class="import-people-heading">Merge extra details into matching people (optional)</h3>
@@ -621,7 +632,7 @@
             <p><strong>Add life event &gt; Travel</strong> offers a date, free-text <strong>Place of departure</strong>, <strong>Place of arrival</strong> and <strong>Details</strong>, plus sources and attachments. Both places are shown in the person record. Travel uses a ship SVG; Award/Certificate/Honour/Medal uses a trophy and Military uses a ribbon and medal. Changing a Travel event to another type warns before removing its departure field and keeps the arrival as Place.</p>
             <p>Life-event dates and source-citation dates are separate. Changing the event date with the calendar or by typing a year does not change its citation dates.</p>
             <p><strong>Religious</strong> life events include an optional <strong>Religion</strong> dropdown. Your selection is saved as <code>2 RELI</code> inside that event and is shown in its details. The PERSON RECORD shows the corresponding SVG symbol beside gender, using the latest dated selection. If the latest dates tie or overlap, their distinct selections are shown together; if no selection has a usable date, all distinct undated choices are shown. Religion is never inferred from names, descriptions or other records.</p>
-            <p>To remove a life event, click it to open <strong>Edit life event</strong>, choose <strong>Delete life event</strong>, then click <strong>Confirm delete life event</strong>. Cancel leaves the GEDCOM unchanged. Deletion removes the event and its nested details, but keeps linked source records and media files. Deleting a marriage or divorce event affects the shared family record for both spouses, without removing their relationship.</p>
+            <p>To remove a life event, click it to open <strong>Edit life event</strong>, choose <strong>Delete life event</strong>, then click <strong>Confirm delete life event</strong>. Cancel leaves the GEDCOM unchanged. Deletion removes the event and its nested details, but keeps linked source records and media files. Deleting a shared marriage or divorce event affects the family record for both spouses, without removing their relationship. An additional marriage or divorce event recorded only against one person is removed only from that person's record, without requiring spouse details.</p>
             <p>Siblings include people linked to the same parent family or sharing a recorded parent across separate family records. Missing parents are not inferred, and separate family records are not merged.</p>
           </article>
           <article class="help-article" data-help-article="editing" hidden>
@@ -716,6 +727,7 @@
             <p>The <strong>Bloodline only</strong> slider, beside the family-tree icon, hides everyone except the primary person and blood relatives, within your current Directory filters. It is off by default on app startup and disabled until a primary person is set. Clearing the primary person turns it off. Map counts and the unplaced-person list follow this filter; the Directory is unchanged.</p>
             <p>Below it, the icon sliders for <strong>Mother's side</strong>, <strong>Father's side</strong> and <strong>Descendants</strong> also start off. Turn on one or more to show only those groups combined. Relatives on both parent sides match either parent slider; the gold primary person and descendants are included using <strong>Descendants</strong>. With all three off, only the existing Bloodline only setting applies. Side filters work whether Bloodline only is on or off. Clearing the primary person resets and disables all four sliders.</p>
             <p><strong>Map View</strong> plots people on a world map using the places recorded in the tree. Click a pin to open that person. Choose <strong>Relationship View</strong> to return to the map of relationships.</p>
+            <p>The timeline starts on <strong>All years</strong>, showing everyone available within the Directory and bloodline filters. Moving the year slider or playing at <strong>1×</strong>, <strong>2×</strong> or <strong>4×</strong> shows only people within their recorded birth and death years (including both years). Without a death year, a person is excluded from 100 years after their birth; this display limit is not a recorded death date. People without a birth year appear only under All years. The timeline extends through recorded deaths and, for people without death dates, up to their 100-year limit or the current year, whichever comes first. The map counts and unplaced list follow the selected year. Press the active playback icon to pause, or All years to clear the year filter.</p>
             <p>When a primary person is set, <strong>blue</strong> marks the father's side, <strong>pink</strong> the mother's side, <strong>purple</strong> relatives on both sides, <strong>gold</strong> the primary person and their descendants, and <strong>green</strong> everyone else. The bottom legend includes matching colour swatches. Each side includes that parent's ancestors and their descendants, so full siblings normally belong to both sides; the primary person and their descendants always use gold. Father/mother sides follow GEDCOM husband/wife parent roles, not guesses from names or sex. Missing parent links are not inferred.</p>
             <p>Spouses are not included merely through marriage. Unspecified parent relationships are presumed biological; explicit adopted, foster, sealing and other non-birth pedigree links are excluded. This is a relationship inference from GEDCOM links, not proof of biological ancestry. Mixed clusters have coloured segments proportional to the number of people in each category, with category counts in their labels and badges in the person list. A gold outline indicates selection without replacing the bloodline colour. Directory filters limit visible people, not the relationships used for this calculation.</p>
             <h4>Reports</h4>
@@ -751,7 +763,7 @@
               <li><strong>Select Media Folder</strong> links a folder for GEDCOM media; <strong>Media library</strong> reviews and manages attached files.</li>
               <li><strong>Administration</strong> (Settings &gt; Administration) holds the keyword classification rules, the <strong>Historic City Names List</strong> — an offline reference of historic place names (1700-1970), Prussian, Austro-Hungarian, Russian and British-isles spellings mapped to modern locations, where you can test-resolve a place, add your own aliases or towns, edit coordinates and import/export the tables — and <strong>Change Media Folder</strong>.</li>
               <li><strong>People without a birth country</strong> helps find and correct places; <strong>Find duplicate people</strong> lists possible duplicate records to review; <strong>Remove duplicate relationships</strong> lets you select repeated links to the same parent or spouse for removal. Deleting a duplicate link keeps the original connection.</li>
-              <li><strong>Theme</strong> offers five colour themes, each with its own title typeface.</li>
+              <li><strong>Theme</strong> offers six colour themes, each with its own title typeface. <strong>Pink Fern</strong> pairs pink and plum with blue and gold accents. <strong>Heritage</strong> has a leaf-and-fern toolbar pattern at 25% opacity; <strong>Pink Fern</strong> keeps its own toolbar pattern at 25% transparency (75% opacity). Toolbar text and controls remain fully opaque. A custom banner image takes precedence if you choose one.</li>
               <li><strong>Check for application updates</strong> checks for a newer published release. <strong>Start Again</strong> closes the current tree so you can open another one; unsaved edits are discarded. <strong>Exit Kinship Atlas</strong> saves preferences and stops the local helper, asking first if there are unsaved GEDCOM changes.</li>
             </ul>
             <h4>Finishing a session</h4>

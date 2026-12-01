@@ -70,6 +70,21 @@ test('Person Record and Workspace share journal edits, deletion, hypotheses and 
   await page.getByRole('button', { name: 'Open Research Workspace', exact: true }).click();
   const workspace = page.locator('#researchCentreContent');
   const details = page.locator('#detailsContent');
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await page.waitForFunction(() => [...document.querySelectorAll('.journal-add, .button-secondary')]
+    .every((button) => button.getAnimations().length === 0));
+  const buttonStyle = (button) => {
+    const style = getComputedStyle(button);
+    return [style.backgroundColor, style.color, style.borderStyle, style.borderRadius, style.fontWeight];
+  };
+  const commonButtonStyle = await workspace.getByRole('button', { name: 'Open in tree', exact: true }).evaluate(buttonStyle);
+  const checkJournalButtons = async (container) => {
+    assert.equal(await container.locator('.journal-add').count(), 2);
+    for (const button of await container.locator('.journal-add').all()) {
+      assert.deepEqual(await button.evaluate(buttonStyle), commonButtonStyle, 'journal actions share the common secondary button styling');
+    }
+  };
+  await checkJournalButtons(workspace);
   assert.equal(await workspace.getByText('Original Workspace notes', { exact: true }).count(), 1);
   await workspace.locator('.journal-entry').filter({ hasText: 'Existing Person Record note' }).getByRole('button', { name: 'Edit', exact: true }).click();
   await page.locator('#journalEntryNotes').fill('Edited from Workspace');
@@ -83,6 +98,7 @@ test('Person Record and Workspace share journal edits, deletion, hypotheses and 
   await page.locator('#hypothesisDialog button[type="submit"]').click();
   assert.equal(await workspace.locator('.hypothesis-row').count(), 1, 'saving refreshes the Workspace immediately');
   await workspace.getByRole('button', { name: 'Open in tree', exact: true }).click();
+  await checkJournalButtons(details);
   const journalHeading = details.getByRole('button', { name: /^Research Journal/ });
   if (await journalHeading.getAttribute('aria-expanded') === 'false') await journalHeading.click();
   assert.equal(await details.getByText('Edited from Workspace', { exact: true }).isVisible(), true);
@@ -111,6 +127,414 @@ test('Person Record and Workspace share journal edits, deletion, hypotheses and 
   assert.equal(await workspace.getByText('Edited from Person Record', { exact: true }).count(), 0);
   assert.equal(await workspace.getByText('Hypothesis edited from Person Record', { exact: true }).count(), 1);
   assert.equal(gedcomSaves, 0, 'research notes never write GEDCOM facts');
+  assert.deepEqual(errors, []);
+});
+
+test('individual Marriage and Divorce edits and confirmed deletion preserve shared family records', { timeout: 60000 }, async (t) => {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const errors = [];
+  const saves = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  let persisted = [
+    '0 HEAD', '1 FILE example.ged', '1 GEDC', '2 VERS 5.5.1',
+    '0 @I1@ INDI', '1 NAME Alex /Example/', '1 SEX M', '1 BIRT', '2 DATE 1850', '1 FAMS @F1@',
+    '0 @I2@ INDI', '1 NAME Robin /Example/', '1 SEX F', '1 BIRT', '2 DATE 1852',
+    '1 MARR', '2 DATE BET 1890 AND 1899', '2 PLAC Example additional marriage', '2 SOUR @S1@',
+    '1 DIV', '2 DATE 1905', '2 PLAC Example additional divorce', '2 SOUR @S1@', '1 FAMS @F1@',
+    '0 @F1@ FAM', '1 HUSB @I1@', '1 WIFE @I2@',
+    '1 MARR', '2 DATE 1880', '2 PLAC Example shared marriage',
+    '0 @S1@ SOUR', '1 TITL Example register', '0 TRLR', ''
+  ].join('\r\n');
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.hostname !== '127.0.0.1') return route.abort();
+    const name = decodeURIComponent(url.pathname).slice(1);
+    if (name === 'api/media-info') return route.fulfill({ json: {
+      available: true, folder: 'Synthetic media', saveGedcom: true, readsPrimaryGedcom: true, gedcom: 'example.ged'
+    } });
+    if (name === 'api/media-files') return route.fulfill({ json: { files: [] } });
+    if (name === 'kinship-selections.json') return route.fulfill({ json: { selections: {} } });
+    if (name === 'api/selections') return route.fulfill({ json: { ok: true } });
+    if (name === 'api/gedcom-save') {
+      persisted = route.request().postData();
+      saves.push(persisted);
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (name === 'primary-data.js') return route.fulfill({
+      contentType: 'text/javascript', body: `window.KINSHIP_PRIMARY = ${JSON.stringify({ gedcomName: 'example.ged', gedcomText: persisted, media: [] })};`
+    });
+    if (name.startsWith('api/') || name.endsWith('.ged') || name === 'kinship-defaults.json') return route.fulfill({ status: 404, body: '' });
+    const file = path.resolve(appDir, name || 'index.html');
+    if (!file.startsWith(`${appDir}${path.sep}`)) return route.abort();
+    try {
+      return route.fulfill({ body: await fs.readFile(file), contentType: { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' }[path.extname(file)] || 'application/octet-stream' });
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return route.fulfill({ status: 404, body: '' });
+    }
+  });
+  const familyRecords = (text) => text.split(/(?=^0 )/m).filter((block) => /^0 @[^@]+@ FAM\b/.test(block));
+  const sharedFamilies = familyRecords(persisted);
+  const saveAction = (selector) => Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === '/api/gedcom-save'),
+    page.locator(selector).click()
+  ]);
+  await page.goto('http://127.0.0.1:19879/', { waitUntil: 'networkidle' });
+  await page.locator('#viewSwitch').selectOption('tree');
+  await page.locator('.person-card[data-person-id="I2"]').click();
+  assert.equal(await page.locator('#focusTitle').textContent(), 'Robin Example');
+  for (const place of ['Example additional marriage', 'Example additional divorce']) {
+    const additionalEvent = page.locator('.event-item').filter({ hasText: place });
+    await additionalEvent.click();
+    assert.equal(await page.locator('#lifeEventSpouseField').isVisible(), false, 'individual events have no spouse input');
+    await page.locator('#lifeEventDate').fill('1895');
+    await saveAction('#lifeEventSave');
+    await additionalEvent.click();
+    assert.equal(await page.locator('#lifeEventDate').inputValue(), '1895');
+    const savesBefore = saves.length;
+    await page.locator('#lifeEventDelete').click();
+    assert.equal(saves.length, savesBefore, 'the first delete click only asks for confirmation');
+    await saveAction('#lifeEventDelete');
+    assert.equal(await page.locator('#lifeEventDialog').isVisible(), false);
+    assert.equal(await additionalEvent.count(), 0, 'the deleted individual event disappears after saving');
+    assert.ok(!persisted.includes(`2 PLAC ${place}`));
+    assert.match(persisted, /0 @S1@ SOUR/);
+    assert.deepEqual(familyRecords(persisted), sharedFamilies, 'shared family events and relationships remain unchanged');
+  }
+  await page.locator('.event-item[data-family-event="MARR"]').click();
+  await page.locator('#lifeEventDelete').click();
+  assert.match(await page.locator('#lifeEventDeleteHint').textContent(), /both spouses/);
+  await saveAction('#lifeEventDelete');
+  assert.deepEqual(familyRecords(persisted), sharedFamilies.map((block) =>
+    block.replace('1 MARR\r\n2 DATE 1880\r\n2 PLAC Example shared marriage\r\n', '')),
+  'deleting a shared marriage still removes only its event, not the family or relationships');
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.locator('#viewSwitch').selectOption('tree');
+  await page.locator('.person-card[data-person-id="I2"]').click();
+  assert.equal(await page.locator('#detailsContent .event-item').filter({ hasText: 'Example additional' }).count(), 0);
+  assert.equal(await page.locator('#detailsContent .relation-button').filter({ hasText: 'Alex Example' }).count(), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('dark theme gives shared and specialised buttons dark, readable interactive states', { timeout: 60000 }, async (t) => {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  await page.route('**/*', (route) => route.abort());
+  const cases = [
+    ['relationship', 'relation-button'], ['add relationship', 'relation-button empty relation-add'],
+    ['edit relationship', 'relation-edit'], ['person card', 'person-card'],
+    ['pedigree card', 'pedigree-card'], ['person action', 'research-button'],
+    ['primary person', 'research-button primary-person-toggle is-primary'],
+    ['favourite person', 'research-button favourite-toggle is-favourite'],
+    ['delete person', 'research-button person-delete-button'],
+    ['save record', 'research-button gedcom-save-record'], ['save GEDCOM', 'button save-gedcom-button is-dirty'],
+    ['secondary', 'button button-secondary'], ['primary', 'button button-primary'],
+    ['media folder warning', 'button button-quiet media-button-needed'],
+    ['menu', 'menu-item'], ['menu warning', 'menu-item media-button-needed'],
+    ['selected theme', 'menu-item theme-option'],
+    ['directory person', 'person-list-button'], ['clear directory', 'roster-clear'],
+    ['quiet', 'button button-quiet'], ['icon', 'icon-button'],
+    ['dialog', 'dialog-button'], ['dialog primary', 'dialog-button dialog-button-primary'],
+    ['dialog danger', 'dialog-button dialog-button-danger'],
+    ['journal', 'button button-secondary journal-add'], ['journal edit', 'journal-mini-button'],
+    ['media add', 'media-add-button'], ['media folder', 'media-folder-button'],
+    ['media open folder', 'media-open-folder-button'], ['media primary', 'media-primary-button'],
+    ['selected media primary', 'media-primary-button is-primary'],
+    ['media remove', 'media-remove-button'], ['media reveal', 'media-reveal-button'],
+    ['media person', 'media-library-person'], ['media action', 'media-library-primary-action'],
+    ['media delete', 'media-library-delete'], ['image chooser', 'chooser-item'],
+    ['media delete option', 'media-delete-option'],
+    ['media delete danger option', 'media-delete-option media-delete-option-danger'],
+    ['event attachment remove', 'life-event-media-remove'],
+    ['event source remove', 'life-event-source-remove'], ['GEDCOM field remove', 'gedcom-field-remove'],
+    ['birth country', 'birth-country-accept'], ['accepted birth country', 'birth-country-accept is-accepted'],
+    ['portrait zoom', 'hero-frame-zoom'], ['portrait reset', 'hero-frame-reset'],
+    ['portrait replace', 'hero-frame-replace'], ['portrait reframe', 'detail-monogram-reframe'],
+    ['portrait edit', 'detail-monogram-edit'], ['portrait expand', 'detail-monogram-expand'],
+    ['add image', 'chooser-add-button'], ['scan selection', 'dialog-button face-scan-toggle-selection'],
+    ['organiser', 'dialog-button media-organise-check-button'],
+    ['map person', 'map-popup-person'], ['map play', 'map-timeline-play'],
+    ['map playing', 'map-timeline-play is-playing'], ['map reset', 'map-timeline-reset is-active'],
+    ['help', '', 'help-nav'], ['help selected', 'is-current', 'help-nav'],
+    ['research primary', 'button button-primary', 'research-centre-view'],
+    ['research danger', 'button button-secondary research-danger', 'research-centre-view'],
+    ['administration selected', 'administration-nav-item is-current'],
+    ['media selected view', 'button button-secondary', 'media-library-view-toggle']
+  ];
+  await page.setContent('<html data-theme="heritage"><body><main id="controls"></main></body></html>');
+  await page.addStyleTag({ content: await fs.readFile(path.join(appDir, 'styles.css'), 'utf8') });
+  await page.addStyleTag({ content: '#controls { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; } .theme-case { position:relative; padding:12px; min-height:110px; } .theme-case > button { position:static; } *, *::before, *::after { transition:none !important; animation:none !important; }' });
+  await page.evaluate((cases) => {
+    for (const [name, className, parentClass = ''] of cases) {
+      const wrapper = document.createElement('div');
+      wrapper.className = `theme-case ${parentClass}`;
+      const button = document.createElement('button');
+      button.className = className;
+      button.dataset.themeCase = name;
+      button.textContent = 'Synthetic action';
+      if (name === 'media selected view') button.setAttribute('aria-pressed', 'true');
+      if (name === 'selected theme') button.setAttribute('aria-checked', 'true');
+      if (className.includes('media-delete-option')) button.innerHTML = '<strong>Synthetic action</strong><span>Explanation</span>';
+      wrapper.append(button);
+      document.querySelector('#controls').append(wrapper);
+    }
+    const bulk = document.createElement('div');
+    bulk.className = 'media-library-bulk theme-case';
+    bulk.innerHTML = '<button id="mediaLibraryBulkApplyButton" class="button button-primary" data-theme-case="media bulk apply">Apply classification</button>';
+    document.querySelector('#controls').append(bulk);
+  }, cases);
+  const relationship = page.locator('[data-theme-case="relationship"]');
+  const lightBackground = await relationship.evaluate((button) => getComputedStyle(button).backgroundColor);
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  const assertDark = async (button, state) => {
+    const palette = await button.evaluate((element) => {
+      const rgb = (color) => color.match(/[\d.]+/g).map(Number);
+      const luminance = (channels) => channels.slice(0, 3).map((value) => {
+        value /= 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+      const style = getComputedStyle(element);
+      let background = rgb(style.backgroundColor);
+      for (let parent = element.parentElement; background[3] === 0 && parent; parent = parent.parentElement) {
+        background = rgb(getComputedStyle(parent).backgroundColor);
+      }
+      const bg = luminance(background);
+      const contrast = Math.min(...[element, ...element.querySelectorAll('strong, span')].map((label) => {
+        const fg = luminance(rgb(getComputedStyle(label).color));
+        return (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05);
+      }));
+      return { name: element.dataset.themeCase, bg, contrast };
+    });
+    assert.ok(palette.bg < 0.2, `${palette.name} ${state}: button surface stays dark`);
+    if (state !== 'disabled') assert.ok(palette.contrast >= 4.5, `${palette.name} ${state}: label contrast ${palette.contrast.toFixed(2)} is at least 4.5:1`);
+  };
+  for (const button of await page.locator('[data-theme-case]').all()) {
+    await page.mouse.move(0, 0);
+    await assertDark(button, 'normal');
+    await button.hover();
+    await assertDark(button, 'hover');
+    await page.mouse.move(0, 0);
+    await button.focus();
+    await assertDark(button, 'focus');
+    await button.evaluate((element) => { element.disabled = true; });
+    await assertDark(button, 'disabled');
+    await button.evaluate((element) => { element.disabled = false; });
+  }
+  const bulk = page.locator('.media-library-bulk');
+  assert.ok(await bulk.evaluate((element) => {
+    const channels = getComputedStyle(element).backgroundColor.match(/[\d.]+/g).map(Number);
+    return Math.max(...channels.slice(0, 3)) < 80;
+  }), 'the bulk classification panel is dark too');
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'heritage'; });
+  assert.equal(await relationship.evaluate((button) => getComputedStyle(button).backgroundColor), lightBackground, 'returning to a light theme restores its original palette');
+});
+
+test('Welcome portraits are square and 150% size; Heritage and Pink Fern persist with independent toolbar images', { timeout: 60000 }, async (t) => {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.hostname !== '127.0.0.1') return route.abort();
+    const name = decodeURIComponent(url.pathname).slice(1);
+    if (name === 'api/media-info') return route.fulfill({ json: { available: true, folder: 'Synthetic media', saveGedcom: true } });
+    if (name === 'api/media-files') return route.fulfill({ json: { files: [{ path: 'bundled.svg', type: 'image/svg+xml' }] } });
+    if (name === 'kinship-selections.json') return route.fulfill({ json: { selections: {
+      'kinship-atlas:primary-person:v1:example.ged': { id: 'I1' },
+      'kinship-atlas:hero-frame:I1': { file: 'bundled.svg', x: 0.1, y: 0, scale: 1.5 }
+    } } });
+    if (name === 'api/selections') return route.fulfill({ json: { ok: true } });
+    if (name.startsWith('api/') || name.endsWith('.ged') || name === 'kinship-defaults.json') return route.fulfill({ status: 404, body: '' });
+    if (name === 'primary-data.js') return route.fulfill({
+      contentType: 'text/javascript', body: `window.KINSHIP_PRIMARY = ${JSON.stringify({ gedcomName: 'example.ged', gedcomText: gedcom, media: [{ name: 'bundled.svg', url: '/media/bundled.svg', type: 'image/svg+xml' }] })};`
+    });
+    if (name.startsWith('media/')) return route.fulfill({ contentType: 'image/svg+xml', body: image });
+    const file = path.resolve(appDir, name || 'index.html');
+    if (!file.startsWith(`${appDir}${path.sep}`)) return route.abort();
+    try {
+      return route.fulfill({ body: await fs.readFile(file), contentType: { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' }[path.extname(file)] || 'application/octet-stream' });
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return route.fulfill({ status: 404, body: '' });
+    }
+  });
+  await page.goto('http://127.0.0.1:19880/', { waitUntil: 'networkidle' });
+  assert.ok(await page.locator('.dashboard-avatar').count() >= 3, 'Home and notable/favourite cards all have portraits');
+  assert.ok(await page.locator('.dashboard-avatar img').count() > 0);
+  assert.ok(await page.locator('.dashboard-avatar:not(:has(img))').count() > 0, 'initials also use the square frame');
+  for (const width of [1440, 360]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const avatar of await page.locator('.dashboard-avatar').all()) {
+      const shape = await avatar.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return { width: rect.width, height: rect.height, radius: getComputedStyle(element).borderRadius };
+      });
+      assert.deepEqual(shape, { width: 44 * 1.5, height: 44 * 1.5, radius: '0px' });
+    }
+    assert.ok(await page.locator('.dashboard-card').evaluateAll((cards) =>
+      cards.every((card) => card.scrollWidth <= card.clientWidth)), 'larger portraits do not overflow their cards');
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const transform = await page.locator('.dashboard-home-card .dashboard-avatar img').evaluate((element) =>
+    [...new DOMMatrix(getComputedStyle(element).transform).toFloat64Array()]);
+  assert.equal(transform[0], 1.5, 'Welcome uses the saved hero zoom');
+  assert.ok(transform[12] > 0, 'Welcome uses the saved hero pan');
+  const chooseTheme = async (theme) => {
+    await page.locator('#settingsButton').click();
+    await page.locator('#themeMenuButton').click();
+    await page.locator(`[data-theme-choice="${theme}"]`).click();
+    if (await page.locator('#settingsPanel').isVisible()) await page.locator('#settingsButton').click();
+  };
+  await chooseTheme('pink');
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'pink');
+  assert.equal(await page.locator('[data-theme-choice="pink"]').getAttribute('aria-checked'), 'true');
+  const readBanner = () => page.locator('.topbar').evaluate(async (element) => {
+    const style = getComputedStyle(element, '::before');
+    const url = style.backgroundImage.match(/^url\("(.+)"\)$/)?.[1];
+    if (!url) throw new Error('Theme toolbar has no image URL');
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return { image: new URL(url).pathname, opacity: style.opacity, width: img.naturalWidth,
+      barOpacity: getComputedStyle(element).opacity, controlsOpacity: getComputedStyle(element.firstElementChild).opacity };
+  });
+  const banner = await readBanner();
+  assert.equal(banner.image, '/themes/pink-fern.png');
+  assert.equal(banner.opacity, '0.75', '25% transparency applies to the image only');
+  assert.ok(banner.width > 0, 'the packaged fern PNG really loads');
+  assert.equal(banner.barOpacity, '1');
+  assert.equal(banner.controlsOpacity, '1');
+  await page.reload({ waitUntil: 'networkidle' });
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'pink', 'the theme survives reload');
+  assert.equal(await page.locator('[data-theme-choice="pink"]').getAttribute('aria-checked'), 'true');
+  await chooseTheme('dark');
+  assert.equal(await page.locator('.topbar').evaluate((element) => getComputedStyle(element, '::before').backgroundImage), 'none',
+    'the fern image does not leak into other themes');
+  await chooseTheme('heritage');
+  const heritageBanner = await readBanner();
+  assert.equal(heritageBanner.image, '/themes/heritage-fern.png');
+  assert.equal(heritageBanner.opacity, '0.25');
+  assert.ok(heritageBanner.width > 0, 'the packaged Heritage PNG really loads');
+  assert.equal(heritageBanner.barOpacity, '1');
+  assert.equal(heritageBanner.controlsOpacity, '1');
+  await page.reload({ waitUntil: 'networkidle' });
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'heritage');
+  assert.equal((await readBanner()).image, '/themes/heritage-fern.png');
+  for (const theme of ['heritage', 'pink']) {
+    await chooseTheme(theme);
+    await page.locator('#settingsButton').click();
+    await page.locator('#themeMenuButton').click();
+    await page.locator('#customThemeMenuButton').click();
+    await page.locator('#customThemeBannerInput').setInputFiles(path.join(appDir, 'themes', 'pink-fern.png'));
+    await page.waitForFunction(() => document.querySelector('.topbar').classList.contains('custom-banner'));
+    assert.equal(await page.locator('.topbar').evaluate((element) => getComputedStyle(element, '::before').opacity), '0.5',
+      'an explicitly chosen custom banner keeps its existing opacity and takes precedence');
+    await page.locator('#customThemeBannerClear').click();
+    const restoredBanner = await readBanner();
+    assert.equal(restoredBanner.opacity, theme === 'heritage' ? '0.25' : '0.75');
+    assert.equal(restoredBanner.image, `/themes/${theme === 'pink' ? 'pink' : 'heritage'}-fern.png`,
+      'removing a custom banner restores the selected theme image');
+    if (await page.locator('#settingsPanel').isVisible()) await page.locator('#settingsButton').click();
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('World Map timeline shows lifespans, preserves All years and loads themed playback icons', { timeout: 60000 }, async (t) => {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const mapGedcom = [
+    '0 HEAD', '1 FILE example.ged',
+    '0 @I1@ INDI', '1 NAME Alex /Example/', '1 BIRT', '2 DATE 1800', '2 PLAC London, England', '1 DEAT', '2 DATE 1850',
+    '0 @I2@ INDI', '1 NAME Blair /Example/', '1 BIRT', '2 DATE 1800', '2 PLAC London, England',
+    '0 @I3@ INDI', '1 NAME Casey /Example/', '1 RESI', '2 DATE 1850', '2 PLAC London, England', '1 DEAT', '2 DATE 1900',
+    '0 @I4@ INDI', '1 NAME Devon /Example/', '1 BIRT', '2 DATE 1900', '2 PLAC London, England', '1 DEAT', '2 DATE 2001',
+    '0 @I5@ INDI', '1 NAME Ellis /Example/', '1 BIRT', '2 DATE 1800', '1 DEAT', '2 DATE 1850', '0 TRLR'
+  ].join('\n');
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.hostname !== '127.0.0.1') return route.abort();
+    const name = decodeURIComponent(url.pathname).slice(1);
+    if (name === 'api/media-info') return route.fulfill({ json: { available: true, folder: 'Synthetic media', saveGedcom: true } });
+    if (name === 'api/media-files') return route.fulfill({ json: { files: [] } });
+    if (name === 'kinship-selections.json') return route.fulfill({ json: { selections: {} } });
+    if (name === 'api/selections') return route.fulfill({ json: { ok: true } });
+    if (name.startsWith('api/') || name.endsWith('.ged') || name === 'kinship-defaults.json') return route.fulfill({ status: 404, body: '' });
+    if (name === 'primary-data.js') return route.fulfill({
+      contentType: 'text/javascript', body: `window.KINSHIP_PRIMARY = ${JSON.stringify({ gedcomName: 'example.ged', gedcomText: mapGedcom, media: [] })};`
+    });
+    const file = path.resolve(appDir, name || 'index.html');
+    if (!file.startsWith(`${appDir}${path.sep}`)) return route.abort();
+    try {
+      return route.fulfill({ body: await fs.readFile(file), contentType: { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' }[path.extname(file)] || 'application/octet-stream' });
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return route.fulfill({ status: 404, body: '' });
+    }
+  });
+  await page.goto('http://127.0.0.1:19882/', { waitUntil: 'networkidle' });
+  await page.locator('#viewSwitch').selectOption('map');
+  await page.locator('.map-timeline').waitFor({ state: 'visible' });
+  const ids = () => page.locator('.map-marker').evaluateAll((markers) =>
+    markers.flatMap((marker) => marker.pinsRef.map((pin) => pin.person.id)).sort());
+  const reset = page.locator('.map-timeline-reset');
+  assert.deepEqual(await ids(), ['I1', 'I2', 'I3', 'I4']);
+  const range = page.locator('.map-timeline-range');
+  assert.equal(await range.getAttribute('max'), '2001', 'the range includes death years without death places');
+  for (const [year, expected] of [[1800, ['I1', 'I2']], [1850, ['I1', 'I2']], [1851, ['I2']], [1899, ['I2']], [1900, ['I4']], [2001, ['I4']]]) {
+    await range.evaluate((element, value) => { element.value = String(value); element.dispatchEvent(new Event('input', { bubbles: true })); }, year);
+    assert.deepEqual(await ids(), expected, `year ${year}`);
+    assert.equal(await reset.getAttribute('aria-pressed'), 'false');
+    assert.ok((await page.locator('#graphSummary').textContent()).includes(`${expected.length} PLACED`));
+  }
+  await reset.click();
+  assert.deepEqual(await ids(), ['I1', 'I2', 'I3', 'I4']);
+  for (const [mode, file] of [['play', 'timeline-play.png'], ['forward', 'timeline-forward.png'], ['fastForward', 'timeline-fast-forward.png']]) {
+    const button = page.locator(`.map-timeline-${mode}`).first();
+    const icon = button.locator('.map-timeline-icon');
+    const artwork = await icon.evaluate(async (element) => {
+      const style = getComputedStyle(element);
+      const url = style.maskImage.match(/^url\("(.+)"\)$/)?.[1];
+      if (!url) throw new Error('Playback icon has no mask image');
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width; canvas.height = image.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      const pixels = ctx.getImageData(0, 0, image.width, image.height).data;
+      let visible = 0;
+      for (let i = 3; i < pixels.length; i += 4) if (pixels[i]) visible++;
+      return { file: new URL(url).pathname, visible, area: image.width * image.height };
+    });
+    assert.equal(artwork.file, `/icons/${file}`);
+    assert.ok(artwork.visible > 0 && artwork.visible < artwork.area, 'the supplied PNG has a visible, non-rectangular silhouette');
+    for (const theme of ['heritage', 'dark']) {
+      await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+      assert.equal(await icon.evaluate((element) => getComputedStyle(element).backgroundColor),
+        await button.evaluate((element) => getComputedStyle(element).color), 'the icon follows the theme text colour');
+    }
+    await reset.click();
+    await button.click();
+    assert.equal(await button.getAttribute('aria-label'), 'Pause the timeline');
+    assert.equal(await button.getAttribute('aria-pressed'), 'true');
+    assert.equal(await reset.getAttribute('aria-pressed'), 'false');
+    assert.equal(await icon.evaluate((element) => getComputedStyle(element).maskImage), 'none', 'active playback displays pause bars');
+    await button.click();
+    assert.equal(await button.getAttribute('aria-pressed'), 'false');
+    assert.ok((await icon.evaluate((element) => getComputedStyle(element).maskImage)).includes(file));
+  }
+  await reset.click();
+  assert.equal(await reset.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(await ids(), ['I1', 'I2', 'I3', 'I4']);
   assert.deepEqual(errors, []);
 });
 

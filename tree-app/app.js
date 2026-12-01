@@ -2856,6 +2856,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       image.src = url;
       image.alt = '';
       image.decoding = 'sync';
+      const framing = loadHeroFrameState(person.id, file) || { file, x: 0, y: 0, scale: 1 };
+      createHeroFrameRenderer(framing).paintHero(image);
       avatar.append(image);
     } else {
       avatar.textContent = (person.givenName || person.name || '?').slice(0, 1).toLocaleUpperCase();
@@ -4712,13 +4714,13 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     toolbar.className = 'journal-toolbar';
     const add = document.createElement('button');
     add.type = 'button';
-    add.className = 'detail-action-button journal-add';
+    add.className = 'button button-secondary journal-add';
     add.textContent = '+ Add journal entry';
     add.addEventListener('click', () => openJournalEntryEditor(person.id, null));
     // A hypothesis is a theory, so it gets its own action beside the journal entry.
     const addHypothesis = document.createElement('button');
     addHypothesis.type = 'button';
-    addHypothesis.className = 'detail-action-button journal-add';
+    addHypothesis.className = 'button button-secondary journal-add';
     addHypothesis.textContent = '+ Add hypothesis';
     addHypothesis.addEventListener('click', () => openHypothesisEditor(person.id, null));
     toolbar.append(add, addHypothesis);
@@ -8782,10 +8784,12 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const originalConfig = pending.ordinal === null ? null : (pending.originalConfig || lifeEventConfigFor({
       type: personRecord.events.find((entry) => entry.ordinal === pending.ordinal)?.type
     }));
-    const selectedConfig = lifeEventTypes.find((entry) => entry.key === fields.type.value) || null;
+    // Individual MARR/DIV events share type keys with family events, but not their storage.
+    const selectedConfig = originalConfig?.key === fields.type.value
+      ? originalConfig : lifeEventTypes.find((entry) => entry.key === fields.type.value) || null;
     const config = pending.ordinal === null
-      ? lifeEventTypes.find((entry) => entry.key === fields.type.value) || lifeEventTypes[0]
-      : (selectedConfig || pending.config);
+      ? selectedConfig || lifeEventTypes[0]
+      : (deleteEvent ? originalConfig || pending.config : selectedConfig || pending.config);
     const typeChange = !deleteEvent && pending.ordinal !== null && selectedConfig && selectedConfig.key !== originalConfig?.key;
     if (typeChange) {
       const summary = lifeEventTypeChangeSummary(originalConfig, config);
@@ -10085,6 +10089,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   const mergePointer = (value) => (String(value || '').trim().match(/^@([^@#][^@]*)@$/) || [])[1] || '';
 
   // Splits lines[start..end) into blocks at one GEDCOM level; each block keeps its line range so sub-blocks can be found.
+  // OBJE blocks are never offered as merge candidates: media in an imported file
+  // points at files on another machine and cannot resolve in this tree.
   function gedcomBlocks(lines, start, end, level) {
     const blocks = [];
     for (let index = start; index < end; index += 1) {
@@ -10095,7 +10101,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         blocks.at(-1).end = index + 1;
       }
     }
-    return blocks;
+    return blocks.filter((block) => block.tag !== 'OBJE');
   }
   const mergeChildren = (block) => gedcomBlocks(block.lines, block.start + 1, block.end, block.level + 1);
 
@@ -10257,16 +10263,50 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     return boundedEditDistance(a, b, budget) <= budget;
   }
 
+/**
+ * Removes GEDCOM media from a record before it is written into this tree.
+ * An imported chat/export unavoidably references files on the OTHER machine, so
+ * every OBJE block (embedded or pointer form) is dropped rather than leaving the
+ * record with attachments that can never resolve. A family record's MARR/DIV
+ * media is dropped the same way.
+ */
+function stripGedcomMediaLines(lines) {
+  const output = [];
+  let skipAbove = Infinity;
+  for (const line of lines) {
+    const match = line.match(/^(\d+)\s+(\S+)(?:\s+(.*))?$/);
+    if (!match) { if (skipAbove === Infinity) output.push(line); continue; }
+    const level = Number(match[1]);
+    const tag = match[2].toUpperCase();
+    if (level > skipAbove) continue;
+    skipAbove = Infinity;
+    // Drop the whole OBJE block: its FILE/FORM/TITL/_PRIM children too.
+    if (tag === 'OBJE') { skipAbove = level; continue; }
+    output.push(line);
+  }
+  return output;
+}
+
   // Works out which people in an import file are new and connected to the open tree, without changing anything.
   function planGedcomImport(text) {
     const incoming = parseGedcom(text);
     const existingByKey = new Map();
     const existingByYear = new Map();
+    // Name-only index, used to catch the same person recorded with a different
+    // birth date: same first name and surname, different year. Those are never
+    // imported silently — they go to a review list instead.
+    const existingByName = new Map();
     for (const person of state.people.values()) {
       const key = importMatchKey(person);
       if (key) {
         if (!existingByKey.has(key)) existingByKey.set(key, []);
         existingByKey.get(key).push(person.id);
+      }
+      const parts = importNameParts(person);
+      if (parts[0] && parts[1]) {
+        const nameKey = parts.join('|');
+        if (!existingByName.has(nameKey)) existingByName.set(nameKey, []);
+        existingByName.get(nameKey).push(person);
       }
       const year = importBirthYear(person);
       if (!year) continue;
@@ -10276,6 +10316,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const exactAnchors = new Map();
     const candidates = new Set();
     const reviews = [];
+    // Same name, different birth date (or a date one side lacks): the user decides.
+    const nameReviews = [];
     let noBirthDate = 0;
     for (const person of incoming.people.values()) {
       const year = importBirthYear(person);
@@ -10286,6 +10328,23 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         continue;
       }
       const names = importNameParts(person);
+      const nameKey = names.join('|');
+      const sameName = names[0] && names[1] ? (existingByName.get(nameKey) || []) : [];
+      const sameNameDifferentDate = sameName.filter((existing) => importBirthYear(existing) !== year);
+      if (sameNameDifferentDate.length) {
+        // The same name already exists under a different birth date. This may be
+        // the same person mis-dated, or a genuinely different person (a sibling
+        // named for a dead child is common). Only the user can tell.
+        nameReviews.push({
+          incomingId: person.id,
+          matches: sameNameDifferentDate.map((existing) => ({
+            existingId: existing.id,
+            existingYear: importBirthYear(existing),
+            incomingYear: year
+          }))
+        });
+        continue;
+      }
       const matches = (existingByYear.get(year) || [])
         .filter((entry) => exact.includes(entry.person.id)
           || names.some(Boolean) && names.every((name, index) => name === entry.names[index])
@@ -10297,11 +10356,23 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
               : 'Available name details and birth year agree, but the name is incomplete. Check other evidence.'
             : 'Similar or sounds-like first name and surname, with the same birth year.'
         }));
-      if (matches.length) reviews.push({ incomingId: person.id, matches });
-      else candidates.add(person.id);
+      if (matches.length) {
+        // A possible match is treated as the same person: link it to the existing
+        // record and let the merge list offer any extra details. It is never
+        // imported as a duplicate, and it no longer blocks the import behind a
+        // per-person review. When the evidence points at more than one existing
+        // record there is no safe single answer, so the person is skipped rather
+        // than guessed into the first candidate.
+        if (matches.length === 1) {
+          exactAnchors.set(person.id, matches[0].existingId);
+          reviews.push({ incomingId: person.id, matches, autoLinked: true });
+        } else {
+          reviews.push({ incomingId: person.id, matches, autoLinked: true, ambiguous: true });
+        }
+      } else candidates.add(person.id);
     }
     return resolveGedcomImportReviews({
-      incoming, exactAnchors, candidates, reviews, reviewChoices: new Map(), mergeCache: new Map(),
+      incoming, exactAnchors, candidates, reviews, nameReviews, reviewChoices: new Map(), mergeCache: new Map(),
       noBirthDate, total: incoming.people.size
     });
   }
@@ -10313,6 +10384,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     let unresolved = 0;
     let skipped = 0;
     for (const review of plan.reviews) {
+      // Auto-linked possible matches already point at an existing person.
+      if (review.autoLinked) continue;
       const choice = plan.reviewChoices.get(review.incomingId);
       if (!choice) { unresolved += 1; continue; }
       if (choice === 'new') candidates.add(review.incomingId);
@@ -10320,6 +10393,19 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       else if (choice.startsWith('match:') && review.matches.some((match) => match.existingId === choice.slice(6))
         && state.people.has(choice.slice(6))) anchors.set(review.incomingId, choice.slice(6));
       else throw new Error('An import review choice no longer identifies a valid matching person.');
+    }
+    // Same-name review: the person is not imported until the user chooses. 'new'
+    // adds them as a separate person, 'skip' leaves them out, and 'match:<id>'
+    // links them to one of the existing people sharing that name.
+    const nameReviews = Array.isArray(plan.nameReviews) ? plan.nameReviews : [];
+    for (const review of nameReviews) {
+      const choice = plan.reviewChoices.get(review.incomingId);
+      if (!choice) { unresolved += 1; continue; }
+      if (choice === 'new') candidates.add(review.incomingId);
+      else if (choice === 'skip') skipped += 1;
+      else if (choice.startsWith('match:') && review.matches.some((match) => match.existingId === choice.slice(6))
+        && state.people.has(choice.slice(6))) anchors.set(review.incomingId, choice.slice(6));
+      else throw new Error('A same-name review choice no longer identifies a valid matching person.');
     }
     const neighbours = new Map();
     for (const family of incoming.families.values()) {
@@ -10349,9 +10435,24 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       const additions = plan.mergeCache.get(key);
       if (additions.blocks.length || additions.fills.length) merges.push({ incomingId, existingId, ...additions });
     }
+    // The user's selection is honoured here: people they unticked are not written
+    // and are not counted. plan.allImportIds keeps the full imported set so the
+    // list can be re-selected after a deselect (ImportIds itself is the filter).
+    // `instanceof Set` is not used: a Set created in another realm (a vm context,
+    // a test harness) is not an instance of this realm's Set, which silently
+    // ignored the selection.
+    const listLike = (value) => value && typeof value.has === 'function' && typeof value[Symbol.iterator] === 'function';
+    const selected = listLike(plan.selectedImport) ? plan.selectedImport : null;
+    const fullSet = new Set(selected ? (plan.allImportIds || importIds) : importIds);
+    if (selected) {
+      for (const id of [...importIds]) if (!selected.has(id)) importIds.delete(id);
+      for (const id of selected) if (!importIds.has(id) && candidates.has(id)) importIds.add(id);
+    }
     Object.assign(plan, {
       anchors, importIds, merges, unresolved, skipped, alreadyInTree: anchors.size,
-      newPeople: candidates.size, unconnected: candidates.size - importIds.size
+      newPeople: candidates.size, unconnected: candidates.size - importIds.size,
+      importCount: importIds.size,
+      allImportIds: fullSet
     });
     return plan;
   }
@@ -10453,7 +10554,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const personRecords = [];
     for (const id of importIds) {
       const record = incomingRecords.get(id);
-      if (record) personRecords.push({ xref: personMap.get(id), tag: 'INDI', lines: remapLines(record.lines, personMap.get(id)) });
+      if (record) personRecords.push({ xref: personMap.get(id), tag: 'INDI', lines: stripGedcomMediaLines(remapLines(record.lines, personMap.get(id))) });
     }
     const familyRecords = [];
     const backLinks = [];
@@ -10462,7 +10563,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       if (!targetId || mergedFamilies.some((entry) => entry.family === family)) continue;
       const record = incomingRecords.get(family.id);
       if (!record) continue;
-      familyRecords.push({ xref: targetId, tag: 'FAM', lines: remapLines(record.lines, targetId) });
+      familyRecords.push({ xref: targetId, tag: 'FAM', lines: stripGedcomMediaLines(remapLines(record.lines, targetId)) });
       for (const [role, ids] of [['FAMS', [family.husbandId, family.wifeId]], ['FAMC', family.childIds]]) {
         for (const id of ids) if (anchors.has(id)) backLinks.push({ personId: anchors.get(id), line: `1 ${role} @${targetId}@` });
       }
@@ -11788,7 +11889,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   // Settings > Theme submenu.
   const themeStorageKey = 'kinship-atlas:theme';
   const themeColorMeta = () => document.querySelector('meta[name="color-scheme"]');
-  const knownThemes = ['heritage', 'dark', 'parchment', 'forest', 'royal'];
+  const knownThemes = ['heritage', 'dark', 'parchment', 'forest', 'royal', 'pink'];
   const darkThemes = new Set(['dark']);
 
   function applyTheme(theme, { remember = true } = {}) {
@@ -13241,11 +13342,15 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     file: document.querySelector('#importGedcomFile'), message: document.querySelector('#importGedcomMessage'),
     stats: document.querySelector('#importGedcomStats'), peopleSection: document.querySelector('#importGedcomPeopleSection'),
     people: document.querySelector('#importGedcomPeople'), hint: document.querySelector('#importGedcomHint'),
+    peopleAll: document.querySelector('#importGedcomPeopleSelectAll'),
+    peopleTotal: document.querySelector('#importGedcomPeopleTotal'),
     confirm: document.querySelector('#confirmGedcomImport'), cancel: document.querySelector('#cancelGedcomImport'),
     mergeSection: document.querySelector('#importGedcomMergeSection'), merges: document.querySelector('#importGedcomMerges'),
     mergeAll: document.querySelector('#importGedcomMergeAll'), mergeTotal: document.querySelector('#importGedcomMergeTotal'),
     reviewSection: document.querySelector('#importGedcomReviewSection'), reviews: document.querySelector('#importGedcomReviews'),
-    reviewTotal: document.querySelector('#importGedcomReviewTotal')
+    nameReviewSection: document.querySelector('#importGedcomNameReviewSection'),
+    nameReviews: document.querySelector('#importGedcomNameReviews'),
+    nameReviewTotal: document.querySelector('#importGedcomNameReviewTotal')
   };
   let pendingGedcomImport = null;
   const countLabel = (count, one, many) => `${count.toLocaleString()} ${count === 1 ? one : many}`;
@@ -13323,8 +13428,18 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   }
 
   function renderGedcomImportReviews(plan) {
-    gedcomImport.reviewSection.hidden = !plan.reviews.length;
-    gedcomImport.reviews.replaceChildren(...plan.reviews.map((review) => {
+    // Same-name / different-date reviews come first: they need a decision before
+    // anything can be imported.
+    const nameReviews = Array.isArray(plan.nameReviews) ? plan.nameReviews : [];
+    gedcomImport.nameReviewSection.hidden = !nameReviews.length;
+    // The visible default is "Skip", so the choice must exist in the plan too -
+    // otherwise the dialog would show Skip while still refusing to import.
+    for (const review of nameReviews) {
+      if (!plan.reviewChoices.has(review.incomingId)) plan.reviewChoices.set(review.incomingId, 'skip');
+    }
+    // Recompute so the seeded Skip choices are reflected in the import counts.
+    if (nameReviews.length && typeof resolveGedcomImportReviews === 'function') resolveGedcomImportReviews(plan);
+    gedcomImport.nameReviews.replaceChildren(...nameReviews.map((review) => {
       const person = plan.incoming.people.get(review.incomingId);
       const row = document.createElement('li');
       row.className = 'import-merge-row';
@@ -13334,20 +13449,48 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       name.textContent = `${person.name} · b. ${birthDateOf(person)} · file @${person.id}@`;
       const select = document.createElement('select');
       select.dataset.importReview = person.id;
-      select.setAttribute('aria-label', `Review possible matches for ${person.name}, file @${person.id}@`);
+      select.setAttribute('aria-label', `Choose how to handle same-name person ${person.name}, file @${person.id}@`);
       select.add(new Option('Choose how to handle this person...', ''));
+      select.add(new Option('Add as a new person', 'new'));
       for (const match of review.matches) {
         const existing = state.people.get(match.existingId);
         const place = existing.events.find((event) => event.type === 'BIRT')?.place || '';
         select.add(new Option(`Link to ${existing.name} · b. ${birthDateOf(existing)}${place ? ` · ${place}` : ''} · tree @${existing.id}@`, `match:${existing.id}`));
       }
-      select.add(new Option('Import as a separate person (only if related)', 'new'));
       select.add(new Option('Skip this person', 'skip'));
+      // Default to Skip: a same-name/different-date person is ambiguous, and the
+      // safe outcome is to import nothing until the user deliberately changes it.
+      select.value = plan.reviewChoices.get(review.incomingId) || 'skip';
       label.append(name, select);
       const reason = document.createElement('p');
       reason.className = 'dialog-hint';
-      reason.textContent = [...new Set(review.matches.map((match) => match.reason))].join(' ');
+      reason.textContent = `Same name as ${review.matches.map((match) => `@${match.existingId}@ (b. ${match.existingYear || 'unknown'})`).join(', ')} but born ${review.matches[0]?.incomingYear || 'a different year'}.`;
       row.append(label, reason);
+      return row;
+    }));
+    gedcomImport.nameReviewTotal.textContent = nameReviews.length
+      ? (plan.unresolved
+        ? `${plan.unresolved} of ${nameReviews.length} still need a choice.`
+        : `All ${nameReviews.length} same-name ${nameReviews.length === 1 ? 'person has' : 'people have'} a choice.`)
+      : '';
+
+    // Possible matches are linked automatically now, so this section reports them
+    // rather than asking for a decision. Only auto-linked ones appear here.
+    const autoLinked = plan.reviews.filter((review) => review.autoLinked);
+    gedcomImport.reviewSection.hidden = !autoLinked.length;
+    gedcomImport.reviews.replaceChildren(...autoLinked.map((review) => {
+      const person = plan.incoming.people.get(review.incomingId);
+      const existing = state.people.get(review.matches[0].existingId);
+      const row = document.createElement('li');
+      row.className = 'import-merge-row import-review-linked';
+      const name = document.createElement('strong');
+      name.textContent = `${person.name} · b. ${birthDateOf(person)} · file @${person.id}@`;
+      const link = document.createElement('p');
+      link.className = 'dialog-hint';
+      link.textContent = existing
+        ? `Treated as ${existing.name} (tree @${existing.id}@) — not imported again.`
+        : 'Treated as an existing person — not imported again.';
+      row.append(name, link);
       return row;
     }));
   }
@@ -13358,10 +13501,12 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const chosen = selectedGedcomMerges();
     const records = chosen.reduce((sum, merge) => sum + merge.blocks.length + merge.fills.length, 0);
     const parts = [];
-    if (plan.importIds.size) parts.push(`Import ${countLabel(plan.importIds.size, 'person', 'people')}`);
+    if (plan.importCount) parts.push(`Import ${countLabel(plan.importCount, 'person', 'people')}`);
     if (chosen.length) parts.push(`${parts.length ? 'merge' : 'Merge'} ${countLabel(chosen.length, 'person', 'people')}`);
-    gedcomImport.confirm.textContent = plan.unresolved ? `Review ${countLabel(plan.unresolved, 'possible match', 'possible matches')} first`
+    gedcomImport.confirm.textContent = plan.unresolved ? `Resolve ${countLabel(plan.unresolved, 'same-name person', 'same-name people')} first`
       : parts.length ? `${parts.join(', ')} & save` : 'Nothing selected to import or merge';
+    // A same-name/different-date person must be decided before anything is written:
+    // importing them silently as a duplicate is exactly what this review prevents.
     gedcomImport.confirm.disabled = Boolean(plan.unresolved) || !parts.length;
     gedcomImport.mergeAll.checked = plan.merges.length > 0 && chosen.length === plan.merges.length;
     gedcomImport.mergeAll.indeterminate = chosen.length > 0 && chosen.length < plan.merges.length;
@@ -13372,17 +13517,13 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
 
   function renderGedcomImportPreview(plan) {
     const canImport = plan.importIds.size > 0 || plan.merges.length > 0 || plan.reviews.length > 0;
-    gedcomImport.reviewTotal.textContent = plan.unresolved
-      ? `${countLabel(plan.unresolved, 'possible match still needs', 'possible matches still need')} a choice. Importing is disabled until every match is reviewed.`
-      : 'Every possible match has a choice. Check the final people-to-add and optional merge lists below before saving.';
+    // Possible matches are now linked automatically, so nothing is left to review.
+    gedcomImport.reviewTotal?.replaceChildren();
     const mergeText = plan.merges.length
       ? `${countLabel(plan.merges.length, 'person', 'people')} already in your tree ${plan.merges.length === 1 ? 'has' : 'have'} extra details in this file that you can merge.`
       : '';
-    if (plan.unresolved) {
-      gedcomImport.title.textContent = 'Review possible matches before importing';
-      gedcomImport.message.textContent = 'Same-year and similar-name records are not automatically treated as new people. Link each to an existing person, explicitly import a separate person, or skip it. The import counts and family links update as you choose.';
-    } else if (plan.importIds.size) {
-      gedcomImport.title.textContent = 'Import new GEDCOM records';
+    gedcomImport.title.textContent = 'Import new GEDCOM records';
+    if (plan.importIds.size) {
       gedcomImport.message.textContent = `${countLabel(plan.importIds.size, 'new person', 'new people')} related to your current family tree will be added.${mergeText ? ` ${mergeText}` : ''}`;
     } else if (plan.merges.length) {
       gedcomImport.title.textContent = 'Merge matching records';
@@ -13399,8 +13540,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       ['New and related to this tree (will be added)', plan.importIds.size, plan.importIds.size > 0],
       ['Matched to this tree (exact matches or links you approved)', plan.alreadyInTree, false],
       ['Already in this tree, with extra details that can be merged', plan.merges.length, false],
-      ['Possible match groups identified', plan.reviews.length, false],
-      ['Possible matches still awaiting a choice', plan.unresolved, false],
+      ['Possible matches linked to people already in this tree', plan.reviews.length, true],
+      ['Same-name people needing a decision', plan.nameReviews?.length || 0, false],
       ['Skipped by your review choices (not imported)', plan.skipped, false],
       ['New but not related to this tree (not imported)', plan.unconnected, false],
       ['No usable birth year recorded (not imported)', plan.noBirthDate, false]
@@ -13414,22 +13555,38 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       item.append(text, number);
       return item;
     }));
-    const people = [...plan.importIds].map((id) => plan.incoming.people.get(id)).filter(Boolean)
+    const fullIds = plan.allImportIds instanceof Set ? plan.allImportIds : plan.importIds;
+    const people = [...fullIds].map((id) => plan.incoming.people.get(id)).filter(Boolean)
       .sort((a, b) => a.name.localeCompare(b.name));
-    const shown = people.slice(0, 30).map((person) => {
+    // Each new person is a selectable row. plan.selectedImport is the set of ids the
+    // user wants; plan.importIds is what will actually be written. They diverge only
+    // when the user deselects somebody.
+    if (!(plan.selectedImport instanceof Set)) plan.selectedImport = new Set(fullIds);
+    const shown = people.map((person) => {
       const item = document.createElement('li');
+      item.className = 'import-person-row';
+      const label = document.createElement('label');
+      label.className = 'import-person-choice';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = plan.selectedImport.has(person.id);
+      box.dataset.importPersonId = person.id;
       const birthDate = person.events.find((event) => event.type === 'BIRT' && event.date)?.date || '';
-      item.textContent = `${person.name}${birthDate ? ` · b. ${birthDate}` : ''}`;
+      const text = document.createElement('span');
+      text.textContent = `${person.name}${birthDate ? ` · b. ${birthDate}` : ''}`;
+      label.append(box, text);
+      item.append(label);
       return item;
     });
-    if (people.length > shown.length) {
-      const more = document.createElement('li');
-      more.className = 'import-people-more';
-      more.textContent = `…and ${(people.length - shown.length).toLocaleString()} more`;
-      shown.push(more);
-    }
     gedcomImport.people.replaceChildren(...shown);
-    gedcomImport.peopleSection.hidden = !plan.importIds.size;
+    gedcomImport.peopleSection.hidden = !people.length;
+    gedcomImport.peopleAll.hidden = !people.length;
+    const selectedCount = [...fullIds].filter((id) => plan.selectedImport.has(id)).length;
+    gedcomImport.peopleAll.checked = selectedCount === people.length && people.length > 0;
+    gedcomImport.peopleAll.indeterminate = selectedCount > 0 && selectedCount < people.length;
+    gedcomImport.peopleTotal.textContent = people.length
+      ? `${selectedCount.toLocaleString()} of ${people.length.toLocaleString()} selected for import.`
+      : '';
     gedcomImport.hint.hidden = !plan.importIds.size;
     gedcomImport.mergeSection.hidden = !plan.merges.length;
     if (plan.merges.length) renderGedcomImportMerges(plan);
@@ -13446,18 +13603,49 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     renderGedcomImportReviews(plan);
     renderGedcomImportPreview(plan);
     gedcomImport.dialog.showModal();
-    gedcomImport.cancel.focus();
+    // Focus the Cancel button WITHOUT scrolling it into view: the button sits at the
+    // bottom of a long panel, so a plain focus() opened the dialog scrolled to the
+    // end. The panel is then explicitly returned to the top.
+    gedcomImport.cancel.focus({ preventScroll: true });
+    const panel = gedcomImport.dialog.querySelector('.dialog-panel');
+    if (panel) panel.scrollTop = 0;
+    gedcomImport.dialog.scrollTop = 0;
   }
-  gedcomImport.reviews.addEventListener('change', (event) => {
+  const onReviewChange = (event) => {
     const select = event.target.closest('select[data-import-review]');
     const plan = pendingGedcomImport;
     if (!select || !plan) return;
     if (select.value) plan.reviewChoices.set(select.dataset.importReview, select.value);
     else plan.reviewChoices.delete(select.dataset.importReview);
     resolveGedcomImportReviews(plan);
+    // Re-render the review list as well as the summary: the "N of M" counter and the
+    // restored dropdown values both live in that list.
+    renderGedcomImportReviews(plan);
+    renderGedcomImportPreview(plan);
+  };
+  gedcomImport.reviews.addEventListener('change', onReviewChange);
+  gedcomImport.nameReviews.addEventListener('change', onReviewChange);
+  gedcomImport.merges.addEventListener('change', syncGedcomImportConfirm);
+  // Selecting individual new people.
+  gedcomImport.people.addEventListener('change', (event) => {
+    const box = event.target.closest('input[data-import-person-id]');
+    const plan = pendingGedcomImport;
+    if (!box || !plan) return;
+    if (!(plan.selectedImport instanceof Set)) plan.selectedImport = new Set(plan.allImportIds instanceof Set ? plan.allImportIds : plan.importIds);
+    if (box.checked) plan.selectedImport.add(box.dataset.importPersonId);
+    else plan.selectedImport.delete(box.dataset.importPersonId);
+    resolveGedcomImportReviews(plan);
     renderGedcomImportPreview(plan);
   });
-  gedcomImport.merges.addEventListener('change', syncGedcomImportConfirm);
+  // Select all / none.
+  gedcomImport.peopleAll?.addEventListener('change', () => {
+    const plan = pendingGedcomImport;
+    if (!plan) return;
+    const fullIds = plan.allImportIds instanceof Set ? plan.allImportIds : plan.importIds;
+    plan.selectedImport = gedcomImport.peopleAll.checked ? new Set(fullIds) : new Set();
+    resolveGedcomImportReviews(plan);
+    renderGedcomImportPreview(plan);
+  });
   gedcomImport.mergeAll.addEventListener('change', () => {
     for (const box of gedcomImport.merges.querySelectorAll('input[data-merge-id]')) box.checked = gedcomImport.mergeAll.checked;
     syncGedcomImportConfirm();
@@ -13486,8 +13674,9 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   });
   gedcomImport.confirm.addEventListener('click', () => {
     const plan = pendingGedcomImport;
-    if (!plan || plan.unresolved) {
-      showToast('Review every possible match before importing.');
+    if (!plan) return;
+    if (plan.unresolved) {
+      showToast('Choose how to handle each same-name person before importing.');
       return;
     }
     const mergeIds = new Set(selectedGedcomMerges().map((merge) => merge.incomingId));

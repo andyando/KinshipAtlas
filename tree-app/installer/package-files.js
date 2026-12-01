@@ -7,7 +7,8 @@ const vm = require('node:vm');
 const root = path.resolve(__dirname, '..', '..');
 const runtimeFiles = [
   'index.html', 'app.js', 'release-check.js', 'map.js', 'styles.css', 'version.js', 'face-scan.js',
-  'favicon.svg', 'server.js', 'public-records.js',
+  'favicon.svg', 'server.js', 'public-records.js', 'themes/pink-fern.png', 'themes/heritage-fern.png',
+  'icons/timeline-play.png', 'icons/timeline-forward.png', 'icons/timeline-fast-forward.png',
   'helpers/media-organise.js', 'helpers/media-organise-fs.js',
   'THIRD-PARTY-NOTICES.md', 'data/world-data.js', 'data/historical-gazetteer.js', 'data/attachment-types.json', 'data/research-sources.js', 'launcher/kinship-atlas.ico',
   'vendor/mediapipe/LICENSE',

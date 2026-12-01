@@ -535,6 +535,8 @@
       image.src = url;
       image.alt = '';
       image.decoding = 'sync';
+      const framing = loadHeroFrameState(person.id, file) || { file, x: 0, y: 0, scale: 1 };
+      createHeroFrameRenderer(framing).paintHero(image);
       avatar.append(image);
     } else {
       avatar.textContent = (person.givenName || person.name || '?').slice(0, 1).toLocaleUpperCase();
@@ -2391,13 +2393,13 @@
     toolbar.className = 'journal-toolbar';
     const add = document.createElement('button');
     add.type = 'button';
-    add.className = 'detail-action-button journal-add';
+    add.className = 'button button-secondary journal-add';
     add.textContent = '+ Add journal entry';
     add.addEventListener('click', () => openJournalEntryEditor(person.id, null));
     // A hypothesis is a theory, so it gets its own action beside the journal entry.
     const addHypothesis = document.createElement('button');
     addHypothesis.type = 'button';
-    addHypothesis.className = 'detail-action-button journal-add';
+    addHypothesis.className = 'button button-secondary journal-add';
     addHypothesis.textContent = '+ Add hypothesis';
     addHypothesis.addEventListener('click', () => openHypothesisEditor(person.id, null));
     toolbar.append(add, addHypothesis);

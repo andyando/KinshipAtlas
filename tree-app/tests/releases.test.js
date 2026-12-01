@@ -72,10 +72,14 @@ test('installer package never picks up family files, quarantined updater or sign
 });
 test('both installer platforms include every local entry-page script except private primary-data.js', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
   for (const platform of ['win32', 'linux']) {
     const files = packageFiles([], platform);
     for (const [, script] of html.matchAll(/<script src="([^"]+)"/g)) {
       if (script !== 'primary-data.js') assert.ok(files.includes(`tree-app/${script}`), `${platform} is missing ${script}`);
+    }
+    for (const [, asset] of css.matchAll(/url\(["']?([^"')]+)["']?\)/g)) {
+      if (!/^(?:data:|https?:|#)/.test(asset)) assert.ok(files.includes(`tree-app/${asset}`), `${platform} is missing stylesheet asset ${asset}`);
     }
     assert.ok(!files.includes('tree-app/kinship-selections.json'));
     if (platform === 'linux') {

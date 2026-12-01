@@ -174,8 +174,7 @@
     let svg; let landGroup; let markerGroup; let popup; let statusChip; let popupOwner = null;
     let width = 0; let height = 0; let k = 1; let tx = 0; let ty = 0; let minK = 1;
     let pins = [];
-    // Timeline playback: every placed event keeps its year so the scrubber can
-    // reveal locations decade by decade. null means "all years" (no filtering).
+    // null means "all years"; a selected year filters by recorded lifespan.
     let timelineYears = [];
     let timelineYear = null;
     let timelinePlaying = false;
@@ -248,7 +247,7 @@
       }
       statusChip = document.createElement('button');
       statusChip.type = 'button'; statusChip.className = 'map-status';
-      statusChip.addEventListener('click', () => { if (unplaced.length) showUnplaced(); });
+      statusChip.addEventListener('click', () => { if (visibleUnplaced().length) showUnplaced(); });
       const filters = document.createElement('div');
       filters.className = 'map-bloodline-filters';
       filters.setAttribute('role', 'group');
@@ -271,7 +270,7 @@
           hidePopup();
           rebuildPins();
           drawMarkers();
-          options.onStatsChange?.({ placed: pins.length, unplaced: unplaced.length });
+          options.onStatsChange?.(timelineStats());
         });
         const slider = document.createElement('span');
         slider.className = 'map-bloodline-slider';
@@ -290,20 +289,19 @@
       timelineControls = document.createElement('div');
       timelineControls.className = 'map-timeline';
       timelineControls.hidden = true;
-      // Three speed buttons: play (1x), forward (2x) and fast forward (4x).
-      // Each keeps its glyph and title in data attributes so a single pause
-      // glyph can be shown on whichever one is running.
-      for (const [mode, glyph, title] of [
-        ['play', '▶', 'Play the timeline (1× speed)'],
-        ['forward', '⏩', 'Play at twice the speed (2×)'],
-        ['fastForward', '🔜', 'Play at four times the speed (4×)']
+      for (const [mode, title] of [
+        ['play', 'Play the timeline (1× speed)'],
+        ['forward', 'Play at twice the speed (2×)'],
+        ['fastForward', 'Play at four times the speed (4×)']
       ]) {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = `icon-button map-timeline-play map-timeline-${mode}`;
-        button.dataset.glyph = glyph;
         button.dataset.title = title;
-        button.textContent = glyph;
+        const icon = document.createElement('span');
+        icon.className = 'map-timeline-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        button.append(icon);
         button.title = title;
         button.setAttribute('aria-label', title);
         button.setAttribute('aria-pressed', 'false');
@@ -318,10 +316,10 @@
       timelineScrubber.addEventListener('input', () => {
         stopTimeline();
         timelineYear = Number(timelineScrubber.value);
-        timelineReset.classList.remove('is-active');
-        timelineReset.setAttribute('aria-pressed', 'false');
+        hidePopup();
         updateTimelineLabel();
         drawMarkers();
+        options.onStatsChange?.(timelineStats());
       });
       timelineLabel = document.createElement('span');
       timelineLabel.className = 'map-timeline-label';
@@ -333,14 +331,13 @@
       timelineReset.addEventListener('click', () => {
         stopTimeline();
         timelineYear = null;
+        hidePopup();
         // "All years" parks the handle at the last year so the slider itself
         // is not claiming an active filter.
         if (timelineScrubber && timelineYears.length) timelineScrubber.value = String(timelineYears[1]);
-        timelineReset.classList.add('is-active');
-        timelineReset.setAttribute('aria-pressed', 'true');
         updateTimelineLabel();
         drawMarkers();
-        rebuildStatusCount();
+        options.onStatsChange?.(timelineStats());
       });
       timelineControls.append(
         playButtons.play, playButtons.forward, playButtons.fastForward,
@@ -447,9 +444,8 @@
       fitBounds(Math.min(...pins.map((p) => p.x)), Math.min(...pins.map((p) => p.y)), Math.max(...pins.map((p) => p.x)), Math.max(...pins.map((p) => p.y)));
     }
 
-    // Each person appears once, at their birth place, so the timeline reveals
-    // them in the year they were born. Falling back to the earliest dated event
-    // keeps people with no birth place on the map without jumping to their death.
+    // Keep each person at their birth place, or the earliest mappable event.
+    // Lifespan filtering is independent of which event supplies the location.
     function latestPlace(person) {
       const rank = (event) => {
         const year = yearOf(event.date);
@@ -506,23 +502,34 @@
         }
         const found = latestPlace(person);
         if (!found) { unplaced.push(person); continue; }
-        const year = yearOf(found.event?.date);
-        pins.push({ person, x: projectX(found.lon), y: projectY(found.lat), found, year });
+        pins.push({ person, x: projectX(found.lon), y: projectY(found.lat), found });
       }
       refreshTimeline();
       rebuildStatusCount();
     }
 
-    // Pins that pass the year filter: someone appears once the chosen year has
-    // reached their birth year. People with no dated place are held back until
-    // the final year, so they never inflate the opening frame.
+    function lifespanYears(person) {
+      const eventYear = (type) => yearOf(person.events.find((event) => event.type === type && yearOf(event.date) !== null)?.date);
+      return { birth: eventYear('BIRT'), death: eventYear('DEAT') };
+    }
+
+    function aliveInTimeline(person) {
+      if (timelineYear === null) return true;
+      const { birth, death } = lifespanYears(person);
+      return birth !== null && birth <= timelineYear
+        && (death !== null ? timelineYear <= death : timelineYear < birth + 100);
+    }
+
     function visiblePins() {
-      if (timelineYear === null) return pins;
-      const lastYear = timelineYears.length ? timelineYears[1] : null;
-      return pins.filter((pin) => {
-        if (pin.year === null) return lastYear === null || timelineYear >= lastYear;
-        return pin.year <= timelineYear;
-      });
+      return pins.filter((pin) => aliveInTimeline(pin.person));
+    }
+
+    function visibleUnplaced() {
+      return unplaced.filter(aliveInTimeline);
+    }
+
+    function timelineStats() {
+      return { placed: visiblePins().length, unplaced: visibleUnplaced().length };
     }
 
     // The chip reports how many people are on the board right now, which is the
@@ -531,21 +538,27 @@
       const shown = visiblePins().length;
       const hidden = pins.length - shown;
       const parts = [`${shown} placed`];
-      if (hidden > 0) parts.push(`${hidden} waiting`);
-      if (unplaced.length) parts.push(`${unplaced.length} not placed ▸`);
+      if (hidden > 0) parts.push(`${hidden} outside year`);
+      const unplacedCount = visibleUnplaced().length;
+      if (unplacedCount) parts.push(`${unplacedCount} not placed ▸`);
       statusChip.textContent = parts.join(' · ');
-      statusChip.classList.toggle('map-status-action', unplaced.length > 0);
+      statusChip.classList.toggle('map-status-action', unplacedCount > 0);
     }
 
     // Rebuild the year range whenever the underlying pins change.
     function refreshTimeline() {
-      const years = pins.map((pin) => pin.year).filter((year) => year !== null);
+      const currentYear = new Date().getFullYear();
+      const years = pins.flatMap((pin) => {
+        const { birth, death } = lifespanYears(pin.person);
+        return birth === null ? [] : [birth, death ?? Math.min(birth + 100, currentYear)];
+      });
       timelineYears = years.length ? [Math.min(...years), Math.max(...years)] : [];
+      if (!timelineYears.length) { stopTimeline(); timelineYear = null; }
       if (timelineYear !== null && timelineYears.length) {
         timelineYear = Math.max(timelineYears[0], Math.min(timelineYears[1], timelineYear));
       }
       if (timelineControls) {
-        const hasRange = timelineYears.length && timelineYears[1] > timelineYears[0];
+        const hasRange = timelineYears.length > 0;
         timelineControls.hidden = !hasRange;
         if (hasRange) {
           timelineScrubber.min = String(timelineYears[0]);
@@ -560,20 +573,20 @@
             timelineScrubber.value = String(timelineYears[1]);
           }
         }
-        timelineReset.setAttribute('aria-pressed', String(timelineYear === null));
-        timelineReset.classList.toggle('is-active', timelineYear === null);
         updateTimelineLabel();
       }
     }
 
     function updateTimelineLabel() {
       if (!timelineLabel) return;
-      if (!timelineYears.length) { timelineLabel.textContent = 'No dated places'; return; }
+      timelineReset.setAttribute('aria-pressed', String(timelineYear === null));
+      timelineReset.classList.toggle('is-active', timelineYear === null);
+      if (!timelineYears.length) { timelineLabel.textContent = 'No dated lifespans'; return; }
       const shown = visiblePins().length;
       const span = `${timelineYears[0]}–${timelineYears[1]}`;
       timelineLabel.textContent = timelineYear === null
         ? `${shown} of ${pins.length} · ${span}`
-        : `${timelineYear} · ${shown} of ${pins.length}`;
+        : `${timelineYear} · ${shown} alive of ${pins.length}`;
       // The status chip counts what is actually on the board, so it must follow
       // the scrubber too rather than only updating on a full rebuild.
       if (statusChip) rebuildStatusCount();
@@ -595,11 +608,11 @@
     function setPlayButtons(active) {
       for (const [mode, button] of Object.entries(playButtons)) {
         const isActive = timelinePlaying && mode === active;
-        button.textContent = isActive ? '⏸' : button.dataset.glyph;
         button.title = isActive
           ? 'Pause the timeline'
           : button.dataset.title;
         button.setAttribute('aria-label', button.title);
+        button.setAttribute('aria-pressed', String(isActive));
         button.classList.toggle('is-playing', isActive);
       }
     }
@@ -624,9 +637,11 @@
       const base = timelineYear === null ? timelineYears[0] - 1 : timelineYear;
       const next = Math.min(timelineYears[1], base + timelineSpeed);
       timelineYear = next;
+      hidePopup();
       if (timelineScrubber) timelineScrubber.value = String(next);
       updateTimelineLabel();
       drawMarkers();
+      options.onStatsChange?.(timelineStats());
       if (next >= timelineYears[1]) stopTimeline();
     }
 
@@ -775,7 +790,8 @@
     }
 
     function showUnplaced() {
-      showListPopup(unplaced.map((person) => ({ person, note: options.describe(person) })), null, `${unplaced.length} with no place that could be mapped`);
+      const people = visibleUnplaced();
+      showListPopup(people.map((person) => ({ person, note: options.describe(person) })), null, `${people.length} with no place that could be mapped`);
     }
 
     return {
@@ -788,7 +804,7 @@
         measure();
         if (hadSize) fitPins();
         drawMarkers();
-        return { placed: pins.length, unplaced: unplaced.length };
+        return timelineStats();
       },
       hide() { visible = false; stopTimeline(); if (built) { hidePopup(); } container.hidden = true; },
       refresh() {
@@ -798,9 +814,9 @@
         rebuildPins();
         const category = bloodRelativeIds.size ? bloodlineCategory(popupOwner) : '';
         if (!popupOwner || popupOwner !== options.getSelectedId() || previousCategory !== category
-          || !pins.some((pin) => pin.person.id === popupOwner)) hidePopup();
+          || !visiblePins().some((pin) => pin.person.id === popupOwner)) hidePopup();
         drawMarkers();
-        return { placed: pins.length, unplaced: unplaced.length };
+        return timelineStats();
       },
       repaint() { if (visible) drawMarkers(); },
       resolve: (text) => geocode?.(text) || null

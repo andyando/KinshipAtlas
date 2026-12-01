@@ -1386,10 +1386,12 @@
     const originalConfig = pending.ordinal === null ? null : (pending.originalConfig || lifeEventConfigFor({
       type: personRecord.events.find((entry) => entry.ordinal === pending.ordinal)?.type
     }));
-    const selectedConfig = lifeEventTypes.find((entry) => entry.key === fields.type.value) || null;
+    // Individual MARR/DIV events share type keys with family events, but not their storage.
+    const selectedConfig = originalConfig?.key === fields.type.value
+      ? originalConfig : lifeEventTypes.find((entry) => entry.key === fields.type.value) || null;
     const config = pending.ordinal === null
-      ? lifeEventTypes.find((entry) => entry.key === fields.type.value) || lifeEventTypes[0]
-      : (selectedConfig || pending.config);
+      ? selectedConfig || lifeEventTypes[0]
+      : (deleteEvent ? originalConfig || pending.config : selectedConfig || pending.config);
     const typeChange = !deleteEvent && pending.ordinal !== null && selectedConfig && selectedConfig.key !== originalConfig?.key;
     if (typeChange) {
       const summary = lifeEventTypeChangeSummary(originalConfig, config);

@@ -7,6 +7,51 @@
 window.KINSHIP_VERSION = {
   releases: [
     {
+      version: '1.30.3',
+      date: '2026-12-02',
+      changes: [
+        'The World Map timeline now shows people alive in the selected year instead of keeping everyone born earlier. Recorded death years are respected; without a death year, people disappear 100 years after birth. All years still shows everyone, including people without birth years.',
+        'Replaced the 1x, 2x and 4x timeline playback symbols with the supplied icons, with readable light and dark colours and a pause indicator for the active speed.'
+      ]
+    },
+    {
+      version: '1.30.2',
+      date: '2026-12-02',
+      changes: [
+        'Replaced the Heritage toolbar artwork with the supplied leaf-and-fern pattern at 25% opacity. Text and controls remain fully opaque; Pink Fern and custom banners are unchanged.'
+      ]
+    },
+    {
+      version: '1.30.1',
+      date: '2026-12-02',
+      changes: [
+        'Heritage now uses the supplied family-tree and fern artwork on the top toolbar at 25% transparency, without fading its text or controls. Custom banner images still take precedence.'
+      ]
+    },
+    {
+      version: '1.30.0',
+      date: '2026-12-02',
+      changes: [
+        'Welcome cards now show square hero portraits at 150% of their previous size, using the saved image framing for each person.',
+        'Added Settings > Theme > Pink Fern: a pink-led palette with complementary plum, blue and gold colours, and a fern-patterned top toolbar at 25% transparency.'
+      ]
+    },
+    {
+      version: '1.29.4',
+      date: '2026-12-02',
+      changes: [
+        'Fixed editing and deleting additional Marriage or Divorce life events stored against an individual person. These no longer ask for hidden spouse details or change the shared family event; source records, media files and relationships are kept.'
+      ]
+    },
+    {
+      version: '1.29.3',
+      date: '2026-12-01',
+      changes: [
+        'Research Journal Add journal entry and Add hypothesis actions now use the shared button styling in both the Person Record and Research Centre.',
+        'Fixed light-coloured buttons in Dark Mode, including relationship links, media actions, image selection and Help navigation. Media bulk classification and primary actions now use readable dark theme colours, including hover, selected and disabled states.'
+      ]
+    },
+    {
       version: '1.29.2',
       date: '2026-12-01',
       changes: [

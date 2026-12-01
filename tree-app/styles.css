@@ -76,6 +76,8 @@ button { color: inherit; }
 /* Royal Archive: high-contrast didone display. */
 :root[data-theme="royal"] .brand strong { font-family: "Bodoni MT", "Didot", "Playfair Display", Georgia, serif; font-weight: 700; }
 :root[data-theme="royal"] .brand-kicker { font-family: "Bodoni MT", Didot, Georgia, serif; letter-spacing: 3.5px; text-transform: uppercase; }
+:root[data-theme="pink"] .brand strong { font-family: "Palatino Linotype", Palatino, Georgia, serif; }
+:root[data-theme="pink"] .brand-kicker { font-family: "Segoe UI", Arial, sans-serif; letter-spacing: 2px; }
 .topbar-meta { display: flex; align-items: center; gap: 13px; color: #c0d0ca; font-size: 13px; white-space: nowrap; }
 .tree-label-button { max-width: 32ch; overflow: hidden; padding: 2px 4px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-overflow: ellipsis; text-decoration: underline; text-decoration-color: rgba(192,208,202,.45); text-underline-offset: 3px; cursor: pointer; }
 .tree-label-button:hover:not(:disabled) { color: #fff; text-decoration-color: currentColor; }
@@ -447,6 +449,62 @@ button { color: inherit; }
   --ring-light-green: #6fa34f;
   --ring-green: #5f6bd7;
 }
+
+/* Pink Fern: rose accents with plum text, sage, blue and antique gold. */
+:root[data-theme="pink"] {
+  --ink: #48243b;
+  --ink-soft: #6b4c60;
+  --muted: #856477;
+  --paper: #fff5fa;
+  --white: #fffdfd;
+  --line: #ead2df;
+  --line-strong: #d3a8bf;
+  --green: #9b3c70;
+  --green-pale: #f8e0ee;
+  --coral: #b23e78;
+  --coral-pale: #fbe1ed;
+  --blue: #536e92;
+  --blue-pale: #e9eff8;
+  --gold: #896724;
+  --gold-pale: #f6edd6;
+  --shadow: 0 16px 38px rgba(72, 36, 59, .09);
+  --ring-red: #b8452b;
+  --ring-orange: #c17624;
+  --ring-yellow: #a68a25;
+  --ring-light-green: #739750;
+  --ring-green: #42785f;
+}
+:root[data-theme="pink"] .topbar { background: #843b62; color: #fff; }
+:root[data-theme="pink"] .brand-kicker,
+:root[data-theme="pink"] .topbar-meta,
+:root[data-theme="pink"] .view-switch-label,
+:root[data-theme="pink"] .topbar .button-quiet { color: #fff; }
+:root[data-theme="heritage"] .topbar:not(.custom-banner)::before,
+:root[data-theme="pink"] .topbar:not(.custom-banner)::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-repeat: repeat;
+  background-size: auto 270px; background-position: center top; opacity: .75;
+}
+:root[data-theme="heritage"] .topbar:not(.custom-banner)::before { background-image: url("themes/heritage-fern.png"); opacity: .25; }
+:root[data-theme="pink"] .topbar:not(.custom-banner)::before { background-image: url("themes/pink-fern.png"); }
+:root[data-theme="pink"] .button-primary { background: var(--coral); border-color: var(--coral); }
+:root[data-theme="pink"] .button-primary:hover:not(:disabled) { background: #8c2c5c; border-color: #8c2c5c; }
+:root[data-theme="pink"] .button-secondary,
+:root[data-theme="pink"] .dialog-button,
+:root[data-theme="pink"] .research-button { color: var(--green); border-color: var(--line-strong); }
+:root[data-theme="pink"] .button-secondary:hover:not(:disabled),
+:root[data-theme="pink"] .dialog-button:not(.dialog-button-primary):not(.dialog-button-danger):hover:not(:disabled),
+:root[data-theme="pink"] .research-button:not(.gedcom-save-record):hover:not(:disabled),
+:root[data-theme="pink"] .menu-item:hover:not(:disabled),
+:root[data-theme="pink"] .menu-item:focus-visible,
+:root[data-theme="pink"] .theme-option[aria-checked="true"] { background: var(--green-pale); }
+:root[data-theme="pink"] .dialog-button-primary { color: #fff; background: var(--green); border-color: var(--green); }
+:root[data-theme="pink"] .dialog-button-primary:hover:not(:disabled) { background: #7a2c54; border-color: #7a2c54; }
+:root[data-theme="pink"] .dialog-button-danger,
+:root[data-theme="pink"] .research-button.gedcom-save-record { color: #fff; }
+:root[data-theme="pink"] .research-button.person-delete-button { color: var(--coral); }
+:root[data-theme="pink"] .detail-hero { background: linear-gradient(135deg, var(--white), var(--green-pale)); }
+:root[data-theme="pink"] .person-card[aria-current="true"] { background: var(--green-pale); }
 
 /* Dark surfaces for the dark theme. */
 :root[data-theme="dark"] {
@@ -2014,6 +2072,104 @@ a.life-event-media-thumb:hover, a.life-event-media-thumb:focus-visible { border-
 :root[data-theme="dark"] .icon-button { background: #1b2725; color: var(--ink); border-color: var(--line-strong); }
 :root[data-theme="dark"] .icon-button:hover:not(:disabled) { background: #22332e; }
 
+:root[data-theme="dark"] .relation-button,
+:root[data-theme="dark"] .relation-edit,
+:root[data-theme="dark"] .media-primary-button,
+:root[data-theme="dark"] .media-reveal-button,
+:root[data-theme="dark"] .media-library-person,
+:root[data-theme="dark"] .media-library-primary-action,
+:root[data-theme="dark"] .face-scan-toggle-selection,
+:root[data-theme="dark"] .chooser-add-button,
+:root[data-theme="dark"] .chooser-item,
+:root[data-theme="dark"] .roster-clear,
+:root[data-theme="dark"] .hero-frame-replace,
+:root[data-theme="dark"] .birth-country-accept,
+:root[data-theme="dark"] .media-delete-option,
+:root[data-theme="dark"] .map-popup-person {
+  background: #22332e; color: #dcebe4; border-color: var(--line-strong);
+}
+:root[data-theme="dark"] .relation-button:hover:not(:disabled),
+:root[data-theme="dark"] .relation-edit:hover:not(:disabled),
+:root[data-theme="dark"] .media-primary-button:hover:not(:disabled),
+:root[data-theme="dark"] .media-reveal-button:hover:not(:disabled),
+:root[data-theme="dark"] .media-library-person:hover:not(:disabled),
+:root[data-theme="dark"] .media-library-primary-action:hover:not(:disabled),
+:root[data-theme="dark"] .face-scan-toggle-selection:hover:not(:disabled),
+:root[data-theme="dark"] .chooser-add-button:hover:not(:disabled),
+:root[data-theme="dark"] .chooser-item:hover:not(:disabled),
+:root[data-theme="dark"] .roster-clear:hover:not(:disabled),
+:root[data-theme="dark"] .hero-frame-replace:hover:not(:disabled),
+:root[data-theme="dark"] .birth-country-accept:hover:not(:disabled),
+:root[data-theme="dark"] .media-delete-option:hover:not(:disabled),
+:root[data-theme="dark"] .map-popup-person:hover:not(:disabled) {
+  background: #2a3f38; color: #e2f5ee; border-color: var(--green);
+}
+:root[data-theme="dark"] .person-list-button:hover { background: #22332e; }
+:root[data-theme="dark"] .event-item-editable:hover { background: #22332e; }
+:root[data-theme="dark"] .media-delete-option span { color: var(--ink-soft); }
+:root[data-theme="dark"] .media-delete-option-danger strong,
+:root[data-theme="dark"] .media-delete-option-danger span { color: #fff1eb; }
+:root[data-theme="dark"] .help-nav button { color: var(--ink-soft); }
+:root[data-theme="dark"] .help-nav button:hover,
+:root[data-theme="dark"] .help-nav button:focus-visible,
+:root[data-theme="dark"] .help-nav button.is-current { background: #22332e; color: var(--green); }
+
+:root[data-theme="dark"] .button-primary,
+:root[data-theme="dark"] .save-gedcom-button.is-dirty,
+:root[data-theme="dark"] .research-button.gedcom-save-record,
+:root[data-theme="dark"] .research-button.person-delete-button,
+:root[data-theme="dark"] .research-button.favourite-toggle.is-favourite,
+:root[data-theme="dark"] .dialog-button-danger,
+:root[data-theme="dark"] .media-remove-button,
+:root[data-theme="dark"] .life-event-media-remove,
+:root[data-theme="dark"] .life-event-source-remove,
+:root[data-theme="dark"] .gedcom-field-remove,
+:root[data-theme="dark"] .media-delete-option-danger,
+:root[data-theme="dark"] .button.research-danger,
+:root[data-theme="dark"] .media-library-delete {
+  background: #733f31; color: #fff1eb; border-color: #ac725d; box-shadow: none;
+}
+:root[data-theme="dark"] .button-primary:hover:not(:disabled),
+:root[data-theme="dark"] .save-gedcom-button.is-dirty:hover:not(:disabled),
+:root[data-theme="dark"] .research-button.gedcom-save-record:hover:not(:disabled),
+:root[data-theme="dark"] .research-button.person-delete-button:hover:not(:disabled),
+:root[data-theme="dark"] .research-button.favourite-toggle.is-favourite:hover:not(:disabled),
+:root[data-theme="dark"] .dialog-button-danger:hover:not(:disabled),
+:root[data-theme="dark"] .media-remove-button:hover:not(:disabled),
+:root[data-theme="dark"] .life-event-media-remove:hover:not(:disabled),
+:root[data-theme="dark"] .life-event-source-remove:hover:not(:disabled),
+:root[data-theme="dark"] .gedcom-field-remove:hover:not(:disabled),
+:root[data-theme="dark"] .media-delete-option-danger:hover:not(:disabled),
+:root[data-theme="dark"] .button.research-danger:hover:not(:disabled),
+:root[data-theme="dark"] .media-library-delete:hover:not(:disabled) {
+  background: #8a4d3b; color: #fff1eb; border-color: var(--coral);
+}
+:root[data-theme="dark"] .dialog-button-primary {
+  background: #244f43; color: #e2f5ee; border-color: #4b8c76;
+}
+:root[data-theme="dark"] .dialog-button-primary:hover:not(:disabled) {
+  background: #2c6253; border-color: var(--green);
+}
+:root[data-theme="dark"] .media-primary-button.is-primary,
+:root[data-theme="dark"] .research-button.primary-person-toggle.is-primary,
+:root[data-theme="dark"] .button.media-button-needed:not(:disabled) {
+  background: var(--gold-pale); color: var(--gold); border-color: #8d7036;
+}
+:root[data-theme="dark"] .media-primary-button.is-primary:hover:not(:disabled),
+:root[data-theme="dark"] .research-button.primary-person-toggle.is-primary:hover:not(:disabled),
+:root[data-theme="dark"] .button.media-button-needed:hover:not(:disabled) {
+  background: #493c23; color: #ffe8ae; border-color: var(--gold);
+}
+:root[data-theme="dark"] .media-library-view-toggle .button[aria-pressed="true"] {
+  background: var(--green-pale); color: var(--green); border-color: var(--green);
+}
+:root[data-theme="dark"] .administration-nav-item.is-current,
+:root[data-theme="dark"] .theme-option[aria-checked="true"],
+:root[data-theme="dark"] .birth-country-accept.is-accepted {
+  background: var(--green-pale); color: var(--green);
+}
+:root[data-theme="dark"] .media-organise-check-button:disabled { background: #1a2422; }
+
 /* Pedigree cards and their connector lines. */
 :root[data-theme="dark"] .pedigree-view { background: #121a18; }
 :root[data-theme="dark"] .pedigree-card {
@@ -2056,7 +2212,8 @@ a.life-event-media-thumb:hover, a.life-event-media-thumb:focus-visible { border-
 :root[data-theme="dark"] .graph-footer-right { color: #84968f; }
 :root[data-theme="dark"] .heading-copy p { color: #a9bbb3; }
 :root[data-theme="dark"] .eyebrow { color: #8fa79e; }
-:root[data-theme="dark"] .media-library-toolbar { background: rgba(26, 37, 35, .85); border-color: var(--line); }
+:root[data-theme="dark"] .media-library-toolbar,
+:root[data-theme="dark"] .media-library-bulk { background: rgba(26, 37, 35, .85); border-color: var(--line); }
 :root[data-theme="dark"] .media-library-empty { background: rgba(26, 37, 35, .7); border-color: var(--line-strong); color: var(--muted); }
 /* Search and filter fields sit on the pale roster background. */
 :root[data-theme="dark"] .roster-panel { background: rgba(22, 31, 29, .97); }
@@ -2211,7 +2368,7 @@ a.life-event-media-thumb:hover, a.life-event-media-thumb:focus-visible { border-
 :root[data-theme="dark"] .detail-monogram-edit:focus-visible,
 :root[data-theme="dark"] .detail-monogram-expand:hover,
 :root[data-theme="dark"] .detail-monogram-expand:focus-visible {
-  border-color: var(--green); color: #0d1413; background: var(--green);
+  border-color: var(--green); color: #e2f5ee; background: #244f43;
 }
 
 /* Every action button in the person record uses .research-button. */
@@ -2240,6 +2397,14 @@ a.life-event-media-thumb:hover, a.life-event-media-thumb:focus-visible { border-
 :root[data-theme="dark"] .details-empty p { color: #9db3aa; }
 :root[data-theme="dark"] .kinship-step { background: #22332e; color: #cfe3da; border-color: var(--line-strong); }
 :root[data-theme="dark"] .relation-label { color: #a9bdb4; }
+:root[data-theme="dark"] .map-popup,
+:root[data-theme="dark"] .profile-review-dialog { background: #182220; color: var(--ink); border-color: var(--line-strong); }
+:root[data-theme="dark"] .map-popup span,
+:root[data-theme="dark"] .map-popup-person small,
+:root[data-theme="dark"] .map-popup-close,
+:root[data-theme="dark"] .profile-review-hint,
+:root[data-theme="dark"] .profile-review-detail,
+:root[data-theme="dark"] .profile-review-dialog .dialog-close { color: var(--ink-soft); }
 
 
 
@@ -2304,6 +2469,7 @@ a.life-event-media-thumb:hover, a.life-event-media-thumb:focus-visible { border-
 
 /* Timeline speed buttons: play (1x), forward (2x), fast forward (4x). */
 .map-timeline-play {
+  --timeline-icon: url("icons/timeline-play.png");
   font-size: 12px;
   line-height: 1;
   color: #35584c;
@@ -2315,7 +2481,19 @@ a.life-event-media-thumb:hover, a.life-event-media-thumb:focus-visible { border-
 .map-timeline-play.is-playing {
   color: #fff; background: var(--green); border-color: var(--green);
 }
-.map-timeline-forward, .map-timeline-fastForward { font-size: 11px; }
+.map-timeline-forward { --timeline-icon: url("icons/timeline-forward.png"); }
+.map-timeline-fastForward { --timeline-icon: url("icons/timeline-fast-forward.png"); }
+.map-timeline-icon {
+  display: block; width: 18px; height: 18px;
+  background: currentColor;
+  -webkit-mask: var(--timeline-icon) center / contain no-repeat;
+  mask: var(--timeline-icon) center / contain no-repeat;
+}
+.map-timeline-play.is-playing .map-timeline-icon {
+  width: 14px; height: 16px;
+  -webkit-mask: none; mask: none;
+  background: linear-gradient(to right, currentColor 35%, transparent 35%, transparent 65%, currentColor 65%);
+}
 /* "All years" reads as selected while every place is shown. */
 .map-timeline-reset.is-active {
   color: #fff; background: var(--green); border-color: var(--green);
@@ -2324,8 +2502,8 @@ a.life-event-media-thumb:hover, a.life-event-media-thumb:focus-visible { border-
   color: #cfe3da; background: #22332e; border-color: var(--line-strong);
 }
 :root[data-theme="dark"] .map-timeline-play:hover:not(:disabled) { background: #2a4039; border-color: var(--green); }
-:root[data-theme="dark"] .map-timeline-play.is-playing { color: #0d1413; background: var(--green); }
-:root[data-theme="dark"] .map-timeline-reset.is-active { color: #0d1413; background: var(--green); }
+:root[data-theme="dark"] .map-timeline-play.is-playing,
+:root[data-theme="dark"] .map-timeline-reset.is-active { color: #e2f5ee; background: #244f43; }
 
 /* ===========================================================================
    Search Public Records dialog
@@ -2819,6 +2997,15 @@ body:has(> .research-centre-view:not([hidden])) > .topbar { flex: 0 0 auto; }
 .research-gap-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 4px; }
 .research-gap-action { margin-top: 0; min-height: 30px; padding: 0 12px; font-size: 11px; }
 
+/* ---------- GEDCOM import: selectable new people ---------- */
+.import-people { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow-y: auto; }
+.import-person-row { padding: 3px 0; border-bottom: 1px solid var(--line); }
+.import-person-row:last-child { border-bottom: 0; }
+.import-person-choice { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 12px; cursor: pointer; }
+.import-person-choice input { flex: 0 0 auto; }
+.import-person-choice span { overflow-wrap: anywhere; }
+.import-review-linked strong { display: block; color: var(--ink); font-size: 12px; }
+
 /* ---------- Research journal and hypotheses ---------- */
 .journal-toolbar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .journal-add { min-height: 30px; padding: 0 12px; font-size: 11px; }
@@ -2887,7 +3074,7 @@ body:has(> .research-centre-view:not([hidden])) > .topbar { flex: 0 0 auto; }
 .dashboard-home-card { min-height: 84px; }
 .dashboard-avatar {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
-  width: 44px; height: 44px; border-radius: 50%; overflow: hidden;
+  width: 66px; height: 66px; border-radius: 0; overflow: hidden;
   border: 1px solid var(--line); background: var(--paper);
   color: var(--muted); font-weight: 800; font-size: 15px;
 }
@@ -3020,6 +3207,12 @@ body:has(> .research-centre-view:not([hidden])) > .topbar { flex: 0 0 auto; }
   color: var(--white); background: var(--green); border-color: var(--green); box-shadow: none;
 }
 .research-centre-view .button-primary:hover:not(:disabled) { background: var(--ink-soft); border-color: var(--ink-soft); }
+:root[data-theme="dark"] .research-centre-view .button-primary {
+  background: #244f43; color: #e2f5ee; border-color: #4b8c76;
+}
+:root[data-theme="dark"] .research-centre-view .button-primary:hover:not(:disabled) {
+  background: #2c6253; border-color: var(--green);
+}
 
 /* ---------- Welcome screen Research Centre button ---------- */
 

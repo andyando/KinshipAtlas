@@ -27,10 +27,61 @@ function lifeEventHarness() {
   vm.runInContext(constants.slice(0, constants.indexOf('  const countryFlagAliases'))
     + read('03-gedcom-primitives.js') + read('05-gedcom-parse.js')
     + editor.slice(editor.indexOf('  const lifeEventTypes = ['), editor.indexOf('  const lifeEventFields'))
+    + editor.slice(editor.indexOf('  function eventMediaLines('), editor.indexOf('  // Each "2 SOUR" citation'))
+    + editor.slice(editor.indexOf('  async function saveMarriage('), editor.indexOf('  function lifeEventBlockEnd('))
     + editor.slice(editor.indexOf('  function lifeEventBlockEnd('), editor.indexOf('  async function saveLifeEvent('))
+    + editor.slice(editor.indexOf('  async function saveLifeEvent('), editor.indexOf('  // ---------- Research journal editors'))
     + editor.slice(editor.indexOf('  function convertLifeEventBlock('), editor.indexOf('  function applyLifeEventConfig('))
     + editor.slice(editor.indexOf('  function lifeEventInputError('), editor.indexOf('  async function uploadLifeEventMedia(')), context);
   return context;
+}
+
+for (const [type, deleting] of [['MARR', false], ['MARR', true], ['DIV', false], ['DIV', true]]) {
+  test(`individual ${type} ${deleting ? 'deletion' : 'editing'} preserves shared family events, sources and media`, async () => {
+    const api = lifeEventHarness();
+    const target = [
+      `1 ${type}`, '2 DATE BET 1890 AND 1899', '2 PLAC Example town',
+      '2 SOUR @S1@', '3 PAGE Example page', '2 OBJE @O1@'
+    ].join('\r\n');
+    const text = [
+      '0 HEAD', '0 @I1@ INDI', '1 NAME Alex /Example/', '1 SEX M',
+      '1 BIRT', '2 DATE 1850', `1 ${type}`, '2 DATE 1880', target, '1 FAMS @F1@',
+      '0 @I2@ INDI', '1 NAME Robin /Example/', '1 SEX F', '1 FAMS @F1@',
+      '0 @F1@ FAM', '1 HUSB @I1@', '1 WIFE @I2@', `1 ${type}`, '2 DATE 1881',
+      '0 @S1@ SOUR', '1 TITL Example register',
+      '0 @O1@ OBJE', '1 FILE example.pdf', '0 TRLR'
+    ].join('\r\n');
+    const tree = api.parseGedcom(text);
+    const event = tree.people.get('I1').events.find((entry) => entry.place === 'Example town');
+    const config = api.lifeEventConfigFor(event);
+    const field = (value = '') => ({ value });
+    const fields = {
+      type: field(type), date: field('1895'), place: field(event.place), desc: field(''),
+      custom: field(''), spouse: field(''), newGiven: field(''), newSurname: field(''), marriageType: field(''),
+      error: { hidden: true, textContent: '' }, dialog: { close() {} }
+    };
+    api.lifeEventFields = () => fields;
+    api.state = {
+      ...tree,
+      pendingLifeEvent: {
+        personId: 'I1', ordinal: event.ordinal, familyId: null, config, originalConfig: config,
+        original: { date: event.date, place: event.place, desc: '', custom: '', notable: false }
+      }
+    };
+    api.collectLifeEventCitations = () => ({ lines: [], newSources: [], changed: false });
+    api.commitNewSources = () => {};
+    api.refreshAfterGedcomMutation = () => {};
+    api.activityEvent = () => {};
+    api.sourcesChangedText = () => '';
+    api.showToast = () => {};
+    const before = api.serializeGedcomRecords(tree.gedcomRecords);
+    assert.equal(await api.saveLifeEvent(deleting), true, fields.error.textContent);
+    const editedTarget = target.replace('2 DATE BET 1890 AND 1899', '2 DATE 1895');
+    assert.equal(api.serializeGedcomRecords(tree.gedcomRecords), deleting
+      ? before.replace(`${target}\r\n`, '') : before.replace(target, editedTarget),
+    'only the selected individual event block is changed');
+    assert.equal(fields.error.hidden, true, 'no hidden spouse fields are required');
+  });
 }
 
 test('religion selections round-trip in their own event, ignoring nested citation RELI values', () => {

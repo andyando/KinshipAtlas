@@ -12,7 +12,6 @@ class Element {
     this.attributes = {};
     this.listeners = {};
     this.style = {};
-    // Timeline buttons keep their glyph/title in data attributes.
     this.dataset = {};
     this.className = '';
     this.textContent = '';
@@ -43,8 +42,8 @@ function find(node, predicate) {
 const hasClass = (name) => (node) => node.className.split(' ').includes(name);
 const text = (node) => node.textContent + node.children.map(text).join('');
 
-function mapFixture({ clustered = false, primary = true } = {}) {
-  const people = ['P', 'D', 'F', 'M', 'B', 'O', 'U'].map((id, index) => ({
+function mapFixture({ clustered = false, primary = true, people: customPeople } = {}) {
+  const people = customPeople || ['P', 'D', 'F', 'M', 'B', 'O', 'U'].map((id, index) => ({
     id, name: `Example ${id}`,
     events: id === 'U' ? [] : [{ type: 'BIRT', date: '1900', lat: 0, lon: clustered ? 0 : (index - 2) * 40 }]
   }));
@@ -66,6 +65,8 @@ function mapFixture({ clustered = false, primary = true } = {}) {
     return [key, icon];
   }));
   const icon = icons.bloodline;
+  const timers = new Map();
+  let nextTimer = 0;
   const context = vm.createContext({
     window: {
       addEventListener() {},
@@ -80,6 +81,8 @@ function mapFixture({ clustered = false, primary = true } = {}) {
       createTextNode: (value) => { const node = new Element('#text'); node.textContent = value; return node; }
     },
     requestAnimationFrame: () => 1,
+    setInterval: (callback) => { timers.set(++nextTimer, callback); return nextTimer; },
+    clearInterval: (id) => timers.delete(id),
     performance: { now: () => 0 }
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'map.js'), 'utf8'), context);
@@ -93,6 +96,8 @@ function mapFixture({ clustered = false, primary = true } = {}) {
   const toggles = find(container, (node) => node.attributes.role === 'switch');
   return {
     map, container, stats, icon, icons,
+    tick: () => { for (const callback of [...timers.values()]) callback(); },
+    timerCount: () => timers.size,
     toggles: Object.fromEntries(['bloodline', 'maternal', 'paternal', 'descendants'].map((key, index) => [key, toggles[index]])),
     setGroups: (value) => { groups = value; },
     setDirectory: (ids) => { directory = people.filter((person) => ids.includes(person.id)); },
@@ -126,6 +131,88 @@ test('map renders each lineage, preserves descendant precedence and labels the l
   const popup = find(fixture.container, hasClass('map-popup'))[0];
   assert.equal(popup.hidden, false);
   assert.ok(text(popup).includes("Father's side"));
+});
+
+test('timeline uses lifespan years, not the mapped event date, and All years restores unknown lifespans', () => {
+  const people = [
+    { id: 'A', name: 'Alex Example', events: [{ type: 'BIRT', date: '1800' }, { type: 'DEAT', date: '1850' }, { type: 'RESI', date: '1830', lat: 0, lon: 0 }] },
+    { id: 'B', name: 'Blair Example', events: [{ type: 'BIRT', date: '1800', lat: 0, lon: 0 }] },
+    { id: 'C', name: 'Casey Example', events: [{ type: 'BIRT', date: '1800' }, { type: 'DEAT', date: '1910', lat: 0, lon: 0 }] },
+    { id: 'D', name: 'Devon Example', events: [{ type: 'RESI', date: '1820', lat: 0, lon: 0 }] },
+    { id: 'E', name: 'Ellis Example', events: [{ type: 'BIRT', date: '1900', lat: 0, lon: 0 }] },
+    { id: 'U', name: 'Unplaced Example', events: [{ type: 'BIRT', date: '1800' }, { type: 'DEAT', date: '1850' }] }
+  ];
+  const fixture = mapFixture({ people });
+  const range = find(fixture.container, hasClass('map-timeline-range'))[0];
+  const reset = find(fixture.container, hasClass('map-timeline-reset'))[0];
+  const ids = () => fixture.markers().flatMap((marker) => marker.pinsRef.map((pin) => pin.person.id)).sort();
+  assert.deepEqual(ids(), ['A', 'B', 'C', 'D', 'E']);
+  assert.equal(range.min, '1800');
+  assert.equal(range.max, '2000');
+  const atYear = (year, expected) => {
+    range.value = String(year);
+    range.listeners.input();
+    assert.deepEqual(ids(), expected, `year ${year}`);
+    assert.equal(reset.attributes['aria-pressed'], 'false');
+    assert.equal(fixture.stats.at(-1).placed, expected.length);
+  };
+  atYear(1799, []);
+  atYear(1800, ['A', 'B', 'C']);
+  assert.equal(fixture.stats.at(-1).unplaced, 1);
+  atYear(1850, ['A', 'B', 'C']);
+  atYear(1851, ['B', 'C']);
+  assert.equal(fixture.stats.at(-1).unplaced, 0);
+  atYear(1899, ['B', 'C']);
+  atYear(1900, ['C', 'E']);
+  atYear(1910, ['C', 'E']);
+  atYear(1911, ['E']);
+  atYear(2000, []);
+  reset.listeners.click();
+  assert.deepEqual(ids(), ['A', 'B', 'C', 'D', 'E']);
+  assert.equal(reset.attributes['aria-pressed'], 'true');
+  assert.equal(fixture.stats.at(-1).unplaced, 1);
+});
+
+test('all playback speeds activate lifespan filtering, switch rates, pause and reset without losing icons', () => {
+  const fixture = mapFixture({ people: [
+    { id: 'A', name: 'Alex Example', events: [{ type: 'BIRT', date: '1800', lat: 0, lon: 0 }, { type: 'DEAT', date: '1802' }] },
+    { id: 'B', name: 'Blair Example', events: [{ type: 'BIRT', date: '1810', lat: 0, lon: 0 }, { type: 'DEAT', date: '1812' }] }
+  ] });
+  const range = find(fixture.container, hasClass('map-timeline-range'))[0];
+  const reset = find(fixture.container, hasClass('map-timeline-reset'))[0];
+  for (const [mode, speed] of [['play', 1], ['forward', 2], ['fastForward', 4]]) {
+    reset.listeners.click();
+    const button = find(fixture.container, hasClass(`map-timeline-${mode}`))[0];
+    button.listeners.click();
+    assert.equal(Number(range.value), 1799 + speed);
+    assert.equal(reset.attributes['aria-pressed'], 'false');
+    assert.equal(button.attributes['aria-pressed'], 'true');
+    assert.equal(button.attributes['aria-label'], 'Pause the timeline');
+    assert.equal(find(button, hasClass('map-timeline-icon')).length, 1);
+    fixture.tick();
+    assert.equal(Number(range.value), 1799 + 2 * speed);
+    assert.equal(fixture.markers().length, mode === 'play' ? 1 : 0);
+    button.listeners.click();
+    assert.equal(fixture.timerCount(), 0);
+    assert.equal(button.attributes['aria-pressed'], 'false');
+    assert.ok(button.attributes['aria-label'].includes(`${speed}×`));
+  }
+  reset.listeners.click();
+  const play = find(fixture.container, hasClass('map-timeline-play'))[0];
+  const forward = find(fixture.container, hasClass('map-timeline-forward'))[0];
+  play.listeners.click();
+  forward.listeners.click();
+  assert.equal(fixture.timerCount(), 1);
+  assert.equal(range.value, '1802');
+  range.value = '1811';
+  range.listeners.input();
+  assert.equal(fixture.timerCount(), 0, 'manual scrubbing pauses playback');
+  play.listeners.click();
+  assert.equal(range.value, '1812');
+  assert.equal(fixture.timerCount(), 0, 'playback stops at the last lifespan year');
+  reset.listeners.click();
+  assert.equal(fixture.markers()[0].pinsRef.length, 2);
+  assert.equal(reset.attributes['aria-pressed'], 'true');
 });
 
 test('four labelled icon switches are stacked in order and all start off', () => {

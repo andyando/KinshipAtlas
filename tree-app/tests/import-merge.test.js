@@ -118,8 +118,10 @@ test('birth-year review ignores About/Abt. but preserves partial and conflicting
     const plan = api.planGedcomImport(importFixture([['P1', 'Agnes /Example/', date]]));
     assert.equal(plan.reviews.length, 1, date);
     assert.equal(plan.reviews[0].matches[0].existingId, 'I1');
-    assert.equal(plan.unresolved, 1);
-    assert.equal(plan.anchors.size, 0);
+    // A possible match is now linked automatically, so nothing is left unresolved.
+    assert.equal(plan.reviews[0].autoLinked, true, date);
+    assert.equal(plan.unresolved, 0);
+    assert.equal(plan.anchors.get('P1'), 'I1', 'the possible match is treated as the same person');
     assert.equal(plan.incoming.people.get('P1').events[0].date, date);
   }
   const full = importer(importFixture([['I1', 'Agnes /Example/', '6 MAY 1807']]));
@@ -142,8 +144,10 @@ test('fuzzy first names and surnames suggest only same-year candidates with both
   ]));
   assert.deepEqual(Array.from(plan.reviews, (review) => [review.incomingId, review.matches[0].existingId]),
     [['P1', 'I1'], ['P2', 'I2']]);
-  assert.equal(plan.exactAnchors.size, 0);
-  assert.equal(plan.importIds.size, 0);
+  // Possible matches are treated as the same person, not imported again.
+  assert.equal(plan.anchors.get('P1'), 'I1');
+  assert.equal(plan.anchors.get('P2'), 'I2');
+  assert.equal(plan.importIds.size, 0, 'possible matches are never re-imported as new people');
 });
 
 const reviewTree = importFixture([
@@ -154,32 +158,27 @@ const reviewFile = importFixture([
   ['P3', 'Taylor /Sample/', '1870']
 ], ['0 @F1@ FAM', '1 HUSB @P1@', '1 WIFE @P2@', '0 @F2@ FAM', '1 HUSB @P2@', '1 CHIL @P3@']);
 
-test('review blocks application; linking reuses the chosen person and preserves family pointers without optional merges', () => {
+test('a possible match is treated as the same person and links its relatives', () => {
   const api = importer(reviewTree);
   const plan = api.planGedcomImport(reviewFile);
-  const before = api.serializeGedcomRecords(api.state.gedcomRecords);
-  assert.equal(plan.importIds.size, 0, 'unresolved people cannot bridge relatives into the tree');
-  assert.throws(() => api.applyGedcomImport(plan), /Review every possible match/);
-  assert.equal(api.serializeGedcomRecords(api.state.gedcomRecords), before);
-  plan.reviewChoices.set('P2', 'match:I2');
-  api.resolveGedcomImportReviews(plan);
-  assert.deepEqual(Array.from(plan.importIds), ['P3']);
+  // P2 is a possible match: it is linked to I2 automatically, never imported again.
+  assert.equal(plan.anchors.get('P2'), 'I2');
+  assert.equal(plan.unresolved, 0, 'nothing is left awaiting a choice');
+  assert.deepEqual(Array.from(plan.importIds), ['P3'], 'only the genuinely new relative is imported');
   const result = api.applyGedcomImport(plan);
   assert.equal(result.people, 1);
   const saved = api.serializeGedcomRecords(api.state.gedcomRecords);
   const parsed = api.parseGedcom(saved);
   assert.equal(parsed.people.size, 3);
-  assert.equal([...parsed.families.values()][0].husbandId, 'I2');
+  assert.equal([...parsed.families.values()][0].husbandId, 'I2', 'the family points at the existing person');
   assert.equal(parsed.people.get('I2').events[0].date, '1842');
   assert.doesNotMatch(saved, /Extra note|1 NAME Adolf/);
   assert.match(saved, /Kept note/);
 });
 
-test('reviewed links merge extra details only when explicitly selected and keep conflicting existing dates', () => {
+test('a linked possible match offers its extra details as an optional merge', () => {
   const api = importer(reviewTree);
   const plan = api.planGedcomImport(reviewFile);
-  plan.reviewChoices.set('P2', 'match:I2');
-  api.resolveGedcomImportReviews(plan);
   assert.ok(plan.merges.find((merge) => merge.incomingId === 'P2').conflicts.length);
   const result = api.applyGedcomImport(plan, new Set(['P2']));
   assert.equal(result.mergedPeople, 1);
@@ -189,42 +188,45 @@ test('reviewed links merge extra details only when explicitly selected and keep 
   assert.ok(lines.includes('1 NOTE Extra note'));
 });
 
-test('separate and skip choices recompute related imports without dangling references', () => {
-  for (const choice of ['new', 'skip']) {
-    const api = importer(reviewTree);
-    const plan = api.planGedcomImport(reviewFile);
-    plan.reviewChoices.set('P2', choice);
-    api.resolveGedcomImportReviews(plan);
-    assert.equal(plan.unresolved, 0);
-    const result = api.applyGedcomImport(plan);
-    assert.equal(result.people, choice === 'new' ? 2 : 0);
-    const parsed = api.parseGedcom(api.serializeGedcomRecords(api.state.gedcomRecords));
-    for (const family of parsed.families.values()) {
-      for (const id of [family.husbandId, family.wifeId, ...family.childIds].filter(Boolean)) {
-        assert.ok(parsed.people.has(id), 'every family pointer resolves');
-      }
+test('deselecting a new person removes them and keeps family pointers resolvable', () => {
+  const api = importer(reviewTree);
+  const plan = api.planGedcomImport(reviewFile);
+  assert.deepEqual(Array.from(plan.importIds), ['P3']);
+  // Deselect the only new person: nothing is imported and no dangling pointers appear.
+  plan.selectedImport = new Set();
+  api.resolveGedcomImportReviews(plan);
+  assert.equal(plan.importIds.size, 0);
+  assert.equal(plan.unresolved, 0);
+  const result = api.applyGedcomImport(plan);
+  assert.equal(result.people, 0);
+  const parsed = api.parseGedcom(api.serializeGedcomRecords(api.state.gedcomRecords));
+  for (const family of parsed.families.values()) {
+    for (const id of [family.husbandId, family.wifeId, ...family.childIds].filter(Boolean)) {
+      assert.ok(parsed.people.has(id), 'every family pointer resolves');
     }
   }
 });
 
-test('ambiguous exact matches require choosing one valid existing record', () => {
+test('an ambiguous match (two identical candidates) is skipped rather than guessed', () => {
   const api = importer(importFixture([['I1', 'Dana /Example/', '1840'], ['I2', 'Dana /Example/', '1840']]));
   const plan = api.planGedcomImport(importFixture([['P1', 'Dana /Example/', '1840']]));
+  // Two equally good existing records: there is no safe single answer, so the
+  // person is neither linked nor imported as a duplicate.
   assert.equal(plan.anchors.size, 0);
   assert.equal(plan.reviews[0].matches.length, 2);
-  plan.reviewChoices.set('P1', 'match:missing');
-  assert.throws(() => api.resolveGedcomImportReviews(plan), /valid matching person/);
-  plan.reviewChoices.set('P1', 'match:I2');
-  api.resolveGedcomImportReviews(plan);
-  assert.equal(plan.anchors.get('P1'), 'I2');
+  assert.equal(plan.reviews[0].ambiguous, true);
+  assert.equal(plan.importIds.size, 0);
+  assert.equal(plan.unresolved, 0, 'ambiguity never blocks the import');
 });
 
-test('identical available names with a missing first name or surname are reviewed, not silently duplicated', () => {
+test('identical available names with a missing first name or surname are treated as a match, not duplicated', () => {
   const api = importer(importFixture([['I1', 'Agnes', '1807'], ['I2', '/Example/', '1842']]));
   const plan = api.planGedcomImport(importFixture([['P1', 'Agnes', 'Abt. 1807'], ['P2', '/Example/', '1842']]));
   assert.equal(plan.reviews.length, 2);
-  assert.equal(plan.candidates.size, 0);
-  assert.equal(plan.anchors.size, 0);
+  assert.equal(plan.candidates.size, 0, 'neither person is imported as new');
+  assert.equal(plan.anchors.get('P1'), 'I1');
+  assert.equal(plan.anchors.get('P2'), 'I2');
+  assert.equal(plan.unresolved, 0);
 });
 
 test('import merges preserve a conflicting recorded religion rather than adding a second RELI value', () => {

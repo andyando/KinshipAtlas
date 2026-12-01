@@ -28,6 +28,8 @@
   const mergePointer = (value) => (String(value || '').trim().match(/^@([^@#][^@]*)@$/) || [])[1] || '';
 
   // Splits lines[start..end) into blocks at one GEDCOM level; each block keeps its line range so sub-blocks can be found.
+  // OBJE blocks are never offered as merge candidates: media in an imported file
+  // points at files on another machine and cannot resolve in this tree.
   function gedcomBlocks(lines, start, end, level) {
     const blocks = [];
     for (let index = start; index < end; index += 1) {
@@ -38,7 +40,7 @@
         blocks.at(-1).end = index + 1;
       }
     }
-    return blocks;
+    return blocks.filter((block) => block.tag !== 'OBJE');
   }
   const mergeChildren = (block) => gedcomBlocks(block.lines, block.start + 1, block.end, block.level + 1);
 
@@ -200,16 +202,50 @@
     return boundedEditDistance(a, b, budget) <= budget;
   }
 
+/**
+ * Removes GEDCOM media from a record before it is written into this tree.
+ * An imported chat/export unavoidably references files on the OTHER machine, so
+ * every OBJE block (embedded or pointer form) is dropped rather than leaving the
+ * record with attachments that can never resolve. A family record's MARR/DIV
+ * media is dropped the same way.
+ */
+function stripGedcomMediaLines(lines) {
+  const output = [];
+  let skipAbove = Infinity;
+  for (const line of lines) {
+    const match = line.match(/^(\d+)\s+(\S+)(?:\s+(.*))?$/);
+    if (!match) { if (skipAbove === Infinity) output.push(line); continue; }
+    const level = Number(match[1]);
+    const tag = match[2].toUpperCase();
+    if (level > skipAbove) continue;
+    skipAbove = Infinity;
+    // Drop the whole OBJE block: its FILE/FORM/TITL/_PRIM children too.
+    if (tag === 'OBJE') { skipAbove = level; continue; }
+    output.push(line);
+  }
+  return output;
+}
+
   // Works out which people in an import file are new and connected to the open tree, without changing anything.
   function planGedcomImport(text) {
     const incoming = parseGedcom(text);
     const existingByKey = new Map();
     const existingByYear = new Map();
+    // Name-only index, used to catch the same person recorded with a different
+    // birth date: same first name and surname, different year. Those are never
+    // imported silently — they go to a review list instead.
+    const existingByName = new Map();
     for (const person of state.people.values()) {
       const key = importMatchKey(person);
       if (key) {
         if (!existingByKey.has(key)) existingByKey.set(key, []);
         existingByKey.get(key).push(person.id);
+      }
+      const parts = importNameParts(person);
+      if (parts[0] && parts[1]) {
+        const nameKey = parts.join('|');
+        if (!existingByName.has(nameKey)) existingByName.set(nameKey, []);
+        existingByName.get(nameKey).push(person);
       }
       const year = importBirthYear(person);
       if (!year) continue;
@@ -219,6 +255,8 @@
     const exactAnchors = new Map();
     const candidates = new Set();
     const reviews = [];
+    // Same name, different birth date (or a date one side lacks): the user decides.
+    const nameReviews = [];
     let noBirthDate = 0;
     for (const person of incoming.people.values()) {
       const year = importBirthYear(person);
@@ -229,6 +267,23 @@
         continue;
       }
       const names = importNameParts(person);
+      const nameKey = names.join('|');
+      const sameName = names[0] && names[1] ? (existingByName.get(nameKey) || []) : [];
+      const sameNameDifferentDate = sameName.filter((existing) => importBirthYear(existing) !== year);
+      if (sameNameDifferentDate.length) {
+        // The same name already exists under a different birth date. This may be
+        // the same person mis-dated, or a genuinely different person (a sibling
+        // named for a dead child is common). Only the user can tell.
+        nameReviews.push({
+          incomingId: person.id,
+          matches: sameNameDifferentDate.map((existing) => ({
+            existingId: existing.id,
+            existingYear: importBirthYear(existing),
+            incomingYear: year
+          }))
+        });
+        continue;
+      }
       const matches = (existingByYear.get(year) || [])
         .filter((entry) => exact.includes(entry.person.id)
           || names.some(Boolean) && names.every((name, index) => name === entry.names[index])
@@ -240,11 +295,23 @@
               : 'Available name details and birth year agree, but the name is incomplete. Check other evidence.'
             : 'Similar or sounds-like first name and surname, with the same birth year.'
         }));
-      if (matches.length) reviews.push({ incomingId: person.id, matches });
-      else candidates.add(person.id);
+      if (matches.length) {
+        // A possible match is treated as the same person: link it to the existing
+        // record and let the merge list offer any extra details. It is never
+        // imported as a duplicate, and it no longer blocks the import behind a
+        // per-person review. When the evidence points at more than one existing
+        // record there is no safe single answer, so the person is skipped rather
+        // than guessed into the first candidate.
+        if (matches.length === 1) {
+          exactAnchors.set(person.id, matches[0].existingId);
+          reviews.push({ incomingId: person.id, matches, autoLinked: true });
+        } else {
+          reviews.push({ incomingId: person.id, matches, autoLinked: true, ambiguous: true });
+        }
+      } else candidates.add(person.id);
     }
     return resolveGedcomImportReviews({
-      incoming, exactAnchors, candidates, reviews, reviewChoices: new Map(), mergeCache: new Map(),
+      incoming, exactAnchors, candidates, reviews, nameReviews, reviewChoices: new Map(), mergeCache: new Map(),
       noBirthDate, total: incoming.people.size
     });
   }
@@ -256,6 +323,8 @@
     let unresolved = 0;
     let skipped = 0;
     for (const review of plan.reviews) {
+      // Auto-linked possible matches already point at an existing person.
+      if (review.autoLinked) continue;
       const choice = plan.reviewChoices.get(review.incomingId);
       if (!choice) { unresolved += 1; continue; }
       if (choice === 'new') candidates.add(review.incomingId);
@@ -263,6 +332,19 @@
       else if (choice.startsWith('match:') && review.matches.some((match) => match.existingId === choice.slice(6))
         && state.people.has(choice.slice(6))) anchors.set(review.incomingId, choice.slice(6));
       else throw new Error('An import review choice no longer identifies a valid matching person.');
+    }
+    // Same-name review: the person is not imported until the user chooses. 'new'
+    // adds them as a separate person, 'skip' leaves them out, and 'match:<id>'
+    // links them to one of the existing people sharing that name.
+    const nameReviews = Array.isArray(plan.nameReviews) ? plan.nameReviews : [];
+    for (const review of nameReviews) {
+      const choice = plan.reviewChoices.get(review.incomingId);
+      if (!choice) { unresolved += 1; continue; }
+      if (choice === 'new') candidates.add(review.incomingId);
+      else if (choice === 'skip') skipped += 1;
+      else if (choice.startsWith('match:') && review.matches.some((match) => match.existingId === choice.slice(6))
+        && state.people.has(choice.slice(6))) anchors.set(review.incomingId, choice.slice(6));
+      else throw new Error('A same-name review choice no longer identifies a valid matching person.');
     }
     const neighbours = new Map();
     for (const family of incoming.families.values()) {
@@ -292,9 +374,24 @@
       const additions = plan.mergeCache.get(key);
       if (additions.blocks.length || additions.fills.length) merges.push({ incomingId, existingId, ...additions });
     }
+    // The user's selection is honoured here: people they unticked are not written
+    // and are not counted. plan.allImportIds keeps the full imported set so the
+    // list can be re-selected after a deselect (ImportIds itself is the filter).
+    // `instanceof Set` is not used: a Set created in another realm (a vm context,
+    // a test harness) is not an instance of this realm's Set, which silently
+    // ignored the selection.
+    const listLike = (value) => value && typeof value.has === 'function' && typeof value[Symbol.iterator] === 'function';
+    const selected = listLike(plan.selectedImport) ? plan.selectedImport : null;
+    const fullSet = new Set(selected ? (plan.allImportIds || importIds) : importIds);
+    if (selected) {
+      for (const id of [...importIds]) if (!selected.has(id)) importIds.delete(id);
+      for (const id of selected) if (!importIds.has(id) && candidates.has(id)) importIds.add(id);
+    }
     Object.assign(plan, {
       anchors, importIds, merges, unresolved, skipped, alreadyInTree: anchors.size,
-      newPeople: candidates.size, unconnected: candidates.size - importIds.size
+      newPeople: candidates.size, unconnected: candidates.size - importIds.size,
+      importCount: importIds.size,
+      allImportIds: fullSet
     });
     return plan;
   }
@@ -396,7 +493,7 @@
     const personRecords = [];
     for (const id of importIds) {
       const record = incomingRecords.get(id);
-      if (record) personRecords.push({ xref: personMap.get(id), tag: 'INDI', lines: remapLines(record.lines, personMap.get(id)) });
+      if (record) personRecords.push({ xref: personMap.get(id), tag: 'INDI', lines: stripGedcomMediaLines(remapLines(record.lines, personMap.get(id))) });
     }
     const familyRecords = [];
     const backLinks = [];
@@ -405,7 +502,7 @@
       if (!targetId || mergedFamilies.some((entry) => entry.family === family)) continue;
       const record = incomingRecords.get(family.id);
       if (!record) continue;
-      familyRecords.push({ xref: targetId, tag: 'FAM', lines: remapLines(record.lines, targetId) });
+      familyRecords.push({ xref: targetId, tag: 'FAM', lines: stripGedcomMediaLines(remapLines(record.lines, targetId)) });
       for (const [role, ids] of [['FAMS', [family.husbandId, family.wifeId]], ['FAMC', family.childIds]]) {
         for (const id of ids) if (anchors.has(id)) backLinks.push({ personId: anchors.get(id), line: `1 ${role} @${targetId}@` });
       }
@@ -1731,7 +1828,7 @@
   // Settings > Theme submenu.
   const themeStorageKey = 'kinship-atlas:theme';
   const themeColorMeta = () => document.querySelector('meta[name="color-scheme"]');
-  const knownThemes = ['heritage', 'dark', 'parchment', 'forest', 'royal'];
+  const knownThemes = ['heritage', 'dark', 'parchment', 'forest', 'royal', 'pink'];
   const darkThemes = new Set(['dark']);
 
   function applyTheme(theme, { remember = true } = {}) {
