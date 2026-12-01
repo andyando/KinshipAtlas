@@ -60,7 +60,7 @@ class MediaListHost {
     const built = spawnSync(compiler, ['/nologo', '/target:exe', '/main:MediaListHost', `/out:${executable}`,
       '/reference:System.Windows.Forms.dll', path.join(appDir, 'launcher', 'KinshipAtlas.cs'), harness], { encoding: 'utf8' });
     assert.equal(built.status, 0, `${built.stdout}\n${built.stderr}`);
-    hosts.push(['launcher', (port) => [executable, [String(port), media]]]);
+    hosts.push(['launcher', (port) => [executable, [String(port), media + path.sep + '.' + path.sep]]]);
   }
   for (const [name, command] of hosts) {
     await t.test(name, async () => {

@@ -1410,10 +1410,11 @@ static class KinshipAtlasLauncher
     {
         var entries = new List<MediaEntry>();
         if (!Directory.Exists(mediaDir)) return entries;
-        foreach (string file in Directory.GetFiles(mediaDir, "*", SearchOption.AllDirectories))
+        string root = Path.GetFullPath(mediaDir).TrimEnd('\\') + "\\";
+        foreach (string file in Directory.GetFiles(root, "*", SearchOption.AllDirectories))
         {
             if (!IsMediaExtension(file)) continue;
-            string relative = file.Substring(Path.GetFullPath(mediaDir).TrimEnd('\\').Length).TrimStart('\\');
+            string relative = file.Substring(root.Length);
             entries.Add(new MediaEntry
             {
                 Relative = relative,

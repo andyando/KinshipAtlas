@@ -12,6 +12,7 @@ window.KINSHIP_VERSION = {
       changes: [
         'The Research Centre Workspace and Person Record now share the same editable Research Journal and Hypotheses. Changes made in either view appear in both.',
         'Existing Workspace notes are preserved as labelled journal entries, without inventing a research date. Failed saves keep the previous notes and show an error.',
+        'Fixed Windows media paths being shortened incorrectly when the application folder uses a Windows short-name alias or dot segments.',
         'Includes updated Windows and Linux installers that preserve selections, defaults, GEDCOMs and media when updating an existing application folder.'
       ]
     },

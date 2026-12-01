@@ -79,7 +79,7 @@ test('quiet buttons are readable on the light Research Centre page', () => {
   assert.match(css, /\.button-quiet\s*\{\s*color: var\(--green\)/, 'quiet buttons use the accent on light pages');
   assert.match(css, /\.topbar \.button-quiet\s*\{[^}]*color: #d7e3dd/, 'the dark top bar keeps its pale label');
   // The Research Centre must not use the quiet style at all: it is a light page.
-  const page = slice("const researchStorageKey =", 'loadResearchCentre();\n');
+  const page = slice("const researchStorageKey =", 'function syncResearchCentreControls()');
   assert.ok(!page.includes('button-quiet'), 'no quiet buttons inside the Research Centre');
 });
 
