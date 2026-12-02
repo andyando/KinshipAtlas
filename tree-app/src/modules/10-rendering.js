@@ -1413,10 +1413,26 @@
   }
 
   // Marriages live in FAM records, so they are gathered from the person's spouse families.
+  let personFamilyIndex = new Map();
+  let indexedFamilyMap = null;
+
+  function familiesForPerson(person) {
+    if (indexedFamilyMap !== state.families) {
+      personFamilyIndex = new Map();
+      for (const family of state.families.values()) {
+        for (const id of new Set([family.husbandId, family.wifeId].filter(Boolean))) {
+          if (!personFamilyIndex.has(id)) personFamilyIndex.set(id, []);
+          personFamilyIndex.get(id).push(family);
+        }
+      }
+      indexedFamilyMap = state.families;
+    }
+    return personFamilyIndex.get(person.id) || [];
+  }
+
   function marriageEventsFor(person) {
     const result = [];
-    for (const family of state.families.values()) {
-      if (family.husbandId !== person.id && family.wifeId !== person.id) continue;
+    for (const family of familiesForPerson(person)) {
       const spouseId = family.husbandId === person.id ? family.wifeId : family.husbandId;
       const spouse = spouseId && state.people.has(spouseId) ? personName(spouseId) : '';
       for (const familyEvent of [family.marriage, family.divorce]) {
@@ -2609,7 +2625,7 @@
         button.className = 'journal-mini-button';
         button.textContent = text;
         button.addEventListener('click', () => {
-          conflictStatusSet(conflict.id, status);
+          if (!conflictStatusSet(conflict.id, status)) return;
           renderDetails();
           showToast(status === 'resolved' ? 'Conflict marked resolved.' : 'Conflict ignored.');
         });

@@ -164,6 +164,7 @@ function journalMigrateWorkspaceNotes(personId, notes) {
     record.workspaceNotesMigrated = false;
     return false;
   }
+  if (typeof researchIntelligenceResearchChanged === 'function') researchIntelligenceResearchChanged(personId);
   return true;
 }
 
@@ -186,6 +187,7 @@ function journalSaveEntry(personId, entry) {
   if (index >= 0) record.journal[index] = normalized;
   else record.journal.push(normalized);
   if (!researchJournalSave()) { record.journal = previous; return null; }
+  if (typeof researchIntelligenceResearchChanged === 'function') researchIntelligenceResearchChanged(personId);
   if (typeof activityResearch === 'function') {
     activityResearch(index >= 0 ? 'journal-updated' : 'journal-added', personId, normalized.title || normalized.type);
   }
@@ -201,6 +203,7 @@ function journalDeleteEntry(personId, entryId) {
   record.journal = record.journal.filter((item) => item.id !== entryId);
   if (record.journal.length === before) return false;
   if (!researchJournalSave()) { record.journal = previous; return false; }
+  if (typeof researchIntelligenceResearchChanged === 'function') researchIntelligenceResearchChanged(personId);
   if (typeof activityResearch === 'function' && removed) {
     activityResearch('journal-deleted', personId, removed.title || removed.type);
   }
@@ -236,6 +239,7 @@ function hypothesisSave(personId, hypothesis) {
   if (index >= 0) record.hypotheses[index] = normalized;
   else record.hypotheses.push(normalized);
   if (!researchJournalSave()) { record.hypotheses = previousHypotheses; return null; }
+  if (typeof researchIntelligenceResearchChanged === 'function') researchIntelligenceResearchChanged(personId);
   if (typeof activityResearch === 'function') {
     // A status change is its own milestone; otherwise it is an add or an update.
     let type = index >= 0 ? 'hypothesis-updated' : 'hypothesis-added';
@@ -256,6 +260,7 @@ function hypothesisDelete(personId, id) {
   record.hypotheses = record.hypotheses.filter((item) => item.id !== id);
   if (record.hypotheses.length === before) return false;
   if (!researchJournalSave()) { record.hypotheses = previous; return false; }
+  if (typeof researchIntelligenceResearchChanged === 'function') researchIntelligenceResearchChanged(personId);
   if (typeof activityResearch === 'function') activityResearch('hypothesis-updated', personId, 'Hypothesis removed');
   return true;
 }

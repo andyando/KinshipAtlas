@@ -157,6 +157,14 @@ test('Person Record and Workspace share journal edits, deletion, hypotheses and 
   assert.equal(await workspace.getByText('New shared Workspace note', { exact: true }).count(), 1);
   assert.equal(await workspace.getByText('Edited from Person Record', { exact: true }).count(), 0);
   assert.equal(await workspace.getByText('Hypothesis edited from Person Record', { exact: true }).count(), 1);
+  await page.getByRole('tab', { name: 'Dashboard', exact: true }).click();
+  assert.equal(await page.getByRole('heading', { name: 'Analytics diagnostics', exact: true }).count(), 0);
+  await page.evaluate(() => { window.KINSHIP_ANALYTICS_DEBUG = true; });
+  await page.getByRole('tab', { name: 'Dashboard', exact: true }).click();
+  assert.equal(await page.getByRole('heading', { name: 'Analytics diagnostics', exact: true }).count(), 1);
+  assert.ok((await workspace.textContent()).includes('Cache entries:'));
+  assert.ok((await workspace.textContent()).includes('Average analysis time:'));
+  await page.evaluate(() => { window.KINSHIP_ANALYTICS_DEBUG = false; });
   assert.equal(gedcomSaves, 0, 'research notes never write GEDCOM facts');
   assert.deepEqual(errors, []);
 });
@@ -749,21 +757,16 @@ test('Welcome selection, Maintenance media tools and Research Centre navigation'
   await chooser.setFiles({ name: 'related.ged', mimeType: 'text/plain', buffer: Buffer.from(related) });
   await page.waitForSelector('#importGedcomDialog[open]');
   assert.equal(await page.locator('#importGedcomFile').textContent(), 'related.ged');
-  assert.equal(await page.locator('[data-import-review]').count(), 3);
-  assert.equal(await page.locator('#confirmGedcomImport').isDisabled(), true);
-  assert.equal(savedGedcom.length, 0);
-  await page.locator('[data-import-review="P2"]').selectOption('match:I1');
-  await page.locator('[data-merge-id="P2"]').check();
-  await page.locator('[data-import-review="P4"]').selectOption('new');
-  assert.equal(await page.locator('[data-merge-id="P2"]').isChecked(), true, 'review changes keep the optional merge selection');
-  assert.equal(await page.locator('#confirmGedcomImport').isDisabled(), true);
-  await page.locator('[data-import-review="P5"]').selectOption('skip');
+  assert.equal(await page.locator('[data-import-review]').count(), 0, 'same-year possible matches are auto-linked by the current importer');
   assert.equal(await page.locator('#confirmGedcomImport').isDisabled(), false);
+  assert.equal(savedGedcom.length, 0);
+  await page.locator('[data-merge-id="P2"]').check();
+  assert.equal(await page.locator('[data-merge-id="P2"]').isChecked(), true, 'auto-linked matches still offer an explicit optional merge');
   await Promise.all([
     page.waitForResponse((response) => new URL(response.url()).pathname === '/api/gedcom-save'),
     page.locator('#confirmGedcomImport').click()
   ]);
-  assert.equal((savedGedcom.at(-1).match(/^0 @[^@]+@ INDI/gm) || []).length, 4);
+  assert.equal((savedGedcom.at(-1).match(/^0 @[^@]+@ INDI/gm) || []).length, 3, 'only the genuinely new relative is imported; possible matches are not duplicated');
   assert.match(savedGedcom.at(-1), /Reviewed extra detail/);
   assert.doesNotMatch(savedGedcom.at(-1), /About 1850/);
 

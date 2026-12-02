@@ -49,6 +49,61 @@ let researchDrill = { typeId: '', shown: 0 };
 let researchWorkspaceId = '';
 let researchCache = { token: '', value: null };
 
+// ---- Research queue: findings -------------------------------------------------
+// A finding (conflict, gap, recommendation) can be pushed into the person's
+// research record so it appears on their board. Deduplicated on
+// personId + findingType + findingId, so clicking twice adds nothing.
+function researchQueueFindingKey(finding) {
+  return `${finding.personId}|${finding.findingType}|${finding.findingId}`;
+}
+
+function researchIsFindingQueued(finding) {
+  if (!finding) return false;
+  const record = researchRecord(finding.personId);
+  if (!record) return false;
+  const key = researchQueueFindingKey(finding);
+  return (record.queuedFindings || []).some((entry) => researchQueueFindingKey(entry) === key);
+}
+
+function researchQueueFinding(finding) {
+  if (!finding || !finding.personId) return false;
+  let record = researchRecord(finding.personId);
+  if (!record) record = researchAddToBacklog(finding.personId);
+  if (!record) return false;
+  if (researchIsFindingQueued(finding)) return false;
+  const confidence = typeof researchConfidenceFor === 'function' ? researchConfidenceFor(finding.personId) : null;
+  record.queuedFindings = [...(record.queuedFindings || []), {
+    personId: finding.personId,
+    personName: finding.personName || '',
+    findingType: finding.findingType,
+    findingId: finding.findingId,
+    severity: finding.severity || '',
+    confidenceScore: confidence ? confidence.score : 0,
+    country: finding.country || '',
+    createdDate: new Date().toISOString()
+  }].slice(-500);
+  researchLog(record, `Added to research queue: ${finding.label || finding.title || finding.findingType}.`);
+  if (typeof activityResearch === 'function') activityResearch('task-added', finding.personId, finding.label || finding.title || finding.findingType);
+  saveResearchCentre();
+  researchInvalidate();
+  if (typeof researchSummaryInvalidate === 'function') researchSummaryInvalidate('queue-change');
+  return true;
+}
+
+function researchUnqueueFinding(finding) {
+  if (!finding) return false;
+  const record = researchRecord(finding.personId);
+  if (!record) return false;
+  const key = researchQueueFindingKey(finding);
+  const before = (record.queuedFindings || []).length;
+  record.queuedFindings = (record.queuedFindings || []).filter((entry) => researchQueueFindingKey(entry) !== key);
+  if (record.queuedFindings.length === before) return false;
+  saveResearchCentre();
+  researchInvalidate();
+  if (typeof researchSummaryInvalidate === 'function') researchSummaryInvalidate('queue-change');
+  return true;
+}
+
 function researchBlankRecord(personId) {
   return {
     personId, addedDate: new Date().toISOString(), updatedDate: new Date().toISOString(),
@@ -56,7 +111,10 @@ function researchBlankRecord(personId) {
     notes: '', strategy: '', brickWall: false, researchTasks: [], activity: [],
     // Suggestion ids the researcher dismissed (the dismiss-all action). Kept so a
     // dismissed suggestion does not reappear on the next render.
-    ignoredSuggestions: []
+    ignoredSuggestions: [],
+    // Research findings pushed into the queue from the intelligence panels.
+    // Deduplicated by personId + findingType + findingId.
+    queuedFindings: []
   };
 }
 
@@ -99,6 +157,21 @@ function researchNormalizeRecord(raw) {
     .map((entry) => ({ date: typeof entry.date === 'string' ? entry.date : '', text: String(entry.text) }));
   record.ignoredSuggestions = (Array.isArray(raw.ignoredSuggestions) ? raw.ignoredSuggestions : [])
     .filter((id) => typeof id === 'string');
+  // Queued findings survive a reload; anything malformed is dropped rather than
+  // rendered. Bounded so a long-lived record cannot grow without limit.
+  record.queuedFindings = (Array.isArray(raw.queuedFindings) ? raw.queuedFindings : [])
+    .filter((entry) => entry && typeof entry === 'object' && entry.personId && entry.findingId && entry.findingType)
+    .slice(-500)
+    .map((entry) => ({
+      personId: String(entry.personId),
+      personName: String(entry.personName || ''),
+      findingType: String(entry.findingType),
+      findingId: String(entry.findingId),
+      severity: String(entry.severity || ''),
+      confidenceScore: Number(entry.confidenceScore) || 0,
+      country: String(entry.country || ''),
+      createdDate: typeof entry.createdDate === 'string' ? entry.createdDate : ''
+    }));
   return record;
 }
 
@@ -148,6 +221,7 @@ function loadResearchCentre() {
     if (Number.isFinite(priority)) researchPriorityOverrides.set(String(id).toLowerCase(), priority);
   }
   researchLoaded = true;
+  if (typeof researchIntelligenceSourcesChanged === 'function') researchIntelligenceSourcesChanged(researchSourcePreferencesSignature());
   let migratedNotes = false;
   let migrationFailed = false;
   for (const record of researchRecords.values()) {
@@ -166,6 +240,7 @@ function loadResearchCentre() {
 }
 
 function saveResearchCentre() {
+  if (typeof researchIntelligenceSourcesChanged === 'function') researchIntelligenceSourcesChanged(researchSourcePreferencesSignature());
   let saved = null;
   try { saved = readSelection(researchStorageKey); } catch { saved = null; }
   const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? { ...saved.trees } : {};
@@ -405,6 +480,11 @@ function researchOpportunityPeople(typeId, limit = Infinity) {
 
 // The catalogue the page works with: the data file, then any sources the
 // researcher added, with saved priority overrides applied.
+function researchSourcePreferencesSignature() {
+  return JSON.stringify([researchCustomSources, [...researchDisabledSources].sort(),
+    [...researchPriorityOverrides].sort(([left], [right]) => left.localeCompare(right))]);
+}
+
 function researchSources() {
   const base = researchSourceCatalogue().map((source) => ({
     ...source,
@@ -1237,6 +1317,7 @@ function researchStatisticsSection(analysis) {
 // ---------- Opportunities (drill-down) ----------
 
 function renderResearchOpportunities(container) {
+  container.append(researchIntelligencePanels());
   const analysis = researchAnalysis();
   if (researchDrill.typeId) {
     const type = researchOpportunityTypes.find((entry) => entry.id === researchDrill.typeId);
@@ -2226,27 +2307,66 @@ function notableEventThumbnail(row) {
 // The research-intelligence panels: conflicting facts, timeline gaps and
 // recommendations, each with a count and a drill-down list of the people affected.
 // All three read the shared analytics cache; nothing is recomputed per panel.
+let researchIntelligenceDrill = '';
+let researchIntelligenceShown = 50;
+let researchIntelligenceClosed = false;
+
 function researchIntelligencePanels() {
   const fragment = document.createDocumentFragment();
   if (typeof researchIntelligenceSummary !== 'function') return fragment;
 
   const groups = [
-    { key: 'conflicts', title: 'Conflicting Facts', note: 'Contradictory values recorded for the same fact.', rows: () => [...state.people.values()].map(conflictsFor).filter((list) => list.length).map((list) => list[0]) },
-    { key: 'gaps', title: 'Timeline Gaps', note: `More than ${defaultGapThresholdYears} years between recorded events.`, rows: () => [...state.people.values()].flatMap((person) => gapsFor(person).slice(0, 1)) },
-    { key: 'recommendations', title: 'Research Recommendations', note: 'Suggested research from country movement and recorded events.', rows: () => [...state.people.values()].flatMap((person) => recommendationsFor(person).slice(0, 1)) }
+    { key: 'conflicts', title: 'Conflicting Facts', note: 'Potentially contradictory values; review the source evidence before drawing conclusions.', rows: () => researchIntelligenceRows('conflicts', { includeClosed: researchIntelligenceDrill === 'conflicts' && researchIntelligenceClosed }) },
+    { key: 'gaps', title: 'Timeline Gaps', note: `More than ${researchGapThreshold()} years between recorded life events. Approximate date ranges are respected.`, rows: () => researchIntelligenceRows('gaps') },
+    { key: 'recommendations', title: 'Research Recommendations', note: 'Suggestions from recorded events, gaps, citations, journals and open hypotheses. No searches run automatically.', rows: () => researchIntelligenceRows('recommendations') }
   ];
 
   for (const group of groups) {
+    if (researchIntelligenceDrill && researchIntelligenceDrill !== group.key) continue;
     const rows = group.rows();
     const section = researchSection(`${group.title}${rows.length ? ` (${rows.length.toLocaleString()})` : ''}`, group.note);
+    section.dataset.intelligenceCategory = group.key;
+    if (group.key === 'gaps') {
+      const label = document.createElement('label');
+      label.textContent = 'Gap threshold (years) ';
+      const input = document.createElement('input');
+      input.type = 'number'; input.min = '1'; input.max = '200'; input.step = '1';
+      input.value = String(researchGapThreshold());
+      input.setAttribute('aria-label', 'Timeline gap threshold in years');
+      input.addEventListener('change', () => {
+        if (!researchGapThresholdSet(Number(input.value))) { input.value = String(researchGapThreshold()); return; }
+        renderResearchCentre();
+      });
+      label.append(input); section.append(label);
+    }
+    const action = (label, handler) => {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'button button-secondary';
+      button.textContent = label; button.addEventListener('click', handler);
+      return button;
+    };
+    if (researchIntelligenceDrill) {
+      section.append(action('All intelligence opportunities', () => { researchIntelligenceDrill = ''; renderResearchCentre(); }));
+      if (group.key === 'conflicts') {
+        const label = document.createElement('label');
+        const toggle = document.createElement('input');
+        toggle.type = 'checkbox'; toggle.checked = researchIntelligenceClosed;
+        toggle.addEventListener('change', () => { researchIntelligenceClosed = toggle.checked; renderResearchCentre(); });
+        label.append(toggle, document.createTextNode(' Include resolved and ignored conflicts'));
+        section.append(label);
+      }
+    }
     if (!rows.length) {
       section.append(researchEmptyState('Nothing to review', 'No ' + group.title.toLocaleLowerCase() + ' found in this tree.'));
+      if (!researchIntelligenceDrill && group.key === 'conflicts') section.append(action('Review Conflicting Facts', () => {
+        researchIntelligenceDrill = 'conflicts'; researchIntelligenceShown = 50; renderResearchCentre();
+      }));
       fragment.append(section);
       continue;
     }
     const list = document.createElement('ul');
     list.className = 'research-intel-list';
-    for (const row of rows.slice(0, 25)) {
+    for (const row of rows.slice(0, researchIntelligenceDrill ? researchIntelligenceShown : 25)) {
       const item = document.createElement('li');
       item.className = 'research-intel-item';
       const who = document.createElement('button');
@@ -2260,16 +2380,65 @@ function researchIntelligencePanels() {
       else if (group.key === 'gaps') detail.textContent = `${row.years} year gap: ${row.from.year} → ${row.to.year} · try ${row.suggestions.slice(0, 3).join(', ')}`;
       else detail.textContent = `${row.title} — ${row.reason}`;
       item.append(who, detail);
+      if (researchIntelligenceDrill && group.key === 'gaps') {
+        const context = document.createElement('p');
+        context.textContent = `Start event: ${row.from.label} (${row.from.year}) ${row.from.place || ''} · End event: ${row.to.label} (${row.to.year}) ${row.to.place || ''} · Suggested missing records: ${row.suggestions.join(', ')}`;
+        item.append(context);
+      }
+      if (researchIntelligenceDrill && group.key === 'recommendations') {
+        const records = document.createElement('p');
+        records.textContent = `Suggested record types: ${row.recordTypes.join(', ')}`;
+        const sources = document.createElement('p');
+        sources.append(document.createTextNode('Suggested sources: '));
+        if (!row.suggestedSources.length) sources.append(document.createTextNode('Use existing notes and citations, or consult the source library.'));
+        for (const [index, source] of row.suggestedSources.entries()) {
+          if (index) sources.append(document.createTextNode(', '));
+          const link = document.createElement('a');
+          link.textContent = source.name;
+          if (/^https?:\/\//i.test(source.url)) {
+            link.href = source.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+          }
+          sources.append(link);
+        }
+        item.append(records, sources);
+      }
+      if (researchIntelligenceDrill && group.key === 'conflicts') {
+        for (const value of row.values) {
+          const evidence = document.createElement('p');
+          evidence.textContent = `${value.value} · Sources: ${value.sources.length ? value.sources.map((id) => `${id}: ${state.sources.get(id)?.title || 'Untitled source'}`).join('; ') : 'No cited sources'} · Events: ${value.events.map((event) => `${event.type} ${event.date || 'Undated'} ${event.place || ''}${event.familyId ? ` [${event.familyId}]` : ''}`).join('; ')}`;
+          item.append(evidence);
+        }
+        const status = document.createElement('select');
+        status.setAttribute('aria-label', `Conflict status for ${row.personName}: ${row.label}`);
+        for (const value of conflictStatuses) status.append(new Option(value[0].toUpperCase() + value.slice(1), value));
+        status.value = row.status;
+        status.addEventListener('change', () => {
+          if (!conflictStatusSet(row.id, status.value)) { status.value = row.status; return; }
+          renderDetails();
+          renderResearchCentre();
+        });
+        item.append(status);
+      }
       list.append(item);
     }
-    if (rows.length > 25) {
-      const more = document.createElement('li');
-      more.className = 'research-intel-more';
-      more.textContent = `…and ${(rows.length - 25).toLocaleString()} more`;
-      list.append(more);
-    }
     section.append(list);
+    if (!researchIntelligenceDrill) section.append(action(`Review ${group.title}`, () => {
+      researchIntelligenceDrill = group.key; researchIntelligenceShown = 50; renderResearchCentre();
+    }));
+    else if (rows.length > researchIntelligenceShown) section.append(action('Show 50 more findings', () => {
+      researchIntelligenceShown += 50; renderResearchCentre();
+    }));
     fragment.append(section);
+  }
+  if (window.KINSHIP_ANALYTICS_DEBUG === true) {
+    const diagnostics = researchSection('Analytics diagnostics', 'Developer-only cache metrics; enable with window.KINSHIP_ANALYTICS_DEBUG = true.');
+    const stats = analyticsStatsSnapshot();
+    const metrics = document.createElement('p');
+    metrics.className = 'research-intel-detail';
+    const summaryStats = researchSummaryCacheSnapshot();
+    metrics.textContent = `Cache entries: ${stats.entries} · Cache hits: ${stats.hits} · Cache misses: ${stats.misses} · Rebuild count: ${stats.rebuilds} · Average analysis time: ${stats.averageMs} ms · Last invalidation: ${stats.lastInvalidation || 'None'} · Summary builds: ${summaryStats.builds} · People summarised: ${summaryStats.personBuilds}`;
+    diagnostics.append(metrics);
+    fragment.append(diagnostics);
   }
   return fragment;
 }

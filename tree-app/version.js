@@ -7,6 +7,18 @@
 window.KINSHIP_VERSION = {
   releases: [
     {
+      version: '1.31.0',
+      date: '2026-12-02',
+      changes: [
+        'Partial GEDCOM imports now preserve links to existing parents and grandparents whose INDI records are omitted from the import file, without creating duplicate people.',
+        'Research analytics now shares indexed family events, source indexes and a bounded per-person cache. Normal cache hits do not rescan events; editing one person rebuilds only affected entries. Developer cache diagnostics can be enabled with window.KINSHIP_ANALYTICS_DEBUG = true.',
+        'Conflicting Facts now compares exact dates and related events without flagging successive jobs or separate marriages. Review the values, cited sources and events, and save or reopen each finding as open, investigating, resolved or ignored.',
+        'Timeline Gaps now has a saved per-tree threshold, initially 15 years. It respects approximate date ranges and recorded deaths, and shows the surrounding events and suggested missing records.',
+        'Research Recommendations now uses recorded journeys, occupations, military events, timeline gaps, source coverage, Research Journal and open Hypotheses. Recommendations explain their reason and suggest record types and configured source-library entries without changing Research Score or Queue Score or running searches automatically.',
+        'Research Centre finding lists and counts now share one cached summary. Person and journal edits update affected profiles, shared family edits refresh both spouses, and queue edits do not rescan the tree.'
+      ]
+    },
+    {
       version: '1.30.4',
       date: '2026-12-02',
       changes: [

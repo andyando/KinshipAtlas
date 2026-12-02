@@ -244,3 +244,59 @@ test('import merges preserve a conflicting Travel departure rather than adding a
   assert.equal(additions.conflicts.length, 1);
   assert.deepEqual([additions.conflicts[0].existing, additions.conflicts[0].incoming], ['Existing port', 'Incoming port']);
 });
+
+for (const [label, role, spouse, descendants] of [
+  ['existing father only', 'HUSB', true, false],
+  ['existing mother only', 'WIFE', true, false],
+  ['existing grandparent only', 'HUSB', false, true],
+  ['HUSB-only family', 'HUSB', false, false],
+  ['WIFE-only family with descendants', 'WIFE', false, true]
+]) {
+  test(`implicit family anchors support ${label} without creating or merging the omitted person`, () => {
+    const api = importer(importFixture([['I1862', 'Existing /Example/', '1800']]));
+    const people = [['C1', 'Child /Example/', '1840']];
+    const family = ['0 @F1@ FAM', `1 ${role} @I1862@`, '1 CHIL @C1@'];
+    if (spouse) {
+      people.push(['P1', 'Other /Example/', '1810']);
+      family.push(`1 ${role === 'HUSB' ? 'WIFE' : 'HUSB'} @P1@`);
+    }
+    if (descendants) {
+      people.push(['C2', 'Grandchild /Example/', '1870']);
+      family.push('0 @F2@ FAM', '1 HUSB @C1@', '1 CHIL @C2@');
+    }
+    const original = api.state.gedcomRecords.find((record) => record.xref === 'I1862').lines.filter((line) => !/^1 FAM/.test(line));
+    const plan = api.planGedcomImport(importFixture(people, family));
+    assert.equal(plan.incoming.people.has('I1862'), false);
+    assert.equal(plan.anchors.get('I1862'), 'I1862');
+    assert.equal(plan.importIds.size, people.length);
+    assert.equal(plan.unconnected, 0);
+    assert.equal(plan.merges.length, 0, 'a traversal-only anchor never offers a merge');
+    const result = api.applyGedcomImport(plan);
+    assert.equal(result.people, people.length);
+    assert.equal(result.mergedPeople, 0);
+    const parsed = api.parseGedcom(api.serializeGedcomRecords(api.state.gedcomRecords));
+    assert.equal(parsed.people.size, people.length + 1);
+    assert.equal([...parsed.people.values()].filter((person) => person.name === 'Existing Example').length, 1);
+    assert.deepEqual(Array.from(parsed.gedcomRecords.find((record) => record.xref === 'I1862').lines.filter((line) => !/^1 FAM/.test(line))), Array.from(original));
+    assert.ok([...parsed.families.values()].some((entry) => entry[role === 'HUSB' ? 'husbandId' : 'wifeId'] === 'I1862'));
+    for (const entry of parsed.families.values()) {
+      for (const id of [entry.husbandId, entry.wifeId, ...entry.childIds].filter(Boolean)) assert.ok(parsed.people.has(id), `family pointer ${id} resolves`);
+    }
+  });
+}
+
+test('implicit anchors never create absent references or treat an explicitly imported ID collision as an anchor', () => {
+  const api = importer(importFixture([['I1862', 'Existing /Example/', '1800']]));
+  for (const people of [
+    [['C1', 'Child /Example/', '1840']],
+    [['I1862', 'Different /Person/', '1810'], ['C1', 'Child /Example/', '1840']]
+  ]) {
+    const id = people.length === 1 ? 'UNKNOWN' : 'I1862';
+    const plan = api.planGedcomImport(importFixture(people, ['0 @F1@ FAM', `1 HUSB @${id}@`, '1 CHIL @C1@']));
+    assert.equal(plan.anchors.size, 0);
+    assert.equal(plan.importIds.size, 0);
+    const before = api.serializeGedcomRecords(api.state.gedcomRecords);
+    api.applyGedcomImport(plan);
+    assert.equal(api.serializeGedcomRecords(api.state.gedcomRecords), before);
+  }
+});

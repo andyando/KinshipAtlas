@@ -1,6 +1,6 @@
 {
   "eol": "lf",
-  "totalLines": 23355,
+  "totalLines": 24372,
   "orderRulesComment": "Order matters: app.js is assembled in this sequence. build-app.js refuses to build when a rule below is broken, and refuses to build at all when a module file exists that is not listed here. Add new modules explicitly, in the right place.",
   "orderRules": [
     {
@@ -109,161 +109,168 @@
     {
       "file": "10-rendering.js",
       "from": 2322,
-      "to": 7453,
-      "lines": 5132,
+      "to": 7469,
+      "lines": 5148,
       "name": "Rendering (tree, roster, details, media library, reports)"
     },
     {
       "file": "11-editors.js",
-      "from": 7454,
-      "to": 9177,
+      "from": 7470,
+      "to": 9193,
       "lines": 1724,
       "name": "Editors and dialogs (person, life events, relationships, deletion)"
     },
     {
       "file": "12-directory.js",
-      "from": 9178,
-      "to": 10119,
+      "from": 9194,
+      "to": 10135,
       "lines": 942,
       "name": "Directory, duplicate finder and birth-country suggestions"
     },
     {
       "file": "13-import.js",
-      "from": 10120,
-      "to": 12793,
-      "lines": 2674,
+      "from": 10136,
+      "to": 12958,
+      "lines": 2823,
       "name": "GEDCOM import, merging and saving"
     },
     {
       "file": "14-map-print.js",
-      "from": 12794,
-      "to": 13852,
-      "lines": 1059,
+      "from": 12959,
+      "to": 14039,
+      "lines": 1081,
       "name": "Map, print, defaults, about/help and startup wiring"
     },
     {
       "file": "15-media-organise.js",
-      "from": 13853,
-      "to": 14576,
+      "from": 14040,
+      "to": 14763,
       "lines": 724,
       "name": "Media folder organisation (person folders, archive, GEDCOM rewrite)"
     },
     {
       "file": "16-duplicate-media.js",
-      "from": 14577,
-      "to": 15142,
+      "from": 14764,
+      "to": 15329,
       "lines": 566,
       "name": "Duplicate media files (exact copies, archive or delete)"
     },
     {
       "file": "17-orphan-records.js",
-      "from": 15143,
-      "to": 15404,
+      "from": 15330,
+      "to": 15591,
       "lines": 262,
       "name": "Orphan records (people with no family links)"
     },
     {
       "file": "19-tree-maintenance.js",
-      "from": 15405,
-      "to": 16016,
+      "from": 15592,
+      "to": 16203,
       "lines": 612,
       "name": "Tree Maintenance (dashboard: data quality, media, repair, optimisation, statistics)"
     },
     {
       "file": "20-media-validation.js",
-      "from": 16017,
-      "to": 16490,
+      "from": 16204,
+      "to": 16677,
       "lines": 474,
       "name": "Media validation (missing files, invalid paths, broken links)"
     },
     {
       "file": "21-attachment-preview.js",
-      "from": 16491,
-      "to": 16740,
+      "from": 16678,
+      "to": 16927,
       "lines": 250,
       "name": "Attachment preview (text, safe HTML, external documents)"
     },
     {
       "file": "22-smart-match.js",
-      "from": 16741,
-      "to": 16869,
+      "from": 16928,
+      "to": 17056,
       "lines": 129,
       "name": "Smart file matching (suggest a person for an unlinked file)"
     },
     {
       "file": "22-favourites.js",
-      "from": 16870,
-      "to": 17308,
+      "from": 17057,
+      "to": 17495,
       "lines": 439,
       "name": "Favourites (bookmarked people and the Favourites page)"
     },
     {
       "file": "22b-activity.js",
       "name": "Recent GEDCOM activity (bounded change log for the Welcome dashboard)",
-      "from": 17309,
-      "to": 17546,
+      "from": 17496,
+      "to": 17733,
       "lines": 238
     },
     {
       "file": "23-research-core.js",
-      "from": 17547,
-      "to": 18138,
+      "from": 17734,
+      "to": 18325,
       "lines": 592,
       "name": "Research Centre core (research/queue scores, opportunities, source URL rules)"
     },
     {
       "file": "23b-research-journal.js",
       "name": "Research journal and hypotheses (per-person notes and theories, persisted per GEDCOM)",
-      "from": 18139,
-      "to": 18413,
-      "lines": 275
+      "from": 18326,
+      "to": 18605,
+      "lines": 280
     },
     {
       "file": "23c-analytics.js",
       "name": "Research analytics engine (cached per-person fact analysis for conflicts, gaps, recommendations)",
-      "from": 18414,
-      "to": 18644,
-      "lines": 231
+      "from": 18606,
+      "to": 18899,
+      "lines": 294
     },
     {
       "file": "23d-research-intelligence.js",
       "name": "Research intelligence (conflict, timeline-gap and recommendation detection over the analytics cache)",
-      "from": 18645,
-      "to": 18877,
-      "lines": 233
+      "from": 18900,
+      "to": 19657,
+      "lines": 758
+    },
+    {
+      "file": "23e-research-preferences.js",
+      "name": "Research Centre preferences (tab, quick filter, gap sort, status scope; persisted per GEDCOM)",
+      "from": 19658,
+      "to": 19725,
+      "lines": 68
     },
     {
       "file": "24-research-centre.js",
-      "from": 18878,
-      "to": 21807,
-      "lines": 2930,
+      "from": 19726,
+      "to": 22824,
+      "lines": 3099,
       "name": "Research Centre page (dashboard, opportunities, backlog, board, sources, workspace)"
     },
     {
       "file": "25-media-classification.js",
-      "from": 21808,
-      "to": 21986,
+      "from": 22825,
+      "to": 23003,
       "lines": 179,
       "name": "25-media-classification.js"
     },
     {
       "file": "26-media-classification-tool.js",
-      "from": 21987,
-      "to": 22406,
+      "from": 23004,
+      "to": 23423,
       "lines": 420,
       "name": "26-media-classification-tool.js"
     },
     {
       "file": "27-administration.js",
-      "from": 22407,
-      "to": 22876,
+      "from": 23424,
+      "to": 23893,
       "lines": 470,
       "name": "27-administration.js"
     },
     {
       "file": "18-historical-gazetteer.js",
-      "from": 22877,
-      "to": 23355,
+      "from": 23894,
+      "to": 24372,
       "lines": 479,
       "name": "Historical gazetteer (offline historic place resolution, UI and admin tools; closes the app IIFE)"
     }

@@ -226,8 +226,138 @@ function stripGedcomMediaLines(lines) {
   return output;
 }
 
-  // Works out which people in an import file are new and connected to the open tree, without changing anything.
-  function planGedcomImport(text) {
+  // Signature of a family: the referenced people, so the same family can be found
+  // again after its roles have been swapped.
+  function importFamilySignature(family) {
+    return [family.husbandId, family.wifeId].filter(Boolean).sort().join('|')
+      || [...new Set(family.childIds)].filter(Boolean).sort().join('|');
+  }
+
+  // 1 January of the birth year, used only to measure plausible parent ages.
+  function importPersonYear(person) {
+    if (!person) return 0;
+    const year = importBirthYear(person);
+    if (!year) return 0;
+    return Date.UTC(year, 0, 1);
+  }
+
+  const YEAR_MS = 31557600000;
+  const CENTURY_SHIFTS = [-200, -100, 100, 200];
+
+  /**
+   * Suggests, per incoming person, a century correction (1870 rather than 70) only
+   * when at least two independent references agree on the same offset. One
+   * reference is never enough: that would happily re-date a genuinely young person.
+   */
+  function deriveCenturyOffsets(incoming) {
+    const votes = new Map();
+    const cast = (personId, offset) => {
+      if (!incoming.people.has(personId)) return;
+      if (!votes.has(personId)) votes.set(personId, new Map());
+      const counts = votes.get(personId);
+      counts.set(offset, (counts.get(offset) || 0) + 1);
+    };
+    const yearOf = (id) => {
+      const person = incoming.people.get(id) || state.people.get(id);
+      const base = importPersonYear(person);
+      return base ? base + (votes.has(id) && votes.get(id).size ? 0 : 0) : 0;
+    };
+    for (const family of incoming.families.values()) {
+      const parents = [...new Set([family.husbandId, family.wifeId].filter(Boolean))];
+      for (const parentId of parents) {
+        const parentYear = yearOf(parentId);
+        if (!parentYear) continue;
+        for (const childId of family.childIds) {
+          const childYear = yearOf(childId);
+          if (!childYear) continue;
+          for (const offset of CENTURY_SHIFTS) {
+            const shiftedParent = parentYear + offset * YEAR_MS;
+            if (shiftedParent <= childYear - 12 * YEAR_MS && shiftedParent >= childYear - 70 * YEAR_MS) cast(parentId, offset);
+            const shiftedChild = childYear + offset * YEAR_MS;
+            if (shiftedChild >= parentYear + 12 * YEAR_MS && shiftedChild <= parentYear + 70 * YEAR_MS) cast(childId, offset);
+          }
+        }
+      }
+      // Two spouses born in the same decade corroborate each other.
+      if (parents.length === 2) {
+        const a = yearOf(parents[0]);
+        const b = yearOf(parents[1]);
+        if (a && b) for (const offset of CENTURY_SHIFTS) {
+          if (Math.abs(a + offset * YEAR_MS - b) <= 30 * YEAR_MS) {
+            cast(parents[0], offset);
+            cast(parents[1], offset);
+          }
+        }
+      }
+    }
+    const result = new Map();
+    for (const [personId, counts] of votes) {
+      const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+      const [offset, count] = ranked[0];
+      if (count >= 2 && (!ranked[1] || ranked[1][1] < count)) result.set(personId, offset);
+    }
+    return result;
+  }
+
+  // Families where the WIFE is more than ten years OLDER than the HUSBAND-as-written.
+  // Returned so the reader can confirm a possible HUSB/WIFE swap instead of
+  // having it applied silently.
+  function inspectGenderRoles(incoming, offsets) {
+    const conflicts = [];
+    const seen = new Set();
+    for (const family of incoming.families.values()) {
+      const signature = importFamilySignature(family);
+      if (!family.husbandId || !family.wifeId || seen.has(signature)) continue;
+      seen.add(signature);
+      const husband = incoming.people.get(family.husbandId);
+      const wife = incoming.people.get(family.wifeId);
+      if (!husband || !wife) continue;
+      const husbandYear = importPersonYear(husband) + (offsets.get(family.husbandId) || 0) * YEAR_MS;
+      const wifeYear = importPersonYear(wife) + (offsets.get(family.wifeId) || 0) * YEAR_MS;
+      if (!husbandYear || !wifeYear || wifeYear - husbandYear < 10 * YEAR_MS) continue;
+      conflicts.push({
+        familyKey: signature,
+        husbandId: family.husbandId,
+        husbandName: husband.name || family.husbandId,
+        husbandSex: husband.sex || '',
+        wifeId: family.wifeId,
+        wifeName: wife.name || family.wifeId,
+        wifeSex: wife.sex || '',
+        gap: Math.round((wifeYear - husbandYear) / YEAR_MS),
+        reference: importRoleReference(family.husbandId, 'M') || importRoleReference(family.wifeId, 'F')
+      });
+    }
+    return { conflicts };
+  }
+
+  // A member of the same family already in this tree supplies the reference sex.
+  function importRoleReference(familyId, sex) {
+    const family = state.families ? state.families.get(familyId) : null;
+    if (!family) return '';
+    const person = state.people.get(sex === 'M' ? family.husbandId : family.wifeId);
+    return person ? (person.name || person.id) : '';
+  }
+
+  // Swaps HUSB/WIFE in the families the user accepted as recorded the wrong way round.
+  // The SEX tags travel with the people, so only the role pointers change.
+  function applyGenderSwap(incoming, offsets) {
+    for (const family of incoming.families.values()) {
+      const husband = incoming.people.get(family.husbandId);
+      const wife = incoming.people.get(family.wifeId);
+      if (!husband || !wife) continue;
+      const husbandYear = importPersonYear(husband) + (offsets.get(family.husbandId) || 0) * YEAR_MS;
+      const wifeYear = importPersonYear(wife) + (offsets.get(family.wifeId) || 0) * YEAR_MS;
+      if (!husbandYear || !wifeYear || wifeYear - husbandYear < 10 * YEAR_MS) continue;
+      family.husbandId = wife.id;
+      family.wifeId = husband.id;
+    }
+  }
+
+    // Works out which people in an import file are new and connected to the open tree, without changing anything.
+    // `wifeOverride` is one of '' (no claim), 'wife' (the user asserts the roles are correct)
+    // or 'husband' (the user asserts that the two spouses are recorded the wrong way round).
+    // GEDCOM export tools really do swap HUSB and WIFE, so the reader is asked rather than guessed.
+    function planGedcomImport(text, options) {
     const incoming = parseGedcom(text);
     const existingByKey = new Map();
     const existingByYear = new Map();
@@ -255,6 +385,25 @@ function stripGedcomMediaLines(lines) {
     const exactAnchors = new Map();
     const candidates = new Set();
     const reviews = [];
+    // People whose birth date is at least a generation away from the year they
+    // were actually born. GEDCOM dates can be missing a century (1864 written as
+    // 64), so such a record is not rejected outright: it only counts as evidence
+    // when EVERY match for that person carries the same offset. That consistency
+    // is what a dropped century digit looks like, and it is what keeps the person
+    // related to the tree instead of being stranded as "not related".
+    let centuryOffsets = deriveCenturyOffsets(incoming);
+    if (centuryOffsets.size) {
+      const reported = [...centuryOffsets].map(([id, offset]) => ({ personId: id, offset }));
+      const wifeCheck = inspectGenderRoles(incoming, centuryOffsets);
+      if (wifeCheck.conflicts.length && options?.wifeOverride !== 'wife' && options?.wifeOverride !== 'husband') {
+        return { requiresChoice: 'century-dates', centuryOffsets: reported, wifeConflicts: wifeCheck.conflicts };
+      }
+      // A reference date in the tree suggests the swap; an explicit user claim overrules it.
+      if (wifeCheck.conflicts.length && options?.wifeOverride !== 'wife') {
+        applyGenderSwap(incoming, centuryOffsets);
+        centuryOffsets = deriveCenturyOffsets(incoming);
+      }
+    }
     // Same name, different birth date (or a date one side lacks): the user decides.
     const nameReviews = [];
     let noBirthDate = 0;
@@ -483,7 +632,7 @@ function stripGedcomMediaLines(lines) {
       return newXref;
     }
     function remapPointer(target) {
-      if (incoming.people.has(target)) return mapPerson(target);
+      if (incoming.people.has(target) || anchors.has(target)) return mapPerson(target);
       if (incoming.families.has(target)) return familyMap.get(target) || '';
       return copyLinkedRecord(target);
     }

@@ -3734,10 +3734,26 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   }
 
   // Marriages live in FAM records, so they are gathered from the person's spouse families.
+  let personFamilyIndex = new Map();
+  let indexedFamilyMap = null;
+
+  function familiesForPerson(person) {
+    if (indexedFamilyMap !== state.families) {
+      personFamilyIndex = new Map();
+      for (const family of state.families.values()) {
+        for (const id of new Set([family.husbandId, family.wifeId].filter(Boolean))) {
+          if (!personFamilyIndex.has(id)) personFamilyIndex.set(id, []);
+          personFamilyIndex.get(id).push(family);
+        }
+      }
+      indexedFamilyMap = state.families;
+    }
+    return personFamilyIndex.get(person.id) || [];
+  }
+
   function marriageEventsFor(person) {
     const result = [];
-    for (const family of state.families.values()) {
-      if (family.husbandId !== person.id && family.wifeId !== person.id) continue;
+    for (const family of familiesForPerson(person)) {
       const spouseId = family.husbandId === person.id ? family.wifeId : family.husbandId;
       const spouse = spouseId && state.people.has(spouseId) ? personName(spouseId) : '';
       for (const familyEvent of [family.marriage, family.divorce]) {
@@ -4930,7 +4946,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         button.className = 'journal-mini-button';
         button.textContent = text;
         button.addEventListener('click', () => {
-          conflictStatusSet(conflict.id, status);
+          if (!conflictStatusSet(conflict.id, status)) return;
           renderDetails();
           showToast(status === 'resolved' ? 'Conflict marked resolved.' : 'Conflict ignored.');
         });
@@ -10345,8 +10361,138 @@ function stripGedcomMediaLines(lines) {
   return output;
 }
 
-  // Works out which people in an import file are new and connected to the open tree, without changing anything.
-  function planGedcomImport(text) {
+  // Signature of a family: the referenced people, so the same family can be found
+  // again after its roles have been swapped.
+  function importFamilySignature(family) {
+    return [family.husbandId, family.wifeId].filter(Boolean).sort().join('|')
+      || [...new Set(family.childIds)].filter(Boolean).sort().join('|');
+  }
+
+  // 1 January of the birth year, used only to measure plausible parent ages.
+  function importPersonYear(person) {
+    if (!person) return 0;
+    const year = importBirthYear(person);
+    if (!year) return 0;
+    return Date.UTC(year, 0, 1);
+  }
+
+  const YEAR_MS = 31557600000;
+  const CENTURY_SHIFTS = [-200, -100, 100, 200];
+
+  /**
+   * Suggests, per incoming person, a century correction (1870 rather than 70) only
+   * when at least two independent references agree on the same offset. One
+   * reference is never enough: that would happily re-date a genuinely young person.
+   */
+  function deriveCenturyOffsets(incoming) {
+    const votes = new Map();
+    const cast = (personId, offset) => {
+      if (!incoming.people.has(personId)) return;
+      if (!votes.has(personId)) votes.set(personId, new Map());
+      const counts = votes.get(personId);
+      counts.set(offset, (counts.get(offset) || 0) + 1);
+    };
+    const yearOf = (id) => {
+      const person = incoming.people.get(id) || state.people.get(id);
+      const base = importPersonYear(person);
+      return base ? base + (votes.has(id) && votes.get(id).size ? 0 : 0) : 0;
+    };
+    for (const family of incoming.families.values()) {
+      const parents = [...new Set([family.husbandId, family.wifeId].filter(Boolean))];
+      for (const parentId of parents) {
+        const parentYear = yearOf(parentId);
+        if (!parentYear) continue;
+        for (const childId of family.childIds) {
+          const childYear = yearOf(childId);
+          if (!childYear) continue;
+          for (const offset of CENTURY_SHIFTS) {
+            const shiftedParent = parentYear + offset * YEAR_MS;
+            if (shiftedParent <= childYear - 12 * YEAR_MS && shiftedParent >= childYear - 70 * YEAR_MS) cast(parentId, offset);
+            const shiftedChild = childYear + offset * YEAR_MS;
+            if (shiftedChild >= parentYear + 12 * YEAR_MS && shiftedChild <= parentYear + 70 * YEAR_MS) cast(childId, offset);
+          }
+        }
+      }
+      // Two spouses born in the same decade corroborate each other.
+      if (parents.length === 2) {
+        const a = yearOf(parents[0]);
+        const b = yearOf(parents[1]);
+        if (a && b) for (const offset of CENTURY_SHIFTS) {
+          if (Math.abs(a + offset * YEAR_MS - b) <= 30 * YEAR_MS) {
+            cast(parents[0], offset);
+            cast(parents[1], offset);
+          }
+        }
+      }
+    }
+    const result = new Map();
+    for (const [personId, counts] of votes) {
+      const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+      const [offset, count] = ranked[0];
+      if (count >= 2 && (!ranked[1] || ranked[1][1] < count)) result.set(personId, offset);
+    }
+    return result;
+  }
+
+  // Families where the WIFE is more than ten years OLDER than the HUSBAND-as-written.
+  // Returned so the reader can confirm a possible HUSB/WIFE swap instead of
+  // having it applied silently.
+  function inspectGenderRoles(incoming, offsets) {
+    const conflicts = [];
+    const seen = new Set();
+    for (const family of incoming.families.values()) {
+      const signature = importFamilySignature(family);
+      if (!family.husbandId || !family.wifeId || seen.has(signature)) continue;
+      seen.add(signature);
+      const husband = incoming.people.get(family.husbandId);
+      const wife = incoming.people.get(family.wifeId);
+      if (!husband || !wife) continue;
+      const husbandYear = importPersonYear(husband) + (offsets.get(family.husbandId) || 0) * YEAR_MS;
+      const wifeYear = importPersonYear(wife) + (offsets.get(family.wifeId) || 0) * YEAR_MS;
+      if (!husbandYear || !wifeYear || wifeYear - husbandYear < 10 * YEAR_MS) continue;
+      conflicts.push({
+        familyKey: signature,
+        husbandId: family.husbandId,
+        husbandName: husband.name || family.husbandId,
+        husbandSex: husband.sex || '',
+        wifeId: family.wifeId,
+        wifeName: wife.name || family.wifeId,
+        wifeSex: wife.sex || '',
+        gap: Math.round((wifeYear - husbandYear) / YEAR_MS),
+        reference: importRoleReference(family.husbandId, 'M') || importRoleReference(family.wifeId, 'F')
+      });
+    }
+    return { conflicts };
+  }
+
+  // A member of the same family already in this tree supplies the reference sex.
+  function importRoleReference(familyId, sex) {
+    const family = state.families ? state.families.get(familyId) : null;
+    if (!family) return '';
+    const person = state.people.get(sex === 'M' ? family.husbandId : family.wifeId);
+    return person ? (person.name || person.id) : '';
+  }
+
+  // Swaps HUSB/WIFE in the families the user accepted as recorded the wrong way round.
+  // The SEX tags travel with the people, so only the role pointers change.
+  function applyGenderSwap(incoming, offsets) {
+    for (const family of incoming.families.values()) {
+      const husband = incoming.people.get(family.husbandId);
+      const wife = incoming.people.get(family.wifeId);
+      if (!husband || !wife) continue;
+      const husbandYear = importPersonYear(husband) + (offsets.get(family.husbandId) || 0) * YEAR_MS;
+      const wifeYear = importPersonYear(wife) + (offsets.get(family.wifeId) || 0) * YEAR_MS;
+      if (!husbandYear || !wifeYear || wifeYear - husbandYear < 10 * YEAR_MS) continue;
+      family.husbandId = wife.id;
+      family.wifeId = husband.id;
+    }
+  }
+
+    // Works out which people in an import file are new and connected to the open tree, without changing anything.
+    // `wifeOverride` is one of '' (no claim), 'wife' (the user asserts the roles are correct)
+    // or 'husband' (the user asserts that the two spouses are recorded the wrong way round).
+    // GEDCOM export tools really do swap HUSB and WIFE, so the reader is asked rather than guessed.
+    function planGedcomImport(text, options) {
     const incoming = parseGedcom(text);
     const existingByKey = new Map();
     const existingByYear = new Map();
@@ -10374,6 +10520,25 @@ function stripGedcomMediaLines(lines) {
     const exactAnchors = new Map();
     const candidates = new Set();
     const reviews = [];
+    // People whose birth date is at least a generation away from the year they
+    // were actually born. GEDCOM dates can be missing a century (1864 written as
+    // 64), so such a record is not rejected outright: it only counts as evidence
+    // when EVERY match for that person carries the same offset. That consistency
+    // is what a dropped century digit looks like, and it is what keeps the person
+    // related to the tree instead of being stranded as "not related".
+    let centuryOffsets = deriveCenturyOffsets(incoming);
+    if (centuryOffsets.size) {
+      const reported = [...centuryOffsets].map(([id, offset]) => ({ personId: id, offset }));
+      const wifeCheck = inspectGenderRoles(incoming, centuryOffsets);
+      if (wifeCheck.conflicts.length && options?.wifeOverride !== 'wife' && options?.wifeOverride !== 'husband') {
+        return { requiresChoice: 'century-dates', centuryOffsets: reported, wifeConflicts: wifeCheck.conflicts };
+      }
+      // A reference date in the tree suggests the swap; an explicit user claim overrules it.
+      if (wifeCheck.conflicts.length && options?.wifeOverride !== 'wife') {
+        applyGenderSwap(incoming, centuryOffsets);
+        centuryOffsets = deriveCenturyOffsets(incoming);
+      }
+    }
     // Same name, different birth date (or a date one side lacks): the user decides.
     const nameReviews = [];
     let noBirthDate = 0;
@@ -10602,7 +10767,7 @@ function stripGedcomMediaLines(lines) {
       return newXref;
     }
     function remapPointer(target) {
-      if (incoming.people.has(target)) return mapPerson(target);
+      if (incoming.people.has(target) || anchors.has(target)) return mapPerson(target);
       if (incoming.families.has(target)) return familyMap.get(target) || '';
       return copyLinkedRecord(target);
     }
@@ -13501,18 +13666,31 @@ function stripGedcomMediaLines(lines) {
     return plan.merges.filter((merge) => ids.has(merge.incomingId));
   }
 
+  // Every same-name/different-date review is ambiguous, so the safe default is to
+  // leave the person out (Skip). Seeding the plan (not just the dropdown) keeps the
+  // counter, the confirm button and the eventual import in agreement with the UI.
+  // Returns how many reviews it had to fill in.
+  function seedGedcomNameReviewSkips(plan) {
+    const nameReviews = Array.isArray(plan?.nameReviews) ? plan.nameReviews : [];
+    if (!plan || !(plan.reviewChoices instanceof Map)) return 0;
+    let seeded = 0;
+    for (const review of nameReviews) {
+      if (!plan.reviewChoices.has(review.incomingId)) {
+        plan.reviewChoices.set(review.incomingId, 'skip');
+        seeded += 1;
+      }
+    }
+    return seeded;
+  }
+
   function renderGedcomImportReviews(plan) {
     // Same-name / different-date reviews come first: they need a decision before
     // anything can be imported.
     const nameReviews = Array.isArray(plan.nameReviews) ? plan.nameReviews : [];
     gedcomImport.nameReviewSection.hidden = !nameReviews.length;
-    // The visible default is "Skip", so the choice must exist in the plan too -
-    // otherwise the dialog would show Skip while still refusing to import.
-    for (const review of nameReviews) {
-      if (!plan.reviewChoices.has(review.incomingId)) plan.reviewChoices.set(review.incomingId, 'skip');
-    }
-    // Recompute so the seeded Skip choices are reflected in the import counts.
-    if (nameReviews.length && typeof resolveGedcomImportReviews === 'function') resolveGedcomImportReviews(plan);
+    // Default every review to Skip, then recompute so the counts and the confirm
+    // button reflect those choices rather than showing "N still need a choice".
+    if (seedGedcomNameReviewSkips(plan) && typeof resolveGedcomImportReviews === 'function') resolveGedcomImportReviews(plan);
     gedcomImport.nameReviews.replaceChildren(...nameReviews.map((review) => {
       const person = plan.incoming.people.get(review.incomingId);
       const row = document.createElement('li');
@@ -13525,13 +13703,14 @@ function stripGedcomMediaLines(lines) {
       select.dataset.importReview = person.id;
       select.setAttribute('aria-label', `Choose how to handle same-name person ${person.name}, file @${person.id}@`);
       select.add(new Option('Choose how to handle this person...', ''));
+      // Skip is listed before "Add as a new person" because it is the default.
+      select.add(new Option('Skip this person', 'skip'));
       select.add(new Option('Add as a new person', 'new'));
       for (const match of review.matches) {
         const existing = state.people.get(match.existingId);
         const place = existing.events.find((event) => event.type === 'BIRT')?.place || '';
         select.add(new Option(`Link to ${existing.name} · b. ${birthDateOf(existing)}${place ? ` · ${place}` : ''} · tree @${existing.id}@`, `match:${existing.id}`));
       }
-      select.add(new Option('Skip this person', 'skip'));
       // Default to Skip: a same-name/different-date person is ambiguous, and the
       // safe outcome is to import nothing until the user deliberately changes it.
       select.value = plan.reviewChoices.get(review.incomingId) || 'skip';
@@ -13684,6 +13863,14 @@ function stripGedcomMediaLines(lines) {
     const panel = gedcomImport.dialog.querySelector('.dialog-panel');
     if (panel) panel.scrollTop = 0;
     gedcomImport.dialog.scrollTop = 0;
+    // A second pass after layout: focusing a control or the dialog's own scroll
+    // restoration can push the pane back to the bottom once it is laid out.
+    const resetScroll = () => {
+      if (panel) panel.scrollTop = 0;
+      gedcomImport.dialog.scrollTop = 0;
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { resetScroll(); requestAnimationFrame(resetScroll); });
+    else setTimeout(resetScroll, 0);
   }
   const onReviewChange = (event) => {
     const select = event.target.closest('select[data-import-review]');
@@ -18302,6 +18489,7 @@ function journalMigrateWorkspaceNotes(personId, notes) {
     record.workspaceNotesMigrated = false;
     return false;
   }
+  if (typeof researchIntelligenceResearchChanged === 'function') researchIntelligenceResearchChanged(personId);
   return true;
 }
 
@@ -18324,6 +18512,7 @@ function journalSaveEntry(personId, entry) {
   if (index >= 0) record.journal[index] = normalized;
   else record.journal.push(normalized);
   if (!researchJournalSave()) { record.journal = previous; return null; }
+  if (typeof researchIntelligenceResearchChanged === 'function') researchIntelligenceResearchChanged(personId);
   if (typeof activityResearch === 'function') {
     activityResearch(index >= 0 ? 'journal-updated' : 'journal-added', personId, normalized.title || normalized.type);
   }
@@ -18339,6 +18528,7 @@ function journalDeleteEntry(personId, entryId) {
   record.journal = record.journal.filter((item) => item.id !== entryId);
   if (record.journal.length === before) return false;
   if (!researchJournalSave()) { record.journal = previous; return false; }
+  if (typeof researchIntelligenceResearchChanged === 'function') researchIntelligenceResearchChanged(personId);
   if (typeof activityResearch === 'function' && removed) {
     activityResearch('journal-deleted', personId, removed.title || removed.type);
   }
@@ -18374,6 +18564,7 @@ function hypothesisSave(personId, hypothesis) {
   if (index >= 0) record.hypotheses[index] = normalized;
   else record.hypotheses.push(normalized);
   if (!researchJournalSave()) { record.hypotheses = previousHypotheses; return null; }
+  if (typeof researchIntelligenceResearchChanged === 'function') researchIntelligenceResearchChanged(personId);
   if (typeof activityResearch === 'function') {
     // A status change is its own milestone; otherwise it is an add or an update.
     let type = index >= 0 ? 'hypothesis-updated' : 'hypothesis-added';
@@ -18394,6 +18585,7 @@ function hypothesisDelete(personId, id) {
   record.hypotheses = record.hypotheses.filter((item) => item.id !== id);
   if (record.hypotheses.length === before) return false;
   if (!researchJournalSave()) { record.hypotheses = previous; return false; }
+  if (typeof researchIntelligenceResearchChanged === 'function') researchIntelligenceResearchChanged(personId);
   if (typeof activityResearch === 'function') activityResearch('hypothesis-updated', personId, 'Hypothesis removed');
   return true;
 }
@@ -18424,8 +18616,8 @@ function journalSummary() {
 // Cache design
 //   * Keyed by personId.
 //   * Entry is rebuilt only when that person's events change. The fingerprint is
-//     derived from the person's event count plus a cheap serialisation of the
-//     facts that matter, so an edit to one person never invalidates the tree.
+//     checked only after a parsed person or family map changes, never on a
+//     normal cache hit. Explicit mutation invalidation drops the affected entry.
 //   * Bounded: the cache is an LRU capped at analyticsCacheLimit entries, so a
 //     100,000-person tree cannot grow it without limit.
 //   * Instrumented: hits, misses, rebuilds and timings are counted for the
@@ -18480,6 +18672,35 @@ function analyticsYear(date) {
   return year >= 1000 && year <= 2100 ? year : null;
 }
 
+function analyticsDateRange(date) {
+  const text = String(date || '').trim().toUpperCase().replace(/^(?:ABOUT|ABT\.?)\s+/, 'ABT ');
+  const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+  const bounds = (value) => {
+    const match = value.trim().match(/^(?:(\d{1,2})\s+)?(?:(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\s+)?(\d{4})$/);
+    if (!match) return null;
+    const year = Number(match[3]);
+    const month = match[2] ? months.indexOf(match[2]) : null;
+    const day = match[1] ? Number(match[1]) : null;
+    if (year < 1000 || year > 2100 || day !== null && (month === null || day < 1 || day > new Date(Date.UTC(year, month + 1, 0)).getUTCDate())) return null;
+    return {
+      from: Date.UTC(year, month ?? 0, day ?? 1),
+      to: day !== null ? Date.UTC(year, month, day)
+        : month !== null ? Date.UTC(year, month + 1, 0) : Date.UTC(year, 11, 31)
+    };
+  };
+  const range = text.match(/^(?:BET|FROM)\s+(.+?)\s+(?:AND|TO)\s+(.+)$/);
+  if (range) {
+    const first = bounds(range[1]); const last = bounds(range[2]);
+    return first && last && first.from <= last.to ? { from: first.from, to: last.to } : null;
+  }
+  const qualifier = text.match(/^(ABT|CAL|EST|BEF|AFT)\s+(.+)$/);
+  const value = bounds(qualifier ? qualifier[2] : text);
+  if (!value || !qualifier) return value;
+  if (qualifier[1] === 'BEF') return { from: -Infinity, to: value.from - 86400000 };
+  if (qualifier[1] === 'AFT') return { from: value.to + 86400000, to: Infinity };
+  return { from: Date.UTC(new Date(value.from).getUTCFullYear() - 1, 0, 1), to: Date.UTC(new Date(value.to).getUTCFullYear() + 1, 11, 31) };
+}
+
 // A place reduced to its last comma-separated part, which is the country or state.
 function analyticsCountry(place) {
   const parts = String(place || '').split(',').map((part) => part.trim()).filter(Boolean);
@@ -18488,18 +18709,31 @@ function analyticsCountry(place) {
 
 // A short, stable fingerprint of everything the analysis depends on. Changing an
 // event's date or place changes it; adding an event changes it.
-function analyticsFingerprint(person) {
+function analyticsFingerprint(person, events) {
   if (!person) return '';
-  const parts = [analyticsVersion, person.id, person.name || ''];
-  for (const event of person.events || []) {
-    parts.push(`${event.type}|${event.detail || ''}|${event.date || ''}|${event.place || ''}|${(event.notes || []).length}|${(event.mediaPaths || []).length}`);
-  }
-  return parts.join('~');
+  return JSON.stringify([analyticsVersion, person.id, person.name, person.sourceIds, person.mediaPaths,
+    events.map((event) => [event.type, event.detail, event.date, event.place, event.value,
+      event.notes, event.mediaPaths, event.sources, event.title, event.notable, event.familyId, event.spouseId])]);
 }
 
 function analyticsInvalidate(personId) {
+  if (typeof researchSummaryInvalidate === 'function') researchSummaryInvalidate(personId ? `person:${personId}` : 'tree-change', personId);
   if (personId) {
     analyticsCache.delete(personId);
+    const relatedPeople = new Set(typeof researchSummaryRelatedPeople === 'function' ? researchSummaryRelatedPeople(personId) : []);
+    const person = state.people.get(personId);
+    if (person && typeof familiesForPerson === 'function') {
+      for (const family of familiesForPerson(person)) {
+        for (const spouseId of [family.husbandId, family.wifeId]) {
+          if (spouseId && spouseId !== personId) {
+            relatedPeople.add(spouseId);
+          }
+        }
+      }
+    }
+    if (typeof researchSummaryInvalidate === 'function') {
+      for (const relatedId of relatedPeople) researchSummaryInvalidate(`family-of:${personId}`, relatedId);
+    }
     analyticsStats.lastInvalidation = `${personId} @ ${new Date().toISOString()}`;
     return;
   }
@@ -18530,13 +18764,13 @@ function analyticsStatsSnapshot() {
 }
 
 // Builds the analysis for one person. Pure: reads the person, returns data.
-function analyticsBuild(person) {
-  const events = [...(person.events || [])].filter(Boolean);
+function analyticsBuild(person, events) {
   const normalizedFacts = [];
   const eventsByType = new Map();
   const eventsByYear = new Map();
   const eventsByLocation = new Map();
   const eventsByCountry = new Map();
+  const eventsBySource = new Map();
   const timeline = [];
 
   for (const event of events) {
@@ -18550,6 +18784,7 @@ function analyticsBuild(person) {
       detail: event.detail || '',
       date: event.date || '',
       year,
+      dateRange: analyticsDateRange(event.date),
       place,
       country,
       value: event.value || '',
@@ -18558,9 +18793,15 @@ function analyticsBuild(person) {
       sources: event.sources || [],
       mediaPaths: event.mediaPaths || [],
       ordinal: event.ordinal,
+      familyId: event.familyId || '',
+      spouseId: event.spouseId || '',
       notable: Boolean(event.notable)
     };
     normalizedFacts.push(fact);
+    for (const source of new Set(fact.sources)) {
+      if (!eventsBySource.has(source)) eventsBySource.set(source, []);
+      eventsBySource.get(source).push(fact);
+    }
 
     if (!eventsByType.has(key)) eventsByType.set(key, []);
     eventsByType.get(key).push(fact);
@@ -18596,13 +18837,15 @@ function analyticsBuild(person) {
     eventsByYear,
     eventsByLocation,
     eventsByCountry,
+    eventsBySource,
     timeline,
     undated,
     birth,
     death,
     firstYear: years.length ? years[0] : null,
     lastYear: years.length ? years[years.length - 1] : null,
-    hasSources: normalizedFacts.some((fact) => fact.sources.length > 0),
+    sourceIds: [...new Set([...(person.sourceIds || []), ...eventsBySource.keys()])],
+    hasSources: (person.sourceIds || []).length > 0 || eventsBySource.size > 0,
     hasMedia: (person.mediaPaths || []).length > 0 || normalizedFacts.some((fact) => fact.mediaPaths.length > 0),
     cacheTimestamp: Date.now()
   };
@@ -18612,22 +18855,34 @@ function analyticsBuild(person) {
 function researchAnalytics(personOrId) {
   const person = typeof personOrId === 'string' ? state.people.get(personOrId) : personOrId;
   if (!person) return null;
-  const fingerprint = analyticsFingerprint(person);
   const cached = analyticsCache.get(person.id);
-  if (cached && cached.fingerprint === fingerprint) {
+  const sameTree = cached?.tree === (state.fileName || '');
+  const sameReferences = sameTree && cached.person === person && cached.families === state.families;
+  const events = sameReferences ? null : [...(person.events || []), ...marriageEventsFor(person)].filter(Boolean);
+  const fingerprint = sameReferences ? cached.fingerprint : analyticsFingerprint(person, events);
+  if (sameTree && cached.fingerprint === fingerprint) {
     analyticsStats.hits += 1;
     // Refresh recency for the LRU.
     analyticsCache.delete(person.id);
+    cached.person = person;
+    cached.families = state.families;
     analyticsCache.set(person.id, cached);
     return cached.value;
   }
   analyticsStats.misses += 1;
   analyticsStats.rebuilds += 1;
   const started = Date.now();
-  const value = analyticsBuild(person);
+  const value = analyticsBuild(person, events);
+  value.recommendationInputs = {
+    birth: value.birth, death: value.death,
+    eventsByType: value.eventsByType, sourceIds: value.sourceIds, hasSources: value.hasSources
+  };
   analyticsStats.totalMs += Date.now() - started;
   analyticsStats.samples += 1;
-  analyticsCache.set(person.id, { fingerprint, value, at: Date.now() });
+  analyticsCache.set(person.id, {
+    fingerprint, value, person, families: state.families, sources: state.sources,
+    tree: state.fileName || '', at: Date.now()
+  });
   // Bounded LRU: drop the oldest entry when over the cap.
   while (analyticsCache.size > analyticsCacheLimit) {
     const oldest = analyticsCache.keys().next().value;
@@ -18652,14 +18907,54 @@ function* researchAnalyticsAll() {
 // record; this module never touches the DOM.
 
 // Conflict statuses a user can set. Stored per conflict key, per GEDCOM.
-const conflictStatuses = ['open', 'resolved', 'ignored'];
-const conflictStorageKey = 'kinship-atlas:conflict-status:v1';
+// 'investigating' sits between open and resolved: the user has acknowledged the
+// finding and is working on it, so it should not count as untouched work.
+const conflictStatuses = ['open', 'investigating', 'resolved', 'ignored'];
+const conflictStorageKey = 'kinship-atlas:conflict-status:v2';
 
 // A gap shorter than this is normal life, not a research gap.
 const defaultGapThresholdYears = 15;
+const gapThresholdStorageKey = 'kinship-atlas:timeline-gap-threshold:v1';
+let gapThresholdTree = '';
+let gapThresholdValue = defaultGapThresholdYears;
+const gapCandidateCache = new WeakMap();
+
+function researchGapThreshold() {
+  const tree = conflictTreeKey();
+  if (gapThresholdTree !== tree) {
+    const value = readSelection(gapThresholdStorageKey)?.trees?.[tree];
+    gapThresholdValue = defaultGapThresholdYears;
+    if (value !== undefined) {
+      if (Number.isInteger(value) && value >= 1 && value <= 200) gapThresholdValue = value;
+      else showToast('The saved timeline gap threshold is invalid; using 15 years.');
+    }
+    gapThresholdTree = tree;
+  }
+  return gapThresholdValue;
+}
+
+function researchGapThresholdSet(years) {
+  if (!Number.isInteger(years) || years < 1 || years > 200) {
+    showToast('Choose a timeline gap threshold between 1 and 200 years.');
+    return false;
+  }
+  try {
+    const saved = readSelection(gapThresholdStorageKey);
+    const trees = { ...(saved?.trees || {}), [conflictTreeKey()]: years };
+    if (storeSelection(gapThresholdStorageKey, { version: 1, trees }) === false) throw new Error('Preferences could not be saved.');
+    gapThresholdTree = conflictTreeKey();
+    gapThresholdValue = years;
+    researchSummaryInvalidate('gap-threshold');
+    return true;
+  } catch (error) {
+    console.error('Unable to save the timeline gap threshold.', error);
+    showToast('Unable to save the timeline gap threshold. The previous value has been kept.');
+    return false;
+  }
+}
 
 let conflictStatusLoadedKey = '';
-let conflictStatusMap = new Map();   // conflictKey -> 'resolved' | 'ignored'
+let conflictStatusMap = new Map();   // findingKey -> { status, updatedDate, updatedByAction }
 
 function conflictTreeKey() {
   return state.fileName || '(no tree)';
@@ -18671,33 +18966,58 @@ function conflictStatusLoad() {
   conflictStatusLoadedKey = key;
   conflictStatusMap = new Map();
   let saved = null;
-  try { saved = readSelection(conflictStorageKey); } catch { saved = null; }
+  try { saved = readSelection(conflictStorageKey); } catch (error) {
+    conflictStatusLoadedKey = '';
+    showToast('Unable to load conflict statuses.');
+    throw error;
+  }
   const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? saved.trees : {};
   const rows = trees[key] && typeof trees[key] === 'object' ? trees[key] : {};
-  for (const [id, status] of Object.entries(rows)) {
-    if (conflictStatuses.includes(status)) conflictStatusMap.set(id, status);
+  for (const [id, value] of Object.entries(rows)) {
+    // v1 stored a bare status string; v2 stores an object. Accept both so an
+    // existing selections file keeps working.
+    const status = typeof value === 'string' ? value : value?.status;
+    if (!conflictStatuses.includes(status)) continue;
+    conflictStatusMap.set(id, {
+      status,
+      updatedDate: (typeof value === 'object' && value?.updatedDate) || '',
+      updatedByAction: (typeof value === 'object' && value?.updatedByAction) || ''
+    });
   }
   return conflictStatusMap;
 }
 
 function conflictStatusSave() {
-  let saved = null;
-  try { saved = readSelection(conflictStorageKey); } catch { saved = null; }
-  const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? { ...saved.trees } : {};
-  trees[conflictTreeKey()] = Object.fromEntries(conflictStatusMap);
-  try { storeSelection(conflictStorageKey, { version: 1, trees }); } catch { /* storage full */ }
+  try {
+    const saved = readSelection(conflictStorageKey);
+    const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? { ...saved.trees } : {};
+    trees[conflictTreeKey()] = Object.fromEntries(conflictStatusMap);
+    if (storeSelection(conflictStorageKey, { version: 2, trees }) !== false) return true;
+  } catch (error) {
+    console.error('Unable to save conflict statuses.', error);
+  }
+  showToast('Unable to save conflict statuses. The previous status has been kept.');
+  return false;
 }
 
-function conflictStatusOf(conflictId) {
-  return conflictStatusLoad().get(conflictId) || 'open';
+function conflictStatusOf(findingId) {
+  return conflictStatusLoad().get(findingId)?.status || 'open';
 }
 
-function conflictStatusSet(conflictId, status) {
+// Sets a status with its audit fields. 'open' removes the record entirely, so a
+// reopened finding behaves exactly like one never touched.
+function conflictStatusSet(findingId, status, action = '') {
   conflictStatusLoad();
-  if (!conflictStatuses.includes(status)) return false;
-  if (status === 'open') conflictStatusMap.delete(conflictId);
-  else conflictStatusMap.set(conflictId, status);
-  conflictStatusSave();
+  if (!conflictStatuses.includes(status)) throw new Error('Choose a valid conflict status.');
+  const previous = new Map(conflictStatusMap);
+  if (status === 'open') conflictStatusMap.delete(findingId);
+  else conflictStatusMap.set(findingId, {
+    status,
+    updatedDate: new Date().toISOString(),
+    updatedByAction: action || status
+  });
+  if (!conflictStatusSave()) { conflictStatusMap = previous; return false; }
+  if (typeof researchSummaryInvalidate === 'function') researchSummaryInvalidate('finding-status', findingId.split(':')[0]);
   return true;
 }
 
@@ -18725,66 +19045,139 @@ const conflictRules = [
 ];
 
 // Every unresolved conflict for one person, from cached analytics.
-function conflictsFor(personOrId) {
-  const analysis = typeof researchAnalytics === 'function' ? researchAnalytics(personOrId) : null;
-  if (!analysis) return [];
+// 'resolved' and 'ignored' findings are hidden; 'investigating' stays visible
+// because the user is still working on it.
+const conflictHiddenStatuses = ['resolved', 'ignored'];
+
+const conflictCandidateCache = new WeakMap();
+const normalizeConflictText = (value) => String(value || '').normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+function buildConflictCandidates(analysis) {
   const conflicts = [];
   for (const rule of conflictRules) {
     const facts = analysis.eventsByType.get(rule.key) || [];
     if (facts.length < 2) continue;
     // Group by the normalised value; two different non-empty values are a conflict.
-    const groups = new Map();
+    const contexts = new Map();
     for (const fact of facts) {
+      const context = rule.key === 'marriage' ? fact.familyId || fact.spouseId || fact.year || 'undated'
+        : ['occupation', 'education', 'military', 'custom'].includes(rule.key)
+          ? `${rule.key === 'custom' ? normalizeConflictText(fact.detail) : ''}:${normalizeConflictText(fact.date)}:${normalizeConflictText(fact.place)}`
+          : '';
+      if (['occupation', 'education', 'military', 'custom'].includes(rule.key) && !fact.year) continue;
+      if (!contexts.has(context)) contexts.set(context, new Map());
+      const groups = contexts.get(context);
       const raw = fact[rule.field] || '';
-      const normalized = rule.normalize(raw);
+      const range = rule.field === 'date' ? analyticsDateRange(raw) : null;
+      const normalized = rule.field === 'date' ? range && `${range.from}:${range.to}` : normalizeConflictText(raw);
       if (!normalized) continue;
-      if (!groups.has(normalized)) groups.set(normalized, { normalized, raw, facts: [] });
+      if (!groups.has(normalized)) groups.set(normalized, { normalized, range, raw, facts: [] });
       groups.get(normalized).facts.push(fact);
     }
+    for (const [context, groups] of contexts) {
     if (groups.size < 2) continue;
     const values = [...groups.values()];
-    const id = conflictId(analysis.personId, `${rule.key}:${rule.field}`, values.map((group) => group.raw));
-    const status = conflictStatusOf(id);
-    if (status === 'resolved' || status === 'ignored') continue;
+    const disjoint = values.some((left, index) => values.slice(index + 1).some((right) =>
+      rule.field === 'date' ? left.range.to < right.range.from || right.range.to < left.range.from
+        : rule.field === 'place' ? !left.normalized.startsWith(`${right.normalized} `) && !right.normalized.startsWith(`${left.normalized} `)
+          && !left.normalized.endsWith(` ${right.normalized}`) && !right.normalized.endsWith(` ${left.normalized}`)
+          : true));
+    if (!disjoint) continue;
+    const id = conflictId(analysis.personId, `${rule.key}:${rule.field}${context ? `:${context}` : ''}`, values.map((group) => group.raw));
     conflicts.push({
       id,
+      findingType: 'conflict',
       personId: analysis.personId,
       personName: analysis.personName,
       type: rule.key,
       label: rule.label,
+      severity: 'high',
+      origin: 'conflict',
       values: values.map((group) => ({
         value: group.raw,
         count: group.facts.length,
         sources: [...new Set(group.facts.flatMap((fact) => fact.sources || []))],
-        events: group.facts.map((fact) => ({ type: fact.type, date: fact.date, place: fact.place, ordinal: fact.ordinal }))
+        events: group.facts.map((fact) => ({ type: fact.type, date: fact.date, place: fact.place, ordinal: fact.ordinal, familyId: fact.familyId }))
       })),
-      status
+      status: 'open'
     });
+    }
   }
   return conflicts;
 }
 
+function conflictsFor(personOrId, { includeClosed = false } = {}) {
+  const analysis = researchAnalytics(personOrId);
+  if (!analysis) return [];
+  if (!conflictCandidateCache.has(analysis)) conflictCandidateCache.set(analysis, buildConflictCandidates(analysis));
+  return conflictCandidateCache.get(analysis).map((conflict) => ({ ...conflict, status: conflictStatusOf(conflict.id) }))
+    .filter((conflict) => includeClosed || !conflictHiddenStatuses.includes(conflict.status));
+}
+
+// Severity bands for a timeline gap. A 15-year gap is a normal stretch of adult
+// life; 40 years is almost certainly missing records.
+function gapSeverityFor(years) {
+  if (years >= 40) return 'high';
+  if (years >= 25) return 'medium';
+  return 'low';
+}
+
+const gapSeverityLabels = { high: 'High', medium: 'Medium', low: 'Low' };
+const gapSeverityIcons = { high: '🔴', medium: '🟠', low: '🟡' };
+// Sort order for the three bands, highest first.
+const gapSeverityRank = { high: 3, medium: 2, low: 1 };
+
 // The timeline gaps for one person, using the analytics timeline.
-function gapsFor(personOrId, threshold = defaultGapThresholdYears) {
-  const analysis = typeof researchAnalytics === 'function' ? researchAnalytics(personOrId) : null;
-  if (!analysis || analysis.timeline.length < 2) return [];
+function buildGapCandidates(analysis, threshold) {
+  const deaths = (analysis.eventsByType.get('death') || []).map((fact) => fact.dateRange?.to).filter(Number.isFinite);
+  const deathLimit = deaths.length ? Math.max(...deaths) : Infinity;
+  const timeline = analysis.timeline.filter((fact) => fact.dateRange && Number.isFinite(fact.dateRange.from)
+    && Number.isFinite(fact.dateRange.to) && fact.dateRange.from <= deathLimit
+    && !['burial', 'cremation', 'probate'].includes(fact.key));
   const gaps = [];
-  for (let index = 1; index < analysis.timeline.length; index += 1) {
-    const previous = analysis.timeline[index - 1];
-    const current = analysis.timeline[index];
-    const length = current.year - previous.year;
-    if (length < threshold) continue;
+  let previous = timeline[0];
+  for (let index = 1; index < timeline.length; index += 1) {
+    const current = timeline[index];
+    const fromYear = new Date(previous.dateRange.to).getUTCFullYear();
+    const toYear = new Date(current.dateRange.from).getUTCFullYear();
+    const length = toYear - fromYear;
+    if (length <= threshold) {
+      if (current.dateRange.to >= previous.dateRange.to) previous = current;
+      continue;
+    }
+    const severity = gapSeverityFor(length);
+    const id = `${analysis.personId}:gap:${fromYear}-${toYear}:${previous.key}-${current.key}`.slice(0, 300);
     gaps.push({
+      id,
+      findingType: 'gap',
       personId: analysis.personId,
       personName: analysis.personName,
       years: length,
-      from: { year: previous.year, type: previous.type, label: previous.key, place: previous.place },
-      to: { year: current.year, type: current.type, label: current.key, place: current.place },
+      severity,
+      origin: 'gap',
+      country: analysis.birth?.country || analysis.death?.country || '',
+      birthYear: analysis.birth?.year || null,
+      from: { year: fromYear, type: previous.type, label: previous.key, place: previous.place, sources: previous.sources },
+      to: { year: toYear, type: current.type, label: current.key, place: current.place, sources: current.sources },
       // What a researcher would look for in a gap of that length.
-      suggestions: gapSuggestions(length)
+      suggestions: gapSuggestions(length),
+      status: 'open'
     });
+    previous = current;
   }
   return gaps;
+}
+
+function gapsFor(personOrId, threshold = researchGapThreshold()) {
+  if (!Number.isInteger(threshold) || threshold < 1 || threshold > 200) throw new Error('Timeline gap threshold must be between 1 and 200 years.');
+  const analysis = researchAnalytics(personOrId);
+  if (!analysis) return [];
+  let cached = gapCandidateCache.get(analysis);
+  if (!cached || cached.threshold !== threshold) {
+    cached = { threshold, rows: buildGapCandidates(analysis, threshold) };
+    gapCandidateCache.set(analysis, cached);
+  }
+  return cached.rows.map((gap) => ({ ...gap, status: conflictStatusOf(gap.id) }));
 }
 
 // Which record types are worth trying for a gap of a given length. Longer gaps
@@ -18798,82 +19191,537 @@ function gapSuggestions(years) {
   return base;
 }
 
+// Country-aware research guidance. Keyed by a lower-case country fragment so
+// "England", "United Kingdom" and "Scotland" all reach the UK guide.
+const countryResearchGuides = [
+  { match: /germany|deutschland|prussia|preussen/, label: 'Germany', recordTypes: ['Church Books', 'Civil Registration', 'Address Books', 'Military Records'], sources: ['Archives Portal Europe', 'FamilySearch'] },
+  { match: /australia|new south wales|victoria|queensland|tasmania|south australia|western australia/, label: 'Australia', recordTypes: ['Birth Death Marriage Index', 'Electoral Rolls', 'Trove', 'National Archives'], sources: ['Trove', 'National Archives', 'State Archives'] },
+  { match: /england|scotland|wales|united kingdom|ireland/, label: 'United Kingdom', recordTypes: ['Census', 'GRO', 'Parish Registers'], sources: ['FindMyPast', 'British Newspaper Archive', 'FamilySearch'] },
+  { match: /new zealand/, label: 'New Zealand', recordTypes: ['Birth Death Marriage Index', 'Electoral Rolls', 'Papers Past'], sources: ['FamilySearch', 'Archives New Zealand'] },
+  { match: /canada/, label: 'Canada', recordTypes: ['Census', 'Civil Registration', 'Land Records'], sources: ['FamilySearch', 'Library and Archives Canada'] },
+  { match: /united states|usa/, label: 'United States', recordTypes: ['Census', 'Vital Records', 'Military Pensions', 'Newspapers'], sources: ['FamilySearch', 'FindMyPast'] }
+];
+
+function countryGuideFor(country) {
+  const text = String(country || '').toLocaleLowerCase();
+  if (!text) return null;
+  return countryResearchGuides.find((guide) => guide.match.test(text)) || null;
+}
+
+// Research Difficulty: how hard this person is to research next, from what is
+// already known. Deliberately independent of confidence and of the queue score.
+//   easy     - birth and death both dated and placed
+//   moderate - one of the two is incomplete
+//   difficult- sparse data to work from
+function researchDifficultyFor(analysis) {
+  if (!analysis) return 'difficult';
+  const birthKnown = Boolean(analysis.birth?.year && analysis.birth?.place);
+  const deathKnown = Boolean(analysis.death?.year && analysis.death?.place);
+  if (birthKnown && deathKnown) return 'easy';
+  if (analysis.eventCount === 0) return 'difficult';
+  if (birthKnown || deathKnown || analysis.eventCount >= 3) return 'moderate';
+  return 'difficult';
+}
+
+const researchDifficultyLabels = { easy: 'Easy', moderate: 'Moderate', difficult: 'Difficult' };
+
 // Recommendations from country movement, military service and source coverage.
-// These are suggestions only and never touch the Research Score.
-function recommendationsFor(personOrId) {
-  const analysis = typeof researchAnalytics === 'function' ? researchAnalytics(personOrId) : null;
-  if (!analysis) return [];
+// These are suggestions only and never touch the Research Score or the Queue
+// Score. Each carries an id so it can be suppressed or queued like any finding.
+const recommendationCache = new WeakMap();
+const recommendationRevisions = new Map();
+let recommendationCatalogue = null;
+let recommendationSourceList = [];
+let recommendationSourcesDirty = true;
+let recommendationSourceRevision = 0;
+let recommendationSourceSignature = '';
+const recommendationSourceQueries = new Map();
+
+function researchIntelligenceSourcesChanged(signature) {
+  if (signature === recommendationSourceSignature) return;
+  recommendationSourceSignature = signature;
+  recommendationSourceRevision += 1;
+  recommendationSourcesDirty = true;
+  recommendationSourceQueries.clear();
+  researchSummaryInvalidate('source-library');
+}
+
+function researchIntelligenceResearchChanged(personId) {
+  recommendationRevisions.set(personId, (recommendationRevisions.get(personId) || 0) + 1);
+  researchSummaryInvalidate('journal-or-hypothesis', personId);
+}
+
+function recommendationSources(country, eventType) {
+  const catalogue = window.KINSHIP_RESEARCH_SOURCES;
+  if (recommendationSourcesDirty || recommendationCatalogue !== catalogue) {
+    recommendationCatalogue = catalogue;
+    recommendationSourceList = (typeof researchSources === 'function' ? researchSources() : researchSourceCatalogue())
+      .filter((source) => !source.disabled);
+    recommendationSourcesDirty = false;
+    recommendationSourceQueries.clear();
+  }
+  const key = `${country.toLocaleLowerCase()}:${eventType}`;
+  if (!recommendationSourceQueries.has(key)) {
+    const sources = researchRecommendSources(null, {}, { sources: recommendationSourceList, country, eventType });
+    recommendationSourceQueries.set(key, sources.map((source) => ({ id: source.id, name: source.name, url: source.url })));
+    if (recommendationSourceQueries.size > 256) recommendationSourceQueries.delete(recommendationSourceQueries.keys().next().value);
+  }
+  return recommendationSourceQueries.get(key);
+}
+
+function recommendationCountry(fact) {
+  if (!fact) return '';
+  const flag = typeof countryFlagForPlace === 'function' ? countryFlagForPlace(fact.place) : null;
+  const country = flag?.country || fact.country || '';
+  if (country === 'Ireland') return country;
+  const guide = countryGuideFor(country);
+  return guide?.label || (flag ? country : '');
+}
+
+function buildRecommendations(analysis, inputs) {
   const recommendations = [];
-  const birthCountry = analysis.birth?.country || '';
-  const deathCountry = analysis.death?.country || '';
+  const birthCountry = recommendationCountry(analysis.birth);
+  const deathCountry = recommendationCountry(analysis.death);
   const hasMilitary = (analysis.eventsByType.get('military') || []).length > 0;
   const hasImmigration = (analysis.eventsByType.get('immigration') || []).length > 0
     || (analysis.eventsByType.get('emigration') || []).length > 0;
+  const difficulty = researchDifficultyFor(analysis);
+  const push = (entry) => recommendations.push({
+    findingType: 'recommendation',
+    origin: 'recommendation',
+    severity: difficulty === 'easy' ? 'low' : difficulty === 'moderate' ? 'medium' : 'high',
+    difficulty,
+    country: birthCountry || deathCountry || '',
+    birthYear: analysis.birth?.year || null,
+    personId: analysis.personId,
+    personName: analysis.personName,
+    status: 'open',
+    ...entry
+  });
 
   if (birthCountry && deathCountry && birthCountry !== deathCountry) {
-    recommendations.push({
+    const from = countryGuideFor(birthCountry);
+    const to = countryGuideFor(deathCountry);
+    push({
       id: `${analysis.personId}:migration`,
-      personId: analysis.personId,
-      personName: analysis.personName,
-      title: `Migration from ${birthCountry} to ${deathCountry}`,
-      reason: `Born in ${birthCountry}, died in ${deathCountry}.`,
-      recordTypes: ['Passenger Lists', 'Immigration', 'Naturalisation', 'Probate', 'Newspapers'],
-      sources: ['FamilySearch', 'FindMyPast', 'National Archives', 'Trove']
+      title: `Migration from ${analysis.birth.country || birthCountry} to ${analysis.death.country || deathCountry}`,
+      reason: `Recorded birth and death places are in ${birthCountry} and ${deathCountry}; investigate whether and when a move occurred.`,
+      country: deathCountry, countries: [birthCountry, deathCountry],
+      recordTypes: [...new Set(['Passenger Lists', 'Immigration', 'Naturalisation', 'Probate', 'Newspapers', ...(to?.recordTypes || [])])],
+      sources: [...new Set(['FamilySearch', 'FindMyPast', 'National Archives', 'Trove', ...(from?.sources || []), ...(to?.sources || [])])]
     });
   }
   if (hasMilitary) {
-    recommendations.push({
+    push({
       id: `${analysis.personId}:military`,
-      personId: analysis.personId,
-      personName: analysis.personName,
       title: 'Military service records',
       reason: 'A military event is recorded; service files often name next of kin and birthplace.',
       recordTypes: ['Military Archives', 'War Records', 'Newspapers'],
       sources: ['National Archives', 'FindMyPast', 'British Newspaper Archive']
     });
   }
-  if (birthCountry && !hasImmigration && deathCountry && birthCountry !== deathCountry) {
-    recommendations.push({
+  if (birthCountry && !hasImmigration && !analysis.eventsByType.has('naturalisation') && deathCountry && birthCountry !== deathCountry) {
+    push({
       id: `${analysis.personId}:naturalisation`,
-      personId: analysis.personId,
-      personName: analysis.personName,
       title: 'Naturalisation and citizenship',
-      reason: 'A move between countries is recorded but no immigration event is.',
+      reason: 'Birth and death places suggest a possible move, but no immigration or emigration event is recorded.',
+      country: deathCountry,
       recordTypes: ['Naturalisation', 'Passenger Lists'],
       sources: ['National Archives', 'FamilySearch']
     });
   }
   if (!analysis.hasSources && analysis.eventCount > 0) {
-    recommendations.push({
+    push({
       id: `${analysis.personId}:sources`,
-      personId: analysis.personId,
-      personName: analysis.personName,
       title: 'Attach sources to existing facts',
       reason: 'This person has recorded events but nothing cites a source.',
       recordTypes: ['Civil Registration', 'Census', 'Parish Registers'],
       sources: ['FamilySearch', 'FindMyPast', 'State Archives']
     });
   }
-  return recommendations;
+  const uncited = analysis.normalizedFacts.filter((fact) => !fact.sources.length);
+  if (analysis.hasSources && uncited.length) push({
+    id: `${analysis.personId}:event-citations`, title: 'Cite individual events',
+    reason: `${uncited.length} events have no event-level citations; person-level citations may already cover them.`,
+    recordTypes: ['Civil Registration', 'Census', 'Parish Registers']
+  });
+  if (inputs.gaps.length) push({
+    id: `${analysis.personId}:timeline-records`, title: 'Fill timeline gaps',
+    reason: `${inputs.gaps.length} timeline gaps exceed ${inputs.threshold} years; the longest is ${Math.max(...inputs.gaps.map((gap) => gap.years))} years.`,
+    recordTypes: [...new Set(inputs.gaps.flatMap((gap) => gap.suggestions))]
+  });
+  const occupations = analysis.eventsByType.get('occupation') || [];
+  if (occupations.length) push({
+    id: `${analysis.personId}:occupation-records`, title: 'Occupation and directory records',
+    reason: `${occupations.length} occupational events are recorded; directories and employment records may add dates and places.`,
+    recordTypes: ['Directories', 'Employment Records', 'Trade Records', 'Newspapers']
+  });
+  const journeys = ['immigration', 'emigration', 'travel'].flatMap((type) => analysis.eventsByType.get(type) || []);
+  if (journeys.length && !(birthCountry && deathCountry && birthCountry !== deathCountry)) push({
+    id: `${analysis.personId}:journey-records`, title: 'Document recorded journeys',
+    reason: `${journeys.length} immigration, emigration or travel events are recorded.`,
+    recordTypes: ['Passenger Lists', 'Immigration', 'Naturalisation']
+  });
+  const openHypotheses = inputs.hypotheses.filter((hypothesis) => !['verified', 'rejected'].includes(hypothesis.status));
+  if (openHypotheses.length) push({
+    id: `${analysis.personId}:hypothesis-evidence`, title: 'Test open hypotheses',
+    reason: `${openHypotheses.length} open hypotheses need supporting and contradictory evidence reviewed; suggestions are not conclusions.`,
+    recordTypes: ['Civil Registration', 'Census', 'Newspapers']
+  });
+  if (inputs.journal.length) push({
+    id: `${analysis.personId}:journal-review`, title: 'Review previous research before repeating searches',
+    reason: `${inputs.journal.length} journal entries are available. Check recorded search coverage and unresolved questions first.`,
+    recordTypes: ['Research Journal', 'Source Citations']
+  });
+  // Country guidance even when nothing else applies: knowing where to look is the
+  // most useful thing to say about a bare record.
+  const guide = countryGuideFor(birthCountry || deathCountry);
+  if (guide && recommendations.length === 0) {
+    push({
+      id: `${analysis.personId}:country`,
+      title: `${guide.label} records`,
+      reason: `Search the ${guide.label} collections for this person.`,
+      recordTypes: guide.recordTypes,
+      sources: guide.sources
+    });
+  }
+  return recommendations.map((entry) => {
+    const eventType = /military/.test(entry.id) ? 'military' : /migration|naturalisation|journey/.test(entry.id) ? 'immigration'
+      : /occupation/.test(entry.id) ? 'occupation' : 'census';
+    const suggestedSources = entry.id.endsWith(':journal-review') ? []
+      : [...new Map((entry.countries || [entry.country]).flatMap((country) => recommendationSources(country, eventType))
+        .map((source) => [source.id, source])).values()];
+    return { ...entry, sources: suggestedSources.map((source) => source.name), suggestedSources };
+  });
 }
 
-// Tree-wide counts for the dashboard, computed from cached analytics only. The
-// per-person work is the same pass the individual screens use, so opening the
-// dashboard does not double the cost of opening a person.
-function researchIntelligenceSummary() {
-  let conflicts = 0;
-  let gaps = 0;
-  let recommendations = 0;
-  let people = 0;
-  for (const person of state.people.values()) {
-    const analysis = researchAnalytics(person);
-    if (!analysis) continue;
-    people += 1;
-    conflicts += conflictsFor(person).length;
-    gaps += gapsFor(person).length;
-    recommendations += recommendationsFor(person).length;
+function recommendationsFor(personOrId) {
+  const analysis = researchAnalytics(personOrId);
+  if (!analysis) return [];
+  const revision = recommendationRevisions.get(analysis.personId) || 0;
+  const threshold = researchGapThreshold();
+  const catalogue = window.KINSHIP_RESEARCH_SOURCES;
+  let cached = recommendationCache.get(analysis);
+  if (!cached || cached.revision !== revision || cached.threshold !== threshold || cached.catalogue !== catalogue
+      || cached.sourceRevision !== recommendationSourceRevision) {
+    const inputs = {
+      ...analysis.recommendationInputs, threshold,
+      gaps: gapsFor(analysis.personId, threshold),
+      journal: journalEntries(analysis.personId), hypotheses: hypothesesFor(analysis.personId)
+    };
+    cached = { revision, threshold, catalogue, sourceRevision: recommendationSourceRevision, rows: buildRecommendations(analysis, inputs) };
+    recommendationCache.set(analysis, cached);
   }
-  return { people, conflicts, gaps, recommendations };
+  return cached.rows.map((row) => ({ ...row, status: conflictStatusOf(row.id) }));
+}
+
+// Research Confidence: how reliable and complete a person's profile is, 0-100.
+// This is NOT the Research Score and NOT the Queue Score; it answers a different
+// question ("can I trust this profile?") and never feeds either of them.
+// Reads the analytics cache only - it never walks GEDCOM events itself.
+const confidenceWeights = {
+  birthDate: 10, birthPlace: 10, deathDate: 10, deathPlace: 10,
+  parents: 10, spouse: 5, children: 5,
+  sources: 20, media: 5,
+  noConflicts: 10, noMajorGaps: 15
+};
+
+function confidenceBandFor(score) {
+  if (score >= 90) return { id: 'high', label: 'High Confidence' };
+  if (score >= 70) return { id: 'good', label: 'Good Confidence' };
+  if (score >= 50) return { id: 'moderate', label: 'Moderate Confidence' };
+  return { id: 'low', label: 'Needs Research' };
+}
+
+// `options.person` supplies relationship counts, which the analytics engine does
+// not model. `options.conflictCount` and `options.majorGaps` let a caller that has
+// already computed those avoid repeating the work.
+function researchConfidenceFor(personOrId, options = {}) {
+  const analysis = typeof researchAnalytics === 'function' ? researchAnalytics(personOrId) : null;
+  if (!analysis) return null;
+  const person = options.person || (typeof state !== 'undefined' ? state.people.get(analysis.personId) : null);
+  const w = confidenceWeights;
+  const conflictCount = Number.isFinite(options.conflictCount) ? options.conflictCount : conflictsFor(analysis.personId).length;
+  const majorGaps = Number.isFinite(options.majorGaps)
+    ? options.majorGaps
+    : gapsFor(analysis.personId).filter((gap) => gap.severity === 'high').length;
+  const criteria = {
+    birthDate: analysis.birth?.year ? w.birthDate : 0,
+    birthPlace: analysis.birth?.place ? w.birthPlace : 0,
+    deathDate: analysis.death?.year ? w.deathDate : 0,
+    deathPlace: analysis.death?.place ? w.deathPlace : 0,
+    parents: (person?.parentFamilyIds || []).length > 0 ? w.parents : 0,
+    spouse: (person?.spouseFamilyIds || []).length > 0 ? w.spouse : 0,
+    children: (person?.childFamilyIds || []).length > 0 || (person?.childrenIds || []).length > 0 ? w.children : 0,
+    sources: analysis.hasSources ? w.sources : 0,
+    media: analysis.hasMedia ? w.media : 0,
+    noConflicts: conflictCount === 0 ? w.noConflicts : 0,
+    noMajorGaps: majorGaps === 0 ? w.noMajorGaps : 0
+  };
+  let score = 0;
+  for (const value of Object.values(criteria)) score += value;
+  score = Math.max(0, Math.min(100, Math.round(score)));
+  return { score, band: confidenceBandFor(score), criteria, personId: analysis.personId, personName: analysis.personName };
+}
+
+// ---- Summary cache --------------------------------------------------------
+// The dashboard must not walk the tree on every render. One summary is built,
+// cached, and invalidated explicitly when something it depends on changes.
+let researchSummaryCacheValue = null;
+let researchSummaryCacheKey = '';
+let researchSummaryVersion = 0;
+let researchSummaryData = null;
+let researchSummaryPeople = null;
+let researchSummaryTree = '';
+let researchSummaryThreshold = null;
+let researchSummaryCatalogue = null;
+let researchSummaryFullDirty = true;
+let researchSummaryQueueDirty = true;
+const researchSummaryDirtyPeople = new Set();
+const researchSummaryPersonRows = new Map();
+const researchSummaryFindingMaps = { conflicts: new Map(), gaps: new Map(), recommendations: new Map() };
+const researchSummaryRowsCache = new Map();
+const researchSummaryStats = { builds: 0, hits: 0, fullBuilds: 0, personBuilds: 0, lastReason: '' };
+
+function researchSummaryKey() {
+  return [conflictTreeKey(), state.people.size, researchSummaryVersion].join('|');
+}
+
+function researchSummaryInvalidate(reason = '', personId = '') {
+  researchSummaryCacheValue = null;
+  researchSummaryCacheKey = '';
+  researchSummaryVersion += 1;
+  researchSummaryRowsCache.clear();
+  if (personId) researchSummaryDirtyPeople.add(personId);
+  else if (reason === 'queue-change') researchSummaryQueueDirty = true;
+  else researchSummaryFullDirty = true;
+  researchSummaryStats.lastReason = `${reason} @ ${new Date().toISOString()}`;
+}
+
+function researchSummaryCacheSnapshot() {
+  return {
+    cached: researchSummaryCacheValue !== null,
+    builds: researchSummaryStats.builds,
+    hits: researchSummaryStats.hits,
+    fullBuilds: researchSummaryStats.fullBuilds,
+    personBuilds: researchSummaryStats.personBuilds,
+    lastReason: researchSummaryStats.lastReason
+  };
+}
+
+// Builds the whole-tree summary from the analytics cache. This is the ONE place
+// that iterates every person for the dashboard; everything else reads the result.
+function researchSummaryBlank() {
+  return {
+    people: 0, conflicts: 0, gaps: 0, recommendations: 0,
+    gapSeverity: { high: 0, medium: 0, low: 0 },
+    statusCounts: { open: 0, investigating: 0, resolved: 0, ignored: 0 },
+    confidenceBands: { high: 0, good: 0, moderate: 0, low: 0 },
+    confidenceTotal: 0, confidenceCount: 0,
+    queueStats: { size: 0, openTasks: 0 },
+    conflictPeople: 0, gapPeople: 0, recommendationPeople: 0,
+    lastUpdated: new Date().toISOString(),
+    buildMs: 0
+  };
+}
+
+function researchSummaryAdjust(row, direction) {
+  const summary = researchSummaryData;
+  const conflicts = row.conflicts.filter((finding) => !['resolved', 'ignored'].includes(finding.status));
+  summary.people += direction;
+  for (const [key, rows] of [['conflicts', conflicts], ['gaps', row.gaps], ['recommendations', row.recommendations]]) {
+    summary[key] += direction * rows.length;
+    const peopleKey = key === 'conflicts' ? 'conflictPeople' : key === 'gaps' ? 'gapPeople' : 'recommendationPeople';
+    if (rows.length) summary[peopleKey] += direction;
+  }
+  for (const gap of row.gaps) summary.gapSeverity[gap.severity] += direction;
+  for (const finding of [...row.conflicts, ...row.gaps, ...row.recommendations]) summary.statusCounts[finding.status || 'open'] += direction;
+  if (row.confidence) {
+    summary.confidenceBands[row.confidence.band.id] += direction;
+    summary.confidenceTotal += direction * row.confidence.score;
+    summary.confidenceCount += direction;
+  }
+}
+
+function researchSummaryUpdatePerson(personId) {
+  const previous = researchSummaryPersonRows.get(personId);
+  if (previous) researchSummaryAdjust(previous, -1);
+  const person = state.people.get(personId);
+  if (!person) {
+    researchSummaryPersonRows.delete(personId);
+    for (const map of Object.values(researchSummaryFindingMaps)) map.delete(personId);
+    return;
+  }
+  const conflicts = conflictsFor(person, { includeClosed: true });
+  const gaps = gapsFor(person);
+  const recommendations = recommendationsFor(person);
+  const row = {
+    conflicts, gaps, recommendations,
+    relatedSpouseIds: [...new Set(familiesForPerson(person).flatMap((family) => [family.husbandId, family.wifeId])
+      .filter((id) => id && id !== personId))],
+    confidence: researchConfidenceFor(personId, {
+      person, conflictCount: conflicts.filter((finding) => !['resolved', 'ignored'].includes(finding.status)).length,
+      majorGaps: gaps.filter((gap) => gap.severity === 'high').length
+    })
+  };
+  researchSummaryPersonRows.set(personId, row);
+  for (const [key, map] of Object.entries(researchSummaryFindingMaps)) {
+    if (row[key].length) map.set(personId, row[key]);
+    else map.delete(personId);
+  }
+  researchSummaryAdjust(row, 1);
+  researchSummaryStats.personBuilds += 1;
+}
+
+function researchSummaryRelatedPeople(personId) {
+  return researchSummaryPersonRows.get(personId)?.relatedSpouseIds || [];
+}
+
+function researchSummary() {
+  const tree = conflictTreeKey();
+  const threshold = researchGapThreshold();
+  const catalogue = window.KINSHIP_RESEARCH_SOURCES;
+  const treeChanged = researchSummaryTree !== tree;
+  if (!researchSummaryData || treeChanged || researchSummaryData.people !== state.people.size
+      || researchSummaryThreshold !== threshold || researchSummaryCatalogue !== catalogue
+      || (researchSummaryPeople !== state.people && !researchSummaryDirtyPeople.size)) {
+    researchSummaryFullDirty = true;
+    researchSummaryCacheValue = null;
+    researchSummaryRowsCache.clear();
+  }
+  if (treeChanged) { recommendationRevisions.clear(); researchSummaryQueueDirty = true; }
+  const key = researchSummaryKey();
+  if (researchSummaryCacheValue && researchSummaryCacheKey === key) {
+    researchSummaryStats.hits += 1;
+    return researchSummaryCacheValue;
+  }
+  const started = Date.now();
+  if (researchSummaryFullDirty) {
+    researchSummaryData = researchSummaryBlank();
+    researchSummaryPersonRows.clear();
+    for (const map of Object.values(researchSummaryFindingMaps)) map.clear();
+    for (const person of state.people.values()) researchSummaryUpdatePerson(person.id);
+    researchSummaryStats.fullBuilds += 1;
+    researchSummaryQueueDirty = true;
+  } else {
+    for (const personId of researchSummaryDirtyPeople) researchSummaryUpdatePerson(personId);
+  }
+  const summary = researchSummaryData;
+  if (researchSummaryQueueDirty) {
+    const records = typeof researchRecordsMap === 'function' ? researchRecordsMap() : new Map();
+    summary.queueStats = { size: records.size, openTasks: 0 };
+    for (const record of records.values()) summary.queueStats.openTasks += (record.researchTasks || []).filter((task) => !task.done).length;
+  }
+  researchSummaryFullDirty = false;
+  researchSummaryQueueDirty = false;
+  researchSummaryDirtyPeople.clear();
+  researchSummaryPeople = state.people;
+  researchSummaryTree = tree;
+  researchSummaryThreshold = threshold;
+  researchSummaryCatalogue = catalogue;
+  summary.lastUpdated = new Date().toISOString();
+  summary.averageConfidence = summary.confidenceCount ? Math.round(summary.confidenceTotal / summary.confidenceCount) : 0;
+  summary.buildMs = Date.now() - started;
+  researchSummaryCacheValue = summary;
+  researchSummaryCacheKey = key;
+  researchSummaryStats.builds += 1;
+  return summary;
+}
+
+function researchIntelligenceRows(category, { includeClosed = false } = {}) {
+  researchSummary();
+  const key = `${category}:${includeClosed}`;
+  if (!researchSummaryRowsCache.has(key)) {
+    const rows = [...researchSummaryFindingMaps[category].values()].flat();
+    researchSummaryRowsCache.set(key, category === 'conflicts' && !includeClosed
+      ? rows.filter((row) => !['resolved', 'ignored'].includes(row.status)) : rows);
+  }
+  return researchSummaryRowsCache.get(key);
+}
+
+// The shape the existing dashboard callers expect. Kept as a thin adapter so no
+// caller had to change when the scan moved behind a cache.
+function researchIntelligenceSummary() {
+  const summary = researchSummary();
+  return {
+    people: summary.people,
+    conflicts: summary.conflicts,
+    gaps: summary.gaps,
+    recommendations: summary.recommendations,
+    gapSeverity: summary.gapSeverity,
+    statusCounts: summary.statusCounts,
+    confidenceBands: summary.confidenceBands,
+    averageConfidence: summary.averageConfidence,
+    queueStats: summary.queueStats
+  };
+}
+// ---------------------------------------------------------------------------
+// 23e. Research Centre preferences
+// ---------------------------------------------------------------------------
+// Remembers how the user left the Research Centre: active tab, quick filter, gap
+// severity filter, sort order and the summary-scope filter. Stored per GEDCOM
+// through the existing selections layer, so it survives a reload and never leaks
+// between trees.
+//
+// Preferences are deliberately small and validated on read: an unknown tab or
+// sort falls back to the default instead of breaking the page.
+
+const researchPreferenceStorageKey = 'kinship-atlas:research-preferences:v1';
+
+const researchPreferenceDefaults = {
+  tab: 'dashboard',
+  quickFilter: '',            // '', conflicts, gaps, recommendations, investigating, low-confidence, queue
+  gapSeverity: '',            // '', high, medium, low
+  statusScope: 'open',        // open, active, all
+  gapSort: 'severity',        // severity, length, newest, oldest, person, birth, country
+  confidenceSort: ''          // '', highest, lowest
+};
+
+let researchPreferencesLoadedKey = '';
+let researchPreferencesValue = { ...researchPreferenceDefaults };
+
+const researchPreferenceTabs = ['dashboard', 'opportunities', 'backlog', 'board', 'brick-walls', 'sources', 'notable', 'statistics', 'completed'];
+const researchPreferenceQuickFilters = ['', 'conflicts', 'gaps', 'recommendations', 'investigating', 'low-confidence', 'queue'];
+const researchPreferenceScopes = ['open', 'active', 'all'];
+const researchPreferenceGapSorts = ['severity', 'length', 'newest', 'oldest', 'person', 'birth', 'country'];
+
+function researchPreferenceTreeKey() {
+  return state.fileName || '(no tree)';
+}
+
+function researchPreferences() {
+  const key = researchPreferenceTreeKey();
+  if (researchPreferencesLoadedKey === key) return researchPreferencesValue;
+  researchPreferencesLoadedKey = key;
+  researchPreferencesValue = { ...researchPreferenceDefaults };
+  let saved = null;
+  try { saved = readSelection(researchPreferenceStorageKey); } catch { saved = null; }
+  const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? saved.trees : {};
+  const stored = trees[key] && typeof trees[key] === 'object' ? trees[key] : {};
+  if (researchPreferenceTabs.includes(stored.tab)) researchPreferencesValue.tab = stored.tab;
+  if (researchPreferenceQuickFilters.includes(stored.quickFilter)) researchPreferencesValue.quickFilter = stored.quickFilter;
+  if (['', 'high', 'medium', 'low'].includes(stored.gapSeverity)) researchPreferencesValue.gapSeverity = stored.gapSeverity;
+  if (researchPreferenceScopes.includes(stored.statusScope)) researchPreferencesValue.statusScope = stored.statusScope;
+  if (researchPreferenceGapSorts.includes(stored.gapSort)) researchPreferencesValue.gapSort = stored.gapSort;
+  if (['', 'highest', 'lowest'].includes(stored.confidenceSort)) researchPreferencesValue.confidenceSort = stored.confidenceSort;
+  return researchPreferencesValue;
+}
+
+function researchPreferencesSave() {
+  let saved = null;
+  try { saved = readSelection(researchPreferenceStorageKey); } catch { saved = null; }
+  const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? { ...saved.trees } : {};
+  trees[researchPreferenceTreeKey()] = { ...researchPreferencesValue };
+  try { storeSelection(researchPreferenceStorageKey, { version: 1, trees }); } catch { /* storage full */ }
+}
+
+// Merge one preference and persist. Only known keys are accepted.
+function researchPreferencesSet(key, value) {
+  if (!(key in researchPreferenceDefaults)) return false;
+  researchPreferences();
+  researchPreferencesValue[key] = value;
+  researchPreferencesSave();
+  return true;
 }
 // ---------------------------------------------------------------------------
 // 24. Research Centre: the page (dashboard, opportunities, backlog, board)
@@ -18926,6 +19774,61 @@ let researchDrill = { typeId: '', shown: 0 };
 let researchWorkspaceId = '';
 let researchCache = { token: '', value: null };
 
+// ---- Research queue: findings -------------------------------------------------
+// A finding (conflict, gap, recommendation) can be pushed into the person's
+// research record so it appears on their board. Deduplicated on
+// personId + findingType + findingId, so clicking twice adds nothing.
+function researchQueueFindingKey(finding) {
+  return `${finding.personId}|${finding.findingType}|${finding.findingId}`;
+}
+
+function researchIsFindingQueued(finding) {
+  if (!finding) return false;
+  const record = researchRecord(finding.personId);
+  if (!record) return false;
+  const key = researchQueueFindingKey(finding);
+  return (record.queuedFindings || []).some((entry) => researchQueueFindingKey(entry) === key);
+}
+
+function researchQueueFinding(finding) {
+  if (!finding || !finding.personId) return false;
+  let record = researchRecord(finding.personId);
+  if (!record) record = researchAddToBacklog(finding.personId);
+  if (!record) return false;
+  if (researchIsFindingQueued(finding)) return false;
+  const confidence = typeof researchConfidenceFor === 'function' ? researchConfidenceFor(finding.personId) : null;
+  record.queuedFindings = [...(record.queuedFindings || []), {
+    personId: finding.personId,
+    personName: finding.personName || '',
+    findingType: finding.findingType,
+    findingId: finding.findingId,
+    severity: finding.severity || '',
+    confidenceScore: confidence ? confidence.score : 0,
+    country: finding.country || '',
+    createdDate: new Date().toISOString()
+  }].slice(-500);
+  researchLog(record, `Added to research queue: ${finding.label || finding.title || finding.findingType}.`);
+  if (typeof activityResearch === 'function') activityResearch('task-added', finding.personId, finding.label || finding.title || finding.findingType);
+  saveResearchCentre();
+  researchInvalidate();
+  if (typeof researchSummaryInvalidate === 'function') researchSummaryInvalidate('queue-change');
+  return true;
+}
+
+function researchUnqueueFinding(finding) {
+  if (!finding) return false;
+  const record = researchRecord(finding.personId);
+  if (!record) return false;
+  const key = researchQueueFindingKey(finding);
+  const before = (record.queuedFindings || []).length;
+  record.queuedFindings = (record.queuedFindings || []).filter((entry) => researchQueueFindingKey(entry) !== key);
+  if (record.queuedFindings.length === before) return false;
+  saveResearchCentre();
+  researchInvalidate();
+  if (typeof researchSummaryInvalidate === 'function') researchSummaryInvalidate('queue-change');
+  return true;
+}
+
 function researchBlankRecord(personId) {
   return {
     personId, addedDate: new Date().toISOString(), updatedDate: new Date().toISOString(),
@@ -18933,7 +19836,10 @@ function researchBlankRecord(personId) {
     notes: '', strategy: '', brickWall: false, researchTasks: [], activity: [],
     // Suggestion ids the researcher dismissed (the dismiss-all action). Kept so a
     // dismissed suggestion does not reappear on the next render.
-    ignoredSuggestions: []
+    ignoredSuggestions: [],
+    // Research findings pushed into the queue from the intelligence panels.
+    // Deduplicated by personId + findingType + findingId.
+    queuedFindings: []
   };
 }
 
@@ -18976,6 +19882,21 @@ function researchNormalizeRecord(raw) {
     .map((entry) => ({ date: typeof entry.date === 'string' ? entry.date : '', text: String(entry.text) }));
   record.ignoredSuggestions = (Array.isArray(raw.ignoredSuggestions) ? raw.ignoredSuggestions : [])
     .filter((id) => typeof id === 'string');
+  // Queued findings survive a reload; anything malformed is dropped rather than
+  // rendered. Bounded so a long-lived record cannot grow without limit.
+  record.queuedFindings = (Array.isArray(raw.queuedFindings) ? raw.queuedFindings : [])
+    .filter((entry) => entry && typeof entry === 'object' && entry.personId && entry.findingId && entry.findingType)
+    .slice(-500)
+    .map((entry) => ({
+      personId: String(entry.personId),
+      personName: String(entry.personName || ''),
+      findingType: String(entry.findingType),
+      findingId: String(entry.findingId),
+      severity: String(entry.severity || ''),
+      confidenceScore: Number(entry.confidenceScore) || 0,
+      country: String(entry.country || ''),
+      createdDate: typeof entry.createdDate === 'string' ? entry.createdDate : ''
+    }));
   return record;
 }
 
@@ -19025,6 +19946,7 @@ function loadResearchCentre() {
     if (Number.isFinite(priority)) researchPriorityOverrides.set(String(id).toLowerCase(), priority);
   }
   researchLoaded = true;
+  if (typeof researchIntelligenceSourcesChanged === 'function') researchIntelligenceSourcesChanged(researchSourcePreferencesSignature());
   let migratedNotes = false;
   let migrationFailed = false;
   for (const record of researchRecords.values()) {
@@ -19043,6 +19965,7 @@ function loadResearchCentre() {
 }
 
 function saveResearchCentre() {
+  if (typeof researchIntelligenceSourcesChanged === 'function') researchIntelligenceSourcesChanged(researchSourcePreferencesSignature());
   let saved = null;
   try { saved = readSelection(researchStorageKey); } catch { saved = null; }
   const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? { ...saved.trees } : {};
@@ -19282,6 +20205,11 @@ function researchOpportunityPeople(typeId, limit = Infinity) {
 
 // The catalogue the page works with: the data file, then any sources the
 // researcher added, with saved priority overrides applied.
+function researchSourcePreferencesSignature() {
+  return JSON.stringify([researchCustomSources, [...researchDisabledSources].sort(),
+    [...researchPriorityOverrides].sort(([left], [right]) => left.localeCompare(right))]);
+}
+
 function researchSources() {
   const base = researchSourceCatalogue().map((source) => ({
     ...source,
@@ -20114,6 +21042,7 @@ function researchStatisticsSection(analysis) {
 // ---------- Opportunities (drill-down) ----------
 
 function renderResearchOpportunities(container) {
+  container.append(researchIntelligencePanels());
   const analysis = researchAnalysis();
   if (researchDrill.typeId) {
     const type = researchOpportunityTypes.find((entry) => entry.id === researchDrill.typeId);
@@ -21103,27 +22032,66 @@ function notableEventThumbnail(row) {
 // The research-intelligence panels: conflicting facts, timeline gaps and
 // recommendations, each with a count and a drill-down list of the people affected.
 // All three read the shared analytics cache; nothing is recomputed per panel.
+let researchIntelligenceDrill = '';
+let researchIntelligenceShown = 50;
+let researchIntelligenceClosed = false;
+
 function researchIntelligencePanels() {
   const fragment = document.createDocumentFragment();
   if (typeof researchIntelligenceSummary !== 'function') return fragment;
 
   const groups = [
-    { key: 'conflicts', title: 'Conflicting Facts', note: 'Contradictory values recorded for the same fact.', rows: () => [...state.people.values()].map(conflictsFor).filter((list) => list.length).map((list) => list[0]) },
-    { key: 'gaps', title: 'Timeline Gaps', note: `More than ${defaultGapThresholdYears} years between recorded events.`, rows: () => [...state.people.values()].flatMap((person) => gapsFor(person).slice(0, 1)) },
-    { key: 'recommendations', title: 'Research Recommendations', note: 'Suggested research from country movement and recorded events.', rows: () => [...state.people.values()].flatMap((person) => recommendationsFor(person).slice(0, 1)) }
+    { key: 'conflicts', title: 'Conflicting Facts', note: 'Potentially contradictory values; review the source evidence before drawing conclusions.', rows: () => researchIntelligenceRows('conflicts', { includeClosed: researchIntelligenceDrill === 'conflicts' && researchIntelligenceClosed }) },
+    { key: 'gaps', title: 'Timeline Gaps', note: `More than ${researchGapThreshold()} years between recorded life events. Approximate date ranges are respected.`, rows: () => researchIntelligenceRows('gaps') },
+    { key: 'recommendations', title: 'Research Recommendations', note: 'Suggestions from recorded events, gaps, citations, journals and open hypotheses. No searches run automatically.', rows: () => researchIntelligenceRows('recommendations') }
   ];
 
   for (const group of groups) {
+    if (researchIntelligenceDrill && researchIntelligenceDrill !== group.key) continue;
     const rows = group.rows();
     const section = researchSection(`${group.title}${rows.length ? ` (${rows.length.toLocaleString()})` : ''}`, group.note);
+    section.dataset.intelligenceCategory = group.key;
+    if (group.key === 'gaps') {
+      const label = document.createElement('label');
+      label.textContent = 'Gap threshold (years) ';
+      const input = document.createElement('input');
+      input.type = 'number'; input.min = '1'; input.max = '200'; input.step = '1';
+      input.value = String(researchGapThreshold());
+      input.setAttribute('aria-label', 'Timeline gap threshold in years');
+      input.addEventListener('change', () => {
+        if (!researchGapThresholdSet(Number(input.value))) { input.value = String(researchGapThreshold()); return; }
+        renderResearchCentre();
+      });
+      label.append(input); section.append(label);
+    }
+    const action = (label, handler) => {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'button button-secondary';
+      button.textContent = label; button.addEventListener('click', handler);
+      return button;
+    };
+    if (researchIntelligenceDrill) {
+      section.append(action('All intelligence opportunities', () => { researchIntelligenceDrill = ''; renderResearchCentre(); }));
+      if (group.key === 'conflicts') {
+        const label = document.createElement('label');
+        const toggle = document.createElement('input');
+        toggle.type = 'checkbox'; toggle.checked = researchIntelligenceClosed;
+        toggle.addEventListener('change', () => { researchIntelligenceClosed = toggle.checked; renderResearchCentre(); });
+        label.append(toggle, document.createTextNode(' Include resolved and ignored conflicts'));
+        section.append(label);
+      }
+    }
     if (!rows.length) {
       section.append(researchEmptyState('Nothing to review', 'No ' + group.title.toLocaleLowerCase() + ' found in this tree.'));
+      if (!researchIntelligenceDrill && group.key === 'conflicts') section.append(action('Review Conflicting Facts', () => {
+        researchIntelligenceDrill = 'conflicts'; researchIntelligenceShown = 50; renderResearchCentre();
+      }));
       fragment.append(section);
       continue;
     }
     const list = document.createElement('ul');
     list.className = 'research-intel-list';
-    for (const row of rows.slice(0, 25)) {
+    for (const row of rows.slice(0, researchIntelligenceDrill ? researchIntelligenceShown : 25)) {
       const item = document.createElement('li');
       item.className = 'research-intel-item';
       const who = document.createElement('button');
@@ -21137,16 +22105,65 @@ function researchIntelligencePanels() {
       else if (group.key === 'gaps') detail.textContent = `${row.years} year gap: ${row.from.year} → ${row.to.year} · try ${row.suggestions.slice(0, 3).join(', ')}`;
       else detail.textContent = `${row.title} — ${row.reason}`;
       item.append(who, detail);
+      if (researchIntelligenceDrill && group.key === 'gaps') {
+        const context = document.createElement('p');
+        context.textContent = `Start event: ${row.from.label} (${row.from.year}) ${row.from.place || ''} · End event: ${row.to.label} (${row.to.year}) ${row.to.place || ''} · Suggested missing records: ${row.suggestions.join(', ')}`;
+        item.append(context);
+      }
+      if (researchIntelligenceDrill && group.key === 'recommendations') {
+        const records = document.createElement('p');
+        records.textContent = `Suggested record types: ${row.recordTypes.join(', ')}`;
+        const sources = document.createElement('p');
+        sources.append(document.createTextNode('Suggested sources: '));
+        if (!row.suggestedSources.length) sources.append(document.createTextNode('Use existing notes and citations, or consult the source library.'));
+        for (const [index, source] of row.suggestedSources.entries()) {
+          if (index) sources.append(document.createTextNode(', '));
+          const link = document.createElement('a');
+          link.textContent = source.name;
+          if (/^https?:\/\//i.test(source.url)) {
+            link.href = source.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+          }
+          sources.append(link);
+        }
+        item.append(records, sources);
+      }
+      if (researchIntelligenceDrill && group.key === 'conflicts') {
+        for (const value of row.values) {
+          const evidence = document.createElement('p');
+          evidence.textContent = `${value.value} · Sources: ${value.sources.length ? value.sources.map((id) => `${id}: ${state.sources.get(id)?.title || 'Untitled source'}`).join('; ') : 'No cited sources'} · Events: ${value.events.map((event) => `${event.type} ${event.date || 'Undated'} ${event.place || ''}${event.familyId ? ` [${event.familyId}]` : ''}`).join('; ')}`;
+          item.append(evidence);
+        }
+        const status = document.createElement('select');
+        status.setAttribute('aria-label', `Conflict status for ${row.personName}: ${row.label}`);
+        for (const value of conflictStatuses) status.append(new Option(value[0].toUpperCase() + value.slice(1), value));
+        status.value = row.status;
+        status.addEventListener('change', () => {
+          if (!conflictStatusSet(row.id, status.value)) { status.value = row.status; return; }
+          renderDetails();
+          renderResearchCentre();
+        });
+        item.append(status);
+      }
       list.append(item);
     }
-    if (rows.length > 25) {
-      const more = document.createElement('li');
-      more.className = 'research-intel-more';
-      more.textContent = `…and ${(rows.length - 25).toLocaleString()} more`;
-      list.append(more);
-    }
     section.append(list);
+    if (!researchIntelligenceDrill) section.append(action(`Review ${group.title}`, () => {
+      researchIntelligenceDrill = group.key; researchIntelligenceShown = 50; renderResearchCentre();
+    }));
+    else if (rows.length > researchIntelligenceShown) section.append(action('Show 50 more findings', () => {
+      researchIntelligenceShown += 50; renderResearchCentre();
+    }));
     fragment.append(section);
+  }
+  if (window.KINSHIP_ANALYTICS_DEBUG === true) {
+    const diagnostics = researchSection('Analytics diagnostics', 'Developer-only cache metrics; enable with window.KINSHIP_ANALYTICS_DEBUG = true.');
+    const stats = analyticsStatsSnapshot();
+    const metrics = document.createElement('p');
+    metrics.className = 'research-intel-detail';
+    const summaryStats = researchSummaryCacheSnapshot();
+    metrics.textContent = `Cache entries: ${stats.entries} · Cache hits: ${stats.hits} · Cache misses: ${stats.misses} · Rebuild count: ${stats.rebuilds} · Average analysis time: ${stats.averageMs} ms · Last invalidation: ${stats.lastInvalidation || 'None'} · Summary builds: ${summaryStats.builds} · People summarised: ${summaryStats.personBuilds}`;
+    diagnostics.append(metrics);
+    fragment.append(diagnostics);
   }
   return fragment;
 }

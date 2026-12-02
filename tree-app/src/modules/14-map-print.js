@@ -708,18 +708,31 @@
     return plan.merges.filter((merge) => ids.has(merge.incomingId));
   }
 
+  // Every same-name/different-date review is ambiguous, so the safe default is to
+  // leave the person out (Skip). Seeding the plan (not just the dropdown) keeps the
+  // counter, the confirm button and the eventual import in agreement with the UI.
+  // Returns how many reviews it had to fill in.
+  function seedGedcomNameReviewSkips(plan) {
+    const nameReviews = Array.isArray(plan?.nameReviews) ? plan.nameReviews : [];
+    if (!plan || !(plan.reviewChoices instanceof Map)) return 0;
+    let seeded = 0;
+    for (const review of nameReviews) {
+      if (!plan.reviewChoices.has(review.incomingId)) {
+        plan.reviewChoices.set(review.incomingId, 'skip');
+        seeded += 1;
+      }
+    }
+    return seeded;
+  }
+
   function renderGedcomImportReviews(plan) {
     // Same-name / different-date reviews come first: they need a decision before
     // anything can be imported.
     const nameReviews = Array.isArray(plan.nameReviews) ? plan.nameReviews : [];
     gedcomImport.nameReviewSection.hidden = !nameReviews.length;
-    // The visible default is "Skip", so the choice must exist in the plan too -
-    // otherwise the dialog would show Skip while still refusing to import.
-    for (const review of nameReviews) {
-      if (!plan.reviewChoices.has(review.incomingId)) plan.reviewChoices.set(review.incomingId, 'skip');
-    }
-    // Recompute so the seeded Skip choices are reflected in the import counts.
-    if (nameReviews.length && typeof resolveGedcomImportReviews === 'function') resolveGedcomImportReviews(plan);
+    // Default every review to Skip, then recompute so the counts and the confirm
+    // button reflect those choices rather than showing "N still need a choice".
+    if (seedGedcomNameReviewSkips(plan) && typeof resolveGedcomImportReviews === 'function') resolveGedcomImportReviews(plan);
     gedcomImport.nameReviews.replaceChildren(...nameReviews.map((review) => {
       const person = plan.incoming.people.get(review.incomingId);
       const row = document.createElement('li');
@@ -732,13 +745,14 @@
       select.dataset.importReview = person.id;
       select.setAttribute('aria-label', `Choose how to handle same-name person ${person.name}, file @${person.id}@`);
       select.add(new Option('Choose how to handle this person...', ''));
+      // Skip is listed before "Add as a new person" because it is the default.
+      select.add(new Option('Skip this person', 'skip'));
       select.add(new Option('Add as a new person', 'new'));
       for (const match of review.matches) {
         const existing = state.people.get(match.existingId);
         const place = existing.events.find((event) => event.type === 'BIRT')?.place || '';
         select.add(new Option(`Link to ${existing.name} · b. ${birthDateOf(existing)}${place ? ` · ${place}` : ''} · tree @${existing.id}@`, `match:${existing.id}`));
       }
-      select.add(new Option('Skip this person', 'skip'));
       // Default to Skip: a same-name/different-date person is ambiguous, and the
       // safe outcome is to import nothing until the user deliberately changes it.
       select.value = plan.reviewChoices.get(review.incomingId) || 'skip';
@@ -891,6 +905,14 @@
     const panel = gedcomImport.dialog.querySelector('.dialog-panel');
     if (panel) panel.scrollTop = 0;
     gedcomImport.dialog.scrollTop = 0;
+    // A second pass after layout: focusing a control or the dialog's own scroll
+    // restoration can push the pane back to the bottom once it is laid out.
+    const resetScroll = () => {
+      if (panel) panel.scrollTop = 0;
+      gedcomImport.dialog.scrollTop = 0;
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { resetScroll(); requestAnimationFrame(resetScroll); });
+    else setTimeout(resetScroll, 0);
   }
   const onReviewChange = (event) => {
     const select = event.target.closest('select[data-import-review]');
