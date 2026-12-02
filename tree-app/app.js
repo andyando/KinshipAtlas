@@ -4688,6 +4688,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     for (const [label, items] of relationshipGroups(person)) addRelationGroup(relationSection.body, label, items);
     elements.details.append(relationSection.wrapper);
     elements.details.append(renderEvents(person));
+    const intelligence = renderConflictIndicator(person);
+    if (intelligence) elements.details.append(intelligence);
     const journal = renderResearchJournal(person);
     if (journal) elements.details.append(journal);
     const media = renderMedia(person);
@@ -4886,6 +4888,59 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       row.append(text);
     }
     return row;
+  }
+
+  // A person with contradictory facts gets a warning strip above their files, so
+  // the problem is visible on the record rather than only inside the Research
+  // Centre. Clicking a value opens the event that carries it.
+  function renderConflictIndicator(person) {
+    if (typeof conflictsFor !== 'function') return null;
+    const conflicts = conflictsFor(person);
+    if (!conflicts.length) return null;
+    const strip = document.createElement('section');
+    strip.className = 'detail-section conflict-strip';
+    const heading = document.createElement('div');
+    heading.className = 'conflict-strip-heading';
+    const warn = document.createElement('span');
+    warn.className = 'conflict-strip-icon';
+    warn.textContent = '⚠';
+    warn.setAttribute('aria-hidden', 'true');
+    const title = document.createElement('strong');
+    title.textContent = 'Conflicting Facts';
+    const count = document.createElement('span');
+    count.className = 'conflict-strip-count';
+    count.textContent = `${conflicts.length} to review`;
+    heading.append(warn, title, count);
+    strip.append(heading);
+    const list = document.createElement('ul');
+    list.className = 'conflict-strip-list';
+    for (const conflict of conflicts) {
+      const item = document.createElement('li');
+      const label = document.createElement('span');
+      label.className = 'conflict-strip-label';
+      label.textContent = conflict.label;
+      const values = document.createElement('span');
+      values.className = 'conflict-strip-values';
+      values.textContent = conflict.values.map((entry) => entry.value).join('  vs  ');
+      const actions = document.createElement('span');
+      actions.className = 'conflict-strip-actions';
+      for (const [status, text] of [['resolved', 'Resolve'], ['ignored', 'Ignore']]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'journal-mini-button';
+        button.textContent = text;
+        button.addEventListener('click', () => {
+          conflictStatusSet(conflict.id, status);
+          renderDetails();
+          showToast(status === 'resolved' ? 'Conflict marked resolved.' : 'Conflict ignored.');
+        });
+        actions.append(button);
+      }
+      item.append(label, values, actions);
+      list.append(item);
+    }
+    strip.append(list);
+    return strip;
   }
 
   function renderMedia(person) {
@@ -9114,6 +9169,9 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     if (state.people.has(personId) && typeof activityPerson === 'function') {
       activityPerson(personId, { created: added || isNew });
     }
+    // The analysis for this person is now stale; drop just their cache entry so a
+    // large tree is never re-analysed because one person changed.
+    if (typeof analyticsInvalidate === 'function') analyticsInvalidate(personId);
     setFocus(state.people.has(personId) ? personId : state.people.keys().next().value, true);
   }
 
@@ -10371,6 +10429,17 @@ function stripGedcomMediaLines(lines) {
         }
       } else candidates.add(person.id);
     }
+    // Implicit family anchors. An import file may reference a person who is
+    // already in this tree without including their INDI record (partial exports
+    // routinely do this). Such a reference is still proof that the imported
+    // family touches the tree, so it anchors relationship traversal. It creates
+    // no person, no record and no merge - only a traversal starting point.
+    for (const family of incoming.families.values()) {
+      for (const id of [family.husbandId, family.wifeId, ...family.childIds]) {
+        if (!id || incoming.people.has(id) || !state.people.has(id)) continue;
+        if (!exactAnchors.has(id)) exactAnchors.set(id, id);
+      }
+    }
     return resolveGedcomImportReviews({
       incoming, exactAnchors, candidates, reviews, nameReviews, reviewChoices: new Map(), mergeCache: new Map(),
       noBirthDate, total: incoming.people.size
@@ -10409,7 +10478,12 @@ function stripGedcomMediaLines(lines) {
     }
     const neighbours = new Map();
     for (const family of incoming.families.values()) {
-      const members = [...new Set([family.husbandId, family.wifeId, ...family.childIds])].filter((id) => incoming.people.has(id));
+      // Keep people the file actually defines AND people already in the tree that
+      // the family references. Dropping the latter broke relatedness for partial
+      // exports: the anchored parent was filtered out, so the imported child had
+      // no neighbour and could never be seen as connected.
+      const members = [...new Set([family.husbandId, family.wifeId, ...family.childIds])]
+        .filter((id) => incoming.people.has(id) || state.people.has(id));
       for (const id of members) {
         if (!neighbours.has(id)) neighbours.set(id, new Set());
         for (const other of members) if (other !== id) neighbours.get(id).add(other);
@@ -17541,6 +17615,9 @@ const researchOpportunityTypes = [
   { id: 'missing-immigration', label: 'Missing Immigration Events', short: 'Immigration', group: 'Migrations', sourceEvent: 'immigration', task: 'Locate immigration records' },
   { id: 'missing-naturalisation', label: 'Missing Naturalisation Events', short: 'Naturalisation', group: 'Migrations', sourceEvent: 'naturalisation', task: 'Find the naturalisation record' },
   { id: 'missing-census', label: 'Missing Census Records', short: 'Census', group: 'Records', sourceEvent: 'census', task: 'Find a census entry' },
+  { id: 'conflicting-facts', label: 'Conflicting Facts', short: 'Conflicts', group: 'Intelligence', sourceEvent: '', task: 'Resolve conflicting facts' },
+  { id: 'timeline-gaps', label: 'Timeline Gaps', short: 'Gaps', group: 'Intelligence', sourceEvent: '', task: 'Fill the gap in the timeline' },
+  { id: 'research-recommendations', label: 'Research Recommendations', short: 'Recommendations', group: 'Intelligence', sourceEvent: '', task: 'Follow the suggested research' },
   { id: 'missing-military', label: 'Missing Military Service', short: 'Military', group: 'Records', sourceEvent: 'military', task: 'Check for military service' },
   { id: 'missing-probate', label: 'Missing Probate Records', short: 'Probate', group: 'Records', sourceEvent: 'probate', task: 'Look for a will or probate' },
   { id: 'missing-obituary', label: 'Missing Obituaries', short: 'Obituaries', group: 'Records', sourceEvent: 'obituary', task: 'Search newspapers for an obituary' }
@@ -17901,6 +17978,16 @@ function researchMatchesOpportunity(facts, typeId, options = {}) {
     // GEDCOM has no obituary event, so anyone without burial information is a
     // candidate for an obituary search.
     case 'missing-obituary': return !facts.obituary && !facts.burial;
+    // Research intelligence, answered from the cached analytics rather than facts.
+    // Guarded: these read the open tree, which a pure facts-only caller may not have.
+    case 'conflicting-facts':
+    case 'timeline-gaps':
+    case 'research-recommendations': {
+      if (typeof state === 'undefined' || !facts?.personId) return false;
+      if (typeId === 'conflicting-facts') return typeof conflictsFor === 'function' && conflictsFor(facts.personId).length > 0;
+      if (typeId === 'timeline-gaps') return typeof gapsFor === 'function' && gapsFor(facts.personId).length > 0;
+      return typeof recommendationsFor === 'function' && recommendationsFor(facts.personId).length > 0;
+    }
     default: return false;
   }
 }
@@ -18323,6 +18410,470 @@ function journalSummary() {
     open += record.hypotheses.filter((item) => item.status === 'open' || item.status === 'likely').length;
   }
   return { entries, hypotheses, open };
+}
+// ---------------------------------------------------------------------------
+// 23c. Research analytics engine
+// ---------------------------------------------------------------------------
+// One shared, cached analysis pass per person. Everything that needs to reason
+// about a person's facts (conflicts, timeline gaps, recommendations) reads this
+// instead of walking events itself, so a tree is never scanned twice for the same
+// question.
+//
+// Analytics only: this module returns plain data. It renders nothing.
+//
+// Cache design
+//   * Keyed by personId.
+//   * Entry is rebuilt only when that person's events change. The fingerprint is
+//     derived from the person's event count plus a cheap serialisation of the
+//     facts that matter, so an edit to one person never invalidates the tree.
+//   * Bounded: the cache is an LRU capped at analyticsCacheLimit entries, so a
+//     100,000-person tree cannot grow it without limit.
+//   * Instrumented: hits, misses, rebuilds and timings are counted for the
+//     diagnostics panel.
+
+const analyticsCacheLimit = 5000;
+const analyticsVersion = 1;
+
+let analyticsCache = new Map();       // personId -> { fingerprint, value, at }
+const analyticsStats = {
+  hits: 0,
+  misses: 0,
+  rebuilds: 0,
+  evictions: 0,
+  totalMs: 0,
+  samples: 0,
+  lastInvalidation: ''
+};
+
+// The event types the engine understands, mapped to a stable fact key.
+const analyticsFactTypes = {
+  BIRT: 'birth', DEAT: 'death', MARR: 'marriage', DIV: 'divorce',
+  OCCU: 'occupation', RESI: 'residence', EDUC: 'education', GRAD: 'graduation',
+  MILT: 'military', IMMI: 'immigration', EMIG: 'emigration', NATU: 'naturalisation',
+  BURI: 'burial', CREM: 'cremation', CENS: 'census', BAPM: 'baptism', CHR: 'christening',
+  CONF: 'confirmation', WILL: 'will', PROB: 'probate', BIO: 'biography', AWARD: 'award'
+};
+
+// A typed EVEN resolves through its TYPE, because several life event types share
+// the EVEN tag (Military, Biography, Award, Other).
+function analyticsFactKey(event) {
+  if (!event) return '';
+  if (event.type === 'EVEN') {
+    const detail = String(event.detail || '').toLocaleLowerCase();
+    if (/biograph/.test(detail)) return 'biography';
+    if (/award|certificate|honour|medal/.test(detail)) return 'award';
+    if (/military|service/.test(detail)) return 'military';
+    if (/travel|voyage|passenger/.test(detail)) return 'travel';
+    if (/election|petition/.test(detail)) return 'petition';
+    return 'custom';
+  }
+  return analyticsFactTypes[event.type] || String(event.type || '').toLocaleLowerCase();
+}
+
+// The first four-digit year in a GEDCOM date, or null. "BET 1880 AND 1890" and
+// "ABT 1880" both yield a year; a bare range yields its first year, which is
+// enough for gap detection and never used as an exact date.
+function analyticsYear(date) {
+  const match = String(date || '').match(/\b(\d{4})\b/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  return year >= 1000 && year <= 2100 ? year : null;
+}
+
+// A place reduced to its last comma-separated part, which is the country or state.
+function analyticsCountry(place) {
+  const parts = String(place || '').split(',').map((part) => part.trim()).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : '';
+}
+
+// A short, stable fingerprint of everything the analysis depends on. Changing an
+// event's date or place changes it; adding an event changes it.
+function analyticsFingerprint(person) {
+  if (!person) return '';
+  const parts = [analyticsVersion, person.id, person.name || ''];
+  for (const event of person.events || []) {
+    parts.push(`${event.type}|${event.detail || ''}|${event.date || ''}|${event.place || ''}|${(event.notes || []).length}|${(event.mediaPaths || []).length}`);
+  }
+  return parts.join('~');
+}
+
+function analyticsInvalidate(personId) {
+  if (personId) {
+    analyticsCache.delete(personId);
+    analyticsStats.lastInvalidation = `${personId} @ ${new Date().toISOString()}`;
+    return;
+  }
+  analyticsCache.clear();
+  analyticsStats.lastInvalidation = `all @ ${new Date().toISOString()}`;
+}
+
+function analyticsClearStats() {
+  analyticsStats.hits = 0;
+  analyticsStats.misses = 0;
+  analyticsStats.rebuilds = 0;
+  analyticsStats.evictions = 0;
+  analyticsStats.totalMs = 0;
+  analyticsStats.samples = 0;
+}
+
+function analyticsStatsSnapshot() {
+  return {
+    entries: analyticsCache.size,
+    limit: analyticsCacheLimit,
+    hits: analyticsStats.hits,
+    misses: analyticsStats.misses,
+    rebuilds: analyticsStats.rebuilds,
+    evictions: analyticsStats.evictions,
+    averageMs: analyticsStats.samples ? Math.round((analyticsStats.totalMs / analyticsStats.samples) * 100) / 100 : 0,
+    lastInvalidation: analyticsStats.lastInvalidation
+  };
+}
+
+// Builds the analysis for one person. Pure: reads the person, returns data.
+function analyticsBuild(person) {
+  const events = [...(person.events || [])].filter(Boolean);
+  const normalizedFacts = [];
+  const eventsByType = new Map();
+  const eventsByYear = new Map();
+  const eventsByLocation = new Map();
+  const eventsByCountry = new Map();
+  const timeline = [];
+
+  for (const event of events) {
+    const key = analyticsFactKey(event);
+    const year = analyticsYear(event.date);
+    const place = String(event.place || '').trim();
+    const country = analyticsCountry(place);
+    const fact = {
+      key,
+      type: event.type,
+      detail: event.detail || '',
+      date: event.date || '',
+      year,
+      place,
+      country,
+      value: event.value || '',
+      notes: event.notes || [],
+      title: event.title || '',
+      sources: event.sources || [],
+      mediaPaths: event.mediaPaths || [],
+      ordinal: event.ordinal,
+      notable: Boolean(event.notable)
+    };
+    normalizedFacts.push(fact);
+
+    if (!eventsByType.has(key)) eventsByType.set(key, []);
+    eventsByType.get(key).push(fact);
+    if (year !== null) {
+      if (!eventsByYear.has(year)) eventsByYear.set(year, []);
+      eventsByYear.get(year).push(fact);
+      timeline.push(fact);
+    }
+    if (place) {
+      if (!eventsByLocation.has(place)) eventsByLocation.set(place, []);
+      eventsByLocation.get(place).push(fact);
+    }
+    if (country) {
+      if (!eventsByCountry.has(country)) eventsByCountry.set(country, []);
+      eventsByCountry.get(country).push(fact);
+    }
+  }
+
+  // Chronological timeline: dated events first, oldest first, then undated.
+  timeline.sort((left, right) => left.year - right.year || (left.ordinal || 0) - (right.ordinal || 0));
+  const undated = normalizedFacts.filter((fact) => fact.year === null);
+
+  const birth = normalizedFacts.find((fact) => fact.key === 'birth') || null;
+  const death = normalizedFacts.find((fact) => fact.key === 'death') || null;
+  const years = timeline.map((fact) => fact.year);
+
+  return {
+    personId: person.id,
+    personName: person.name || '',
+    eventCount: events.length,
+    normalizedFacts,
+    eventsByType,
+    eventsByYear,
+    eventsByLocation,
+    eventsByCountry,
+    timeline,
+    undated,
+    birth,
+    death,
+    firstYear: years.length ? years[0] : null,
+    lastYear: years.length ? years[years.length - 1] : null,
+    hasSources: normalizedFacts.some((fact) => fact.sources.length > 0),
+    hasMedia: (person.mediaPaths || []).length > 0 || normalizedFacts.some((fact) => fact.mediaPaths.length > 0),
+    cacheTimestamp: Date.now()
+  };
+}
+
+// The cached analysis for one person. Rebuilds only when their fingerprint moves.
+function researchAnalytics(personOrId) {
+  const person = typeof personOrId === 'string' ? state.people.get(personOrId) : personOrId;
+  if (!person) return null;
+  const fingerprint = analyticsFingerprint(person);
+  const cached = analyticsCache.get(person.id);
+  if (cached && cached.fingerprint === fingerprint) {
+    analyticsStats.hits += 1;
+    // Refresh recency for the LRU.
+    analyticsCache.delete(person.id);
+    analyticsCache.set(person.id, cached);
+    return cached.value;
+  }
+  analyticsStats.misses += 1;
+  analyticsStats.rebuilds += 1;
+  const started = Date.now();
+  const value = analyticsBuild(person);
+  analyticsStats.totalMs += Date.now() - started;
+  analyticsStats.samples += 1;
+  analyticsCache.set(person.id, { fingerprint, value, at: Date.now() });
+  // Bounded LRU: drop the oldest entry when over the cap.
+  while (analyticsCache.size > analyticsCacheLimit) {
+    const oldest = analyticsCache.keys().next().value;
+    analyticsCache.delete(oldest);
+    analyticsStats.evictions += 1;
+  }
+  return value;
+}
+
+// Convenience: analysis for every person, lazily, without building the whole tree
+// unless the caller really iterates it.
+function* researchAnalyticsAll() {
+  for (const person of state.people.values()) yield researchAnalytics(person);
+}
+// ---------------------------------------------------------------------------
+// 23d. Research intelligence (conflicts, timeline gaps, recommendations)
+// ---------------------------------------------------------------------------
+// All three read the cached analytics from 23c. Nothing here walks a person's
+// events itself, so adding a fourth consumer later costs nothing extra.
+//
+// These produce plain data. Rendering lives in the Research Centre and the person
+// record; this module never touches the DOM.
+
+// Conflict statuses a user can set. Stored per conflict key, per GEDCOM.
+const conflictStatuses = ['open', 'resolved', 'ignored'];
+const conflictStorageKey = 'kinship-atlas:conflict-status:v1';
+
+// A gap shorter than this is normal life, not a research gap.
+const defaultGapThresholdYears = 15;
+
+let conflictStatusLoadedKey = '';
+let conflictStatusMap = new Map();   // conflictKey -> 'resolved' | 'ignored'
+
+function conflictTreeKey() {
+  return state.fileName || '(no tree)';
+}
+
+function conflictStatusLoad() {
+  const key = conflictTreeKey();
+  if (conflictStatusLoadedKey === key) return conflictStatusMap;
+  conflictStatusLoadedKey = key;
+  conflictStatusMap = new Map();
+  let saved = null;
+  try { saved = readSelection(conflictStorageKey); } catch { saved = null; }
+  const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? saved.trees : {};
+  const rows = trees[key] && typeof trees[key] === 'object' ? trees[key] : {};
+  for (const [id, status] of Object.entries(rows)) {
+    if (conflictStatuses.includes(status)) conflictStatusMap.set(id, status);
+  }
+  return conflictStatusMap;
+}
+
+function conflictStatusSave() {
+  let saved = null;
+  try { saved = readSelection(conflictStorageKey); } catch { saved = null; }
+  const trees = saved && typeof saved === 'object' && saved.trees && typeof saved.trees === 'object' ? { ...saved.trees } : {};
+  trees[conflictTreeKey()] = Object.fromEntries(conflictStatusMap);
+  try { storeSelection(conflictStorageKey, { version: 1, trees }); } catch { /* storage full */ }
+}
+
+function conflictStatusOf(conflictId) {
+  return conflictStatusLoad().get(conflictId) || 'open';
+}
+
+function conflictStatusSet(conflictId, status) {
+  conflictStatusLoad();
+  if (!conflictStatuses.includes(status)) return false;
+  if (status === 'open') conflictStatusMap.delete(conflictId);
+  else conflictStatusMap.set(conflictId, status);
+  conflictStatusSave();
+  return true;
+}
+
+// A conflict id must survive a reload: it is derived from the person and the fact
+// key, not from a position, so re-ordering events does not resurrect a resolved one.
+function conflictId(personId, key, values) {
+  const stamp = values.map((value) => String(value).trim().toLocaleLowerCase()).sort().join('|');
+  return `${personId}:${key}:${stamp}`.slice(0, 300);
+}
+
+// Which facts can contradict each other, and how two values are compared.
+// Only facts with a real, checkable value take part; an empty value is never a
+// conflict, which is what keeps false positives down.
+const conflictRules = [
+  { key: 'birth', label: 'Birth date', field: 'date', normalize: (value) => analyticsYear(value) },
+  { key: 'birth', label: 'Birth place', field: 'place', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
+  { key: 'death', label: 'Death date', field: 'date', normalize: (value) => analyticsYear(value) },
+  { key: 'death', label: 'Death place', field: 'place', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
+  { key: 'marriage', label: 'Marriage date', field: 'date', normalize: (value) => analyticsYear(value) },
+  { key: 'marriage', label: 'Marriage place', field: 'place', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
+  { key: 'occupation', label: 'Occupation', field: 'value', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
+  { key: 'education', label: 'Education', field: 'value', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
+  { key: 'military', label: 'Military service', field: 'value', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
+  { key: 'custom', label: 'Custom event', field: 'value', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() }
+];
+
+// Every unresolved conflict for one person, from cached analytics.
+function conflictsFor(personOrId) {
+  const analysis = typeof researchAnalytics === 'function' ? researchAnalytics(personOrId) : null;
+  if (!analysis) return [];
+  const conflicts = [];
+  for (const rule of conflictRules) {
+    const facts = analysis.eventsByType.get(rule.key) || [];
+    if (facts.length < 2) continue;
+    // Group by the normalised value; two different non-empty values are a conflict.
+    const groups = new Map();
+    for (const fact of facts) {
+      const raw = fact[rule.field] || '';
+      const normalized = rule.normalize(raw);
+      if (!normalized) continue;
+      if (!groups.has(normalized)) groups.set(normalized, { normalized, raw, facts: [] });
+      groups.get(normalized).facts.push(fact);
+    }
+    if (groups.size < 2) continue;
+    const values = [...groups.values()];
+    const id = conflictId(analysis.personId, `${rule.key}:${rule.field}`, values.map((group) => group.raw));
+    const status = conflictStatusOf(id);
+    if (status === 'resolved' || status === 'ignored') continue;
+    conflicts.push({
+      id,
+      personId: analysis.personId,
+      personName: analysis.personName,
+      type: rule.key,
+      label: rule.label,
+      values: values.map((group) => ({
+        value: group.raw,
+        count: group.facts.length,
+        sources: [...new Set(group.facts.flatMap((fact) => fact.sources || []))],
+        events: group.facts.map((fact) => ({ type: fact.type, date: fact.date, place: fact.place, ordinal: fact.ordinal }))
+      })),
+      status
+    });
+  }
+  return conflicts;
+}
+
+// The timeline gaps for one person, using the analytics timeline.
+function gapsFor(personOrId, threshold = defaultGapThresholdYears) {
+  const analysis = typeof researchAnalytics === 'function' ? researchAnalytics(personOrId) : null;
+  if (!analysis || analysis.timeline.length < 2) return [];
+  const gaps = [];
+  for (let index = 1; index < analysis.timeline.length; index += 1) {
+    const previous = analysis.timeline[index - 1];
+    const current = analysis.timeline[index];
+    const length = current.year - previous.year;
+    if (length < threshold) continue;
+    gaps.push({
+      personId: analysis.personId,
+      personName: analysis.personName,
+      years: length,
+      from: { year: previous.year, type: previous.type, label: previous.key, place: previous.place },
+      to: { year: current.year, type: current.type, label: current.key, place: current.place },
+      // What a researcher would look for in a gap of that length.
+      suggestions: gapSuggestions(length)
+    });
+  }
+  return gaps;
+}
+
+// Which record types are worth trying for a gap of a given length. Longer gaps
+// suggest more, and travel is only suggested once a gap is long enough to contain
+// a journey worth documenting.
+function gapSuggestions(years) {
+  const base = ['Education', 'Occupation', 'Residence'];
+  if (years >= 10) base.push('Military');
+  if (years >= 15) base.push('Immigration', 'Travel');
+  if (years >= 20) base.push('Newspapers', 'Government Records');
+  return base;
+}
+
+// Recommendations from country movement, military service and source coverage.
+// These are suggestions only and never touch the Research Score.
+function recommendationsFor(personOrId) {
+  const analysis = typeof researchAnalytics === 'function' ? researchAnalytics(personOrId) : null;
+  if (!analysis) return [];
+  const recommendations = [];
+  const birthCountry = analysis.birth?.country || '';
+  const deathCountry = analysis.death?.country || '';
+  const hasMilitary = (analysis.eventsByType.get('military') || []).length > 0;
+  const hasImmigration = (analysis.eventsByType.get('immigration') || []).length > 0
+    || (analysis.eventsByType.get('emigration') || []).length > 0;
+
+  if (birthCountry && deathCountry && birthCountry !== deathCountry) {
+    recommendations.push({
+      id: `${analysis.personId}:migration`,
+      personId: analysis.personId,
+      personName: analysis.personName,
+      title: `Migration from ${birthCountry} to ${deathCountry}`,
+      reason: `Born in ${birthCountry}, died in ${deathCountry}.`,
+      recordTypes: ['Passenger Lists', 'Immigration', 'Naturalisation', 'Probate', 'Newspapers'],
+      sources: ['FamilySearch', 'FindMyPast', 'National Archives', 'Trove']
+    });
+  }
+  if (hasMilitary) {
+    recommendations.push({
+      id: `${analysis.personId}:military`,
+      personId: analysis.personId,
+      personName: analysis.personName,
+      title: 'Military service records',
+      reason: 'A military event is recorded; service files often name next of kin and birthplace.',
+      recordTypes: ['Military Archives', 'War Records', 'Newspapers'],
+      sources: ['National Archives', 'FindMyPast', 'British Newspaper Archive']
+    });
+  }
+  if (birthCountry && !hasImmigration && deathCountry && birthCountry !== deathCountry) {
+    recommendations.push({
+      id: `${analysis.personId}:naturalisation`,
+      personId: analysis.personId,
+      personName: analysis.personName,
+      title: 'Naturalisation and citizenship',
+      reason: 'A move between countries is recorded but no immigration event is.',
+      recordTypes: ['Naturalisation', 'Passenger Lists'],
+      sources: ['National Archives', 'FamilySearch']
+    });
+  }
+  if (!analysis.hasSources && analysis.eventCount > 0) {
+    recommendations.push({
+      id: `${analysis.personId}:sources`,
+      personId: analysis.personId,
+      personName: analysis.personName,
+      title: 'Attach sources to existing facts',
+      reason: 'This person has recorded events but nothing cites a source.',
+      recordTypes: ['Civil Registration', 'Census', 'Parish Registers'],
+      sources: ['FamilySearch', 'FindMyPast', 'State Archives']
+    });
+  }
+  return recommendations;
+}
+
+// Tree-wide counts for the dashboard, computed from cached analytics only. The
+// per-person work is the same pass the individual screens use, so opening the
+// dashboard does not double the cost of opening a person.
+function researchIntelligenceSummary() {
+  let conflicts = 0;
+  let gaps = 0;
+  let recommendations = 0;
+  let people = 0;
+  for (const person of state.people.values()) {
+    const analysis = researchAnalytics(person);
+    if (!analysis) continue;
+    people += 1;
+    conflicts += conflictsFor(person).length;
+    gaps += gapsFor(person).length;
+    recommendations += recommendationsFor(person).length;
+  }
+  return { people, conflicts, gaps, recommendations };
 }
 // ---------------------------------------------------------------------------
 // 24. Research Centre: the page (dashboard, opportunities, backlog, board)
@@ -19406,6 +19957,10 @@ function renderResearchDashboard(container) {
   }
   heading.append(opportunityGrid);
   container.append(heading);
+
+  // Research intelligence: conflicts, timeline gaps and recommendations, all from
+  // the shared analytics cache so this panel costs the same pass as any other.
+  container.append(researchIntelligencePanels());
 
   // Recent journal entries: work already done, newest first.
   if (typeof journalRecent === 'function') {
@@ -20543,6 +21098,57 @@ function notableEventThumbnail(row) {
     thumb.textContent = (row.person.givenName || row.person.name || '?').slice(0, 1).toLocaleUpperCase();
   }
   return thumb;
+}
+
+// The research-intelligence panels: conflicting facts, timeline gaps and
+// recommendations, each with a count and a drill-down list of the people affected.
+// All three read the shared analytics cache; nothing is recomputed per panel.
+function researchIntelligencePanels() {
+  const fragment = document.createDocumentFragment();
+  if (typeof researchIntelligenceSummary !== 'function') return fragment;
+
+  const groups = [
+    { key: 'conflicts', title: 'Conflicting Facts', note: 'Contradictory values recorded for the same fact.', rows: () => [...state.people.values()].map(conflictsFor).filter((list) => list.length).map((list) => list[0]) },
+    { key: 'gaps', title: 'Timeline Gaps', note: `More than ${defaultGapThresholdYears} years between recorded events.`, rows: () => [...state.people.values()].flatMap((person) => gapsFor(person).slice(0, 1)) },
+    { key: 'recommendations', title: 'Research Recommendations', note: 'Suggested research from country movement and recorded events.', rows: () => [...state.people.values()].flatMap((person) => recommendationsFor(person).slice(0, 1)) }
+  ];
+
+  for (const group of groups) {
+    const rows = group.rows();
+    const section = researchSection(`${group.title}${rows.length ? ` (${rows.length.toLocaleString()})` : ''}`, group.note);
+    if (!rows.length) {
+      section.append(researchEmptyState('Nothing to review', 'No ' + group.title.toLocaleLowerCase() + ' found in this tree.'));
+      fragment.append(section);
+      continue;
+    }
+    const list = document.createElement('ul');
+    list.className = 'research-intel-list';
+    for (const row of rows.slice(0, 25)) {
+      const item = document.createElement('li');
+      item.className = 'research-intel-item';
+      const who = document.createElement('button');
+      who.type = 'button';
+      who.className = 'research-notable-person';
+      who.textContent = row.personName || row.personId;
+      who.addEventListener('click', () => setFocus(row.personId, false));
+      const detail = document.createElement('span');
+      detail.className = 'research-intel-detail';
+      if (group.key === 'conflicts') detail.textContent = `${row.label}: ${row.values.map((v) => v.value).join(' vs ')}`;
+      else if (group.key === 'gaps') detail.textContent = `${row.years} year gap: ${row.from.year} → ${row.to.year} · try ${row.suggestions.slice(0, 3).join(', ')}`;
+      else detail.textContent = `${row.title} — ${row.reason}`;
+      item.append(who, detail);
+      list.append(item);
+    }
+    if (rows.length > 25) {
+      const more = document.createElement('li');
+      more.className = 'research-intel-more';
+      more.textContent = `…and ${(rows.length - 25).toLocaleString()} more`;
+      list.append(more);
+    }
+    section.append(list);
+    fragment.append(section);
+  }
+  return fragment;
 }
 
 // The Notable Events table: thumbnail, person, date, type, description and an

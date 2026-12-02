@@ -7,6 +7,13 @@
 window.KINSHIP_VERSION = {
   releases: [
     {
+      version: '1.30.4',
+      date: '2026-12-02',
+      changes: [
+        'Improved Hypotheses confidence bars in the Person Record and Research Workspace: larger, vertically centred percentage labels no longer get clipped, and bars have a consistent height and a tidy maximum width.'
+      ]
+    },
+    {
       version: '1.30.3',
       date: '2026-12-02',
       changes: [

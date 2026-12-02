@@ -89,6 +89,9 @@ test('an empty record scores only the unearned criteria, and every missing fact 
     // Naturalisation and immigration are only offered when the recorded
     // countries show a move; an empty record shows none.
     if (type.id === 'missing-naturalisation' || type.id === 'missing-immigration') continue;
+    // The intelligence categories are derived from recorded facts: an empty record
+    // has no conflicts, no timeline gaps and no recommendations to make.
+    if (type.id === 'conflicting-facts' || type.id === 'timeline-gaps' || type.id === 'research-recommendations') continue;
     assert.equal(api.researchMatchesOpportunity(facts, type.id), true, `${type.id} should match an empty record`);
   }
   assert.equal(api.researchMatchesOpportunity(facts, 'missing-naturalisation'), false, 'no move, no naturalisation suggestion');

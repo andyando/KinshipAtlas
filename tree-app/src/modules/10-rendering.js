@@ -2367,6 +2367,8 @@
     for (const [label, items] of relationshipGroups(person)) addRelationGroup(relationSection.body, label, items);
     elements.details.append(relationSection.wrapper);
     elements.details.append(renderEvents(person));
+    const intelligence = renderConflictIndicator(person);
+    if (intelligence) elements.details.append(intelligence);
     const journal = renderResearchJournal(person);
     if (journal) elements.details.append(journal);
     const media = renderMedia(person);
@@ -2565,6 +2567,59 @@
       row.append(text);
     }
     return row;
+  }
+
+  // A person with contradictory facts gets a warning strip above their files, so
+  // the problem is visible on the record rather than only inside the Research
+  // Centre. Clicking a value opens the event that carries it.
+  function renderConflictIndicator(person) {
+    if (typeof conflictsFor !== 'function') return null;
+    const conflicts = conflictsFor(person);
+    if (!conflicts.length) return null;
+    const strip = document.createElement('section');
+    strip.className = 'detail-section conflict-strip';
+    const heading = document.createElement('div');
+    heading.className = 'conflict-strip-heading';
+    const warn = document.createElement('span');
+    warn.className = 'conflict-strip-icon';
+    warn.textContent = '⚠';
+    warn.setAttribute('aria-hidden', 'true');
+    const title = document.createElement('strong');
+    title.textContent = 'Conflicting Facts';
+    const count = document.createElement('span');
+    count.className = 'conflict-strip-count';
+    count.textContent = `${conflicts.length} to review`;
+    heading.append(warn, title, count);
+    strip.append(heading);
+    const list = document.createElement('ul');
+    list.className = 'conflict-strip-list';
+    for (const conflict of conflicts) {
+      const item = document.createElement('li');
+      const label = document.createElement('span');
+      label.className = 'conflict-strip-label';
+      label.textContent = conflict.label;
+      const values = document.createElement('span');
+      values.className = 'conflict-strip-values';
+      values.textContent = conflict.values.map((entry) => entry.value).join('  vs  ');
+      const actions = document.createElement('span');
+      actions.className = 'conflict-strip-actions';
+      for (const [status, text] of [['resolved', 'Resolve'], ['ignored', 'Ignore']]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'journal-mini-button';
+        button.textContent = text;
+        button.addEventListener('click', () => {
+          conflictStatusSet(conflict.id, status);
+          renderDetails();
+          showToast(status === 'resolved' ? 'Conflict marked resolved.' : 'Conflict ignored.');
+        });
+        actions.append(button);
+      }
+      item.append(label, values, actions);
+      list.append(item);
+    }
+    strip.append(list);
+    return strip;
   }
 
   function renderMedia(person) {

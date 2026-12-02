@@ -310,6 +310,17 @@ function stripGedcomMediaLines(lines) {
         }
       } else candidates.add(person.id);
     }
+    // Implicit family anchors. An import file may reference a person who is
+    // already in this tree without including their INDI record (partial exports
+    // routinely do this). Such a reference is still proof that the imported
+    // family touches the tree, so it anchors relationship traversal. It creates
+    // no person, no record and no merge - only a traversal starting point.
+    for (const family of incoming.families.values()) {
+      for (const id of [family.husbandId, family.wifeId, ...family.childIds]) {
+        if (!id || incoming.people.has(id) || !state.people.has(id)) continue;
+        if (!exactAnchors.has(id)) exactAnchors.set(id, id);
+      }
+    }
     return resolveGedcomImportReviews({
       incoming, exactAnchors, candidates, reviews, nameReviews, reviewChoices: new Map(), mergeCache: new Map(),
       noBirthDate, total: incoming.people.size
@@ -348,7 +359,12 @@ function stripGedcomMediaLines(lines) {
     }
     const neighbours = new Map();
     for (const family of incoming.families.values()) {
-      const members = [...new Set([family.husbandId, family.wifeId, ...family.childIds])].filter((id) => incoming.people.has(id));
+      // Keep people the file actually defines AND people already in the tree that
+      // the family references. Dropping the latter broke relatedness for partial
+      // exports: the anchored parent was filtered out, so the imported child had
+      // no neighbour and could never be seen as connected.
+      const members = [...new Set([family.husbandId, family.wifeId, ...family.childIds])]
+        .filter((id) => incoming.people.has(id) || state.people.has(id));
       for (const id of members) {
         if (!neighbours.has(id)) neighbours.set(id, new Set());
         for (const other of members) if (other !== id) neighbours.get(id).add(other);

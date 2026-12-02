@@ -69,6 +69,9 @@ const researchOpportunityTypes = [
   { id: 'missing-immigration', label: 'Missing Immigration Events', short: 'Immigration', group: 'Migrations', sourceEvent: 'immigration', task: 'Locate immigration records' },
   { id: 'missing-naturalisation', label: 'Missing Naturalisation Events', short: 'Naturalisation', group: 'Migrations', sourceEvent: 'naturalisation', task: 'Find the naturalisation record' },
   { id: 'missing-census', label: 'Missing Census Records', short: 'Census', group: 'Records', sourceEvent: 'census', task: 'Find a census entry' },
+  { id: 'conflicting-facts', label: 'Conflicting Facts', short: 'Conflicts', group: 'Intelligence', sourceEvent: '', task: 'Resolve conflicting facts' },
+  { id: 'timeline-gaps', label: 'Timeline Gaps', short: 'Gaps', group: 'Intelligence', sourceEvent: '', task: 'Fill the gap in the timeline' },
+  { id: 'research-recommendations', label: 'Research Recommendations', short: 'Recommendations', group: 'Intelligence', sourceEvent: '', task: 'Follow the suggested research' },
   { id: 'missing-military', label: 'Missing Military Service', short: 'Military', group: 'Records', sourceEvent: 'military', task: 'Check for military service' },
   { id: 'missing-probate', label: 'Missing Probate Records', short: 'Probate', group: 'Records', sourceEvent: 'probate', task: 'Look for a will or probate' },
   { id: 'missing-obituary', label: 'Missing Obituaries', short: 'Obituaries', group: 'Records', sourceEvent: 'obituary', task: 'Search newspapers for an obituary' }
@@ -429,6 +432,16 @@ function researchMatchesOpportunity(facts, typeId, options = {}) {
     // GEDCOM has no obituary event, so anyone without burial information is a
     // candidate for an obituary search.
     case 'missing-obituary': return !facts.obituary && !facts.burial;
+    // Research intelligence, answered from the cached analytics rather than facts.
+    // Guarded: these read the open tree, which a pure facts-only caller may not have.
+    case 'conflicting-facts':
+    case 'timeline-gaps':
+    case 'research-recommendations': {
+      if (typeof state === 'undefined' || !facts?.personId) return false;
+      if (typeId === 'conflicting-facts') return typeof conflictsFor === 'function' && conflictsFor(facts.personId).length > 0;
+      if (typeId === 'timeline-gaps') return typeof gapsFor === 'function' && gapsFor(facts.personId).length > 0;
+      return typeof recommendationsFor === 'function' && recommendationsFor(facts.personId).length > 0;
+    }
     default: return false;
   }
 }

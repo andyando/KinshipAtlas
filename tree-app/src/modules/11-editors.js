@@ -1716,6 +1716,9 @@
     if (state.people.has(personId) && typeof activityPerson === 'function') {
       activityPerson(personId, { created: added || isNew });
     }
+    // The analysis for this person is now stale; drop just their cache entry so a
+    // large tree is never re-analysed because one person changed.
+    if (typeof analyticsInvalidate === 'function') analyticsInvalidate(personId);
     setFocus(state.people.has(personId) ? personId : state.people.keys().next().value, true);
   }
 

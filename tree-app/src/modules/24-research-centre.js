@@ -1081,6 +1081,10 @@ function renderResearchDashboard(container) {
   heading.append(opportunityGrid);
   container.append(heading);
 
+  // Research intelligence: conflicts, timeline gaps and recommendations, all from
+  // the shared analytics cache so this panel costs the same pass as any other.
+  container.append(researchIntelligencePanels());
+
   // Recent journal entries: work already done, newest first.
   if (typeof journalRecent === 'function') {
     const journalSection = researchSection('Recent Journal Entries', 'The latest research notes across this tree.');
@@ -2217,6 +2221,57 @@ function notableEventThumbnail(row) {
     thumb.textContent = (row.person.givenName || row.person.name || '?').slice(0, 1).toLocaleUpperCase();
   }
   return thumb;
+}
+
+// The research-intelligence panels: conflicting facts, timeline gaps and
+// recommendations, each with a count and a drill-down list of the people affected.
+// All three read the shared analytics cache; nothing is recomputed per panel.
+function researchIntelligencePanels() {
+  const fragment = document.createDocumentFragment();
+  if (typeof researchIntelligenceSummary !== 'function') return fragment;
+
+  const groups = [
+    { key: 'conflicts', title: 'Conflicting Facts', note: 'Contradictory values recorded for the same fact.', rows: () => [...state.people.values()].map(conflictsFor).filter((list) => list.length).map((list) => list[0]) },
+    { key: 'gaps', title: 'Timeline Gaps', note: `More than ${defaultGapThresholdYears} years between recorded events.`, rows: () => [...state.people.values()].flatMap((person) => gapsFor(person).slice(0, 1)) },
+    { key: 'recommendations', title: 'Research Recommendations', note: 'Suggested research from country movement and recorded events.', rows: () => [...state.people.values()].flatMap((person) => recommendationsFor(person).slice(0, 1)) }
+  ];
+
+  for (const group of groups) {
+    const rows = group.rows();
+    const section = researchSection(`${group.title}${rows.length ? ` (${rows.length.toLocaleString()})` : ''}`, group.note);
+    if (!rows.length) {
+      section.append(researchEmptyState('Nothing to review', 'No ' + group.title.toLocaleLowerCase() + ' found in this tree.'));
+      fragment.append(section);
+      continue;
+    }
+    const list = document.createElement('ul');
+    list.className = 'research-intel-list';
+    for (const row of rows.slice(0, 25)) {
+      const item = document.createElement('li');
+      item.className = 'research-intel-item';
+      const who = document.createElement('button');
+      who.type = 'button';
+      who.className = 'research-notable-person';
+      who.textContent = row.personName || row.personId;
+      who.addEventListener('click', () => setFocus(row.personId, false));
+      const detail = document.createElement('span');
+      detail.className = 'research-intel-detail';
+      if (group.key === 'conflicts') detail.textContent = `${row.label}: ${row.values.map((v) => v.value).join(' vs ')}`;
+      else if (group.key === 'gaps') detail.textContent = `${row.years} year gap: ${row.from.year} → ${row.to.year} · try ${row.suggestions.slice(0, 3).join(', ')}`;
+      else detail.textContent = `${row.title} — ${row.reason}`;
+      item.append(who, detail);
+      list.append(item);
+    }
+    if (rows.length > 25) {
+      const more = document.createElement('li');
+      more.className = 'research-intel-more';
+      more.textContent = `…and ${(rows.length - 25).toLocaleString()} more`;
+      list.append(more);
+    }
+    section.append(list);
+    fragment.append(section);
+  }
+  return fragment;
 }
 
 // The Notable Events table: thumbnail, person, date, type, description and an

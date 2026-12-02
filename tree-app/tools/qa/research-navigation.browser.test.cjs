@@ -84,6 +84,35 @@ test('Person Record and Workspace share journal edits, deletion, hypotheses and 
       assert.deepEqual(await button.evaluate(buttonStyle), commonButtonStyle, 'journal actions share the common secondary button styling');
     }
   };
+  const checkConfidenceLayout = async (container) => {
+    const row = container.locator('.hypothesis-row').first();
+    const originalTheme = await page.locator('html').getAttribute('data-theme');
+    for (const width of ['', '220px']) {
+      await row.evaluate((element, value) => { element.style.maxWidth = value; }, width);
+      for (const theme of ['heritage', 'dark', 'parchment', 'forest', 'royal', 'pink']) {
+        await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+        const layout = await row.locator('.hypothesis-confidence').evaluate((bar) => {
+          const label = bar.querySelector('.hypothesis-confidence-label');
+          const range = document.createRange();
+          range.selectNodeContents(label);
+          const text = range.getBoundingClientRect();
+          const track = bar.getBoundingClientRect();
+          const fill = bar.querySelector('.hypothesis-confidence-fill').getBoundingClientRect();
+          return {
+            clipped: text.top < track.top + bar.clientTop || text.bottom > track.top + bar.clientTop + bar.clientHeight
+              || text.left < track.left + bar.clientLeft || text.right > track.left + bar.clientLeft + bar.clientWidth,
+            overflow: bar.scrollWidth > bar.clientWidth,
+            fillFraction: fill.width / bar.clientWidth
+          };
+        });
+        assert.equal(layout.clipped, false, `${theme}, card width ${width || 'automatic'}: confidence text is fully inside its track`);
+        assert.equal(layout.overflow, false, 'the confidence bar does not overflow a narrow card');
+        assert.ok(Math.abs(layout.fillFraction - 0.7) < 0.01, 'the fill still represents the saved 70% confidence');
+      }
+    }
+    await row.evaluate((element) => { element.style.maxWidth = ''; });
+    await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, originalTheme);
+  };
   await checkJournalButtons(workspace);
   assert.equal(await workspace.getByText('Original Workspace notes', { exact: true }).count(), 1);
   await workspace.locator('.journal-entry').filter({ hasText: 'Existing Person Record note' }).getByRole('button', { name: 'Edit', exact: true }).click();
@@ -97,12 +126,14 @@ test('Person Record and Workspace share journal edits, deletion, hypotheses and 
   await page.locator('#hypothesisConfidence').fill('70');
   await page.locator('#hypothesisDialog button[type="submit"]').click();
   assert.equal(await workspace.locator('.hypothesis-row').count(), 1, 'saving refreshes the Workspace immediately');
+  await checkConfidenceLayout(workspace);
   await workspace.getByRole('button', { name: 'Open in tree', exact: true }).click();
   await checkJournalButtons(details);
   const journalHeading = details.getByRole('button', { name: /^Research Journal/ });
   if (await journalHeading.getAttribute('aria-expanded') === 'false') await journalHeading.click();
   assert.equal(await details.getByText('Edited from Workspace', { exact: true }).isVisible(), true);
   assert.equal(await details.locator('.hypothesis-row').getByText('70% confidence', { exact: true }).isVisible(), true);
+  await checkConfidenceLayout(details);
   await details.locator('.journal-entry').filter({ hasText: 'Edited from Workspace' }).getByRole('button', { name: 'Edit', exact: true }).click();
   await page.locator('#journalEntryNotes').fill('Edited from Person Record');
   await page.locator('#journalEntryDialog button[type="submit"]').click();
