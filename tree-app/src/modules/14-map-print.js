@@ -466,7 +466,8 @@
 
   const topMenus = [
     { menu: document.querySelector('#settingsMenu'), panel: document.querySelector('#settingsPanel'), button: document.querySelector('#settingsButton') },
-    { menu: document.querySelector('#helpMenu'), panel: document.querySelector('#helpPanel'), button: document.querySelector('#helpButton') }
+    { menu: document.querySelector('#helpMenu'), panel: document.querySelector('#helpPanel'), button: document.querySelector('#helpButton') },
+    { menu: document.querySelector('#viewMenu'), panel: document.querySelector('#viewPanel'), button: document.querySelector('#viewMenuButton') }
   ];
   function setMenuOpen(target, open) {
     for (const item of topMenus) {
@@ -558,12 +559,25 @@
     window.setTimeout(showExitScreen, 250);
   }
   for (const item of topMenus) {
-    item.button.addEventListener('click', () => setMenuOpen(item, item.panel.hidden));
+    item.button.addEventListener('click', () => {
+      const opening = item.panel.hidden;
+      setMenuOpen(item, opening);
+      if (opening && item.menu.id === 'viewMenu') item.panel.querySelector('[data-view]').focus();
+    });
     // Any click inside the panel closes it, except interactions with the
     // submenus (their toggles and items), which manage their own opening state,
     // and with a select control such as Select Map Provider: opening a dropdown
     // is not a command, and closing the menu would take the dropdown with it.
     item.panel.addEventListener('click', (event) => {
+      const view = event.target.closest('[data-view]');
+      if (view && item.menu.id === 'viewMenu') {
+        const select = document.querySelector('#viewSwitch');
+        select.value = view.dataset.view;
+        setMenuOpen(item, false);
+        item.button.focus();
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return;
+      }
       if (event.target.closest('#themeSubmenu')) return;
       if (event.target.closest('select, .menu-select-item')) return;
       window.setTimeout(() => setMenuOpen(item, false), 0);
@@ -575,6 +589,21 @@
   document.addEventListener('keydown', (event) => {
     const open = topMenus.find((item) => !item.panel.hidden);
     if (event.key === 'Escape' && open) { setMenuOpen(open, false); open.button.focus(); }
+  });
+  const viewMenu = topMenus[2];
+  viewMenu.menu.addEventListener('keydown', (event) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    if (viewMenu.panel.hidden) setMenuOpen(viewMenu, true);
+    const choices = [...viewMenu.panel.querySelectorAll('[data-view]')];
+    const current = choices.indexOf(document.activeElement);
+    const index = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1
+      : event.key === 'ArrowDown' ? (current + 1) % choices.length
+      : (current <= 0 ? choices.length - 1 : current - 1);
+    choices[index].focus();
+  });
+  document.addEventListener('focusin', (event) => {
+    if (!viewMenu.panel.hidden && !viewMenu.menu.contains(event.target)) setMenuOpen(viewMenu, false);
   });
   document.querySelector('#aboutMenuButton').addEventListener('click', openAboutDialog);
   // The Help menu shows the running version at its foot, under the divider.
@@ -1075,7 +1104,6 @@
     .then(() => probeMediaHelper())
     .then(() => syncSelectionsToHelper())
     .then(() => loadHelperMedia())
-    .then(() => syncMediaFolderLink())
     // Files the user dropped by hand into person folders while this tab was
     // closed become that person's media, so nothing waits for a manual check.
     .then(() => adoptMediaInPersonFolders());

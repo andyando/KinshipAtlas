@@ -5,8 +5,8 @@
   // Austro-Hungarian, Russian-empire and British-isles spellings — onto modern
   // coordinates. Data comes from data/historical-gazetteer.js (window.
   // KINSHIP_HISTORICAL_GAZETTEER), curated from the World Historical Gazetteer,
-  // Getty TGN and GeoNames alternate names, and stays editable from the Tools >
-  // Historical Gazetteer screen. Everything runs offline; each lookup is one
+  // Getty TGN and GeoNames alternate names, and stays editable in Administration.
+  // Everything runs offline; each lookup is one
   // map read after the index is built.
 
   const historicalGazetteerData = () => window.KINSHIP_HISTORICAL_GAZETTEER || { places: {}, aliases: {}, regions: {} };
@@ -30,7 +30,7 @@
   let historicalLookupCache = new Map();
   let historicalUserAliases = {};
 
-  // The user's own aliases (added in Tools > Historical Gazetteer) ride in the
+  // The user's own aliases (added in Administration) ride in the
   // selections store so they survive restarts like every other preference.
   function loadUserAliases() {
     try { historicalUserAliases = readSelection('kinship-atlas:historical-aliases') || {}; } catch { historicalUserAliases = {}; }
@@ -208,31 +208,34 @@
     return true;
   }
 
-  // --- Tools > Historical Gazetteer -----------------------------------------
+  // --- Administration > Historic City Names List ----------------------------
   // Search, add, edit, test-resolve and import/export the gazetteer tables.
-  function openHistoricalGazetteerDialog() {
+  function createHistoricalGazetteerPanel() {
+    const panel = document.createElement('section');
+    panel.className = 'administration-panel gazetteer-panel';
     if (!window.KINSHIP_HISTORICAL_GAZETTEER) {
-      showToast('The historical gazetteer data file was not found next to the app.');
-      return;
+      const error = document.createElement('p');
+      error.className = 'form-error';
+      error.setAttribute('role', 'alert');
+      error.textContent = 'The historical gazetteer data file was not found next to the app.';
+      panel.append(error);
+      return panel;
     }
     loadUserAliases();
-    const dialog = document.createElement('dialog');
-    dialog.className = 'app-dialog gazetteer-dialog';
-    dialog.innerHTML = `
-      <header class="gazetteer-header">
+    panel.innerHTML = `
+      <div class="administration-panel-head"><div>
         <h2>Historic City Names List</h2>
-        <button type="button" class="dialog-close" aria-label="Close">&times;</button>
-      </header>
-      <p class="gazetteer-hint">Resolves historic place names (1700-1970) — former Prussian, Austro-Hungarian, Russian and British-isles spellings — onto modern map coordinates. Everything is stored and resolved on this device.</p>
+        <p>Resolves historic place names (1700-1970) — former Prussian, Austro-Hungarian, Russian and British-isles spellings — onto modern map coordinates. Everything is stored and resolved on this device.</p>
+      </div></div>
       <div class="gazetteer-search-row">
         <input type="search" class="gazetteer-search" placeholder="Test resolve a place, e.g. Königsberg, East Prussia" aria-label="Place to resolve">
-        <button type="button" class="dialog-button dialog-button-primary gazetteer-test">Test resolve</button>
+        <button type="button" class="button button-secondary gazetteer-test">Test resolve</button>
       </div>
       <div class="gazetteer-result" hidden></div>
       <div class="gazetteer-tabs" role="tablist">
-        <button type="button" class="dialog-button gazetteer-tab is-current" data-gazetteer-tab="places" role="tab" aria-selected="true">Historic places</button>
-        <button type="button" class="dialog-button gazetteer-tab" data-gazetteer-tab="aliases" role="tab" aria-selected="false">Aliases</button>
-        <button type="button" class="dialog-button gazetteer-tab" data-gazetteer-tab="regions" role="tab" aria-selected="false">Historic regions</button>
+        <button type="button" class="administration-nav-item gazetteer-tab is-current" data-gazetteer-tab="places" role="tab" aria-selected="true">Historic places</button>
+        <button type="button" class="administration-nav-item gazetteer-tab" data-gazetteer-tab="aliases" role="tab" aria-selected="false">Aliases</button>
+        <button type="button" class="administration-nav-item gazetteer-tab" data-gazetteer-tab="regions" role="tab" aria-selected="false">Historic regions</button>
       </div>
       <div class="gazetteer-add-row">
         <input type="text" class="gazetteer-add-name" placeholder="Historic name (e.g. Lyck)" aria-label="Historic name">
@@ -240,40 +243,52 @@
         <input type="number" class="gazetteer-add-lat" step="any" placeholder="Latitude" aria-label="Latitude">
         <input type="number" class="gazetteer-add-lon" step="any" placeholder="Longitude" aria-label="Longitude">
         <input type="text" class="gazetteer-add-region" placeholder="Region" aria-label="Historical region">
-        <button type="button" class="dialog-button dialog-button-primary gazetteer-add">Add</button>
+        <button type="button" class="button button-secondary gazetteer-add">Add</button>
       </div>
       <p class="gazetteer-add-hint">Two names filled: adds an alias from the first to the second. Name plus coordinates: adds a historic place.</p>
       <div class="gazetteer-list" role="tabpanel"></div>
-      <div class="dialog-actions">
-        <button type="button" class="dialog-button gazetteer-export">Export JSON</button>
-        <label class="dialog-button gazetteer-import-label" for="gazetteerImportInput">Import JSON
-          <input id="gazetteerImportInput" type="file" accept=".json,application/json" hidden>
+      <div class="administration-panel-actions">
+        <button type="button" class="button button-secondary gazetteer-export">Export JSON</button>
+        <label class="button button-secondary gazetteer-import-label" for="gazetteerImportInput">Import JSON
+          <input id="gazetteerImportInput" type="file" accept=".json,application/json" aria-label="Import city names JSON">
         </label>
-        <button type="button" class="dialog-button dialog-button-quiet gazetteer-reload">Reload from data file</button>
+        <button type="button" class="button button-secondary gazetteer-reload">Reload from data file</button>
       </div>
       <p id="gazetteerError" class="form-error" role="alert" hidden></p>
     `;
     const showError = (message) => {
-      const box = dialog.querySelector('#gazetteerError');
+      const box = panel.querySelector('#gazetteerError');
       box.textContent = message;
       box.hidden = false;
     };
-    const clearError = () => { dialog.querySelector('#gazetteerError').hidden = true; };
-    const close = () => { dialog.close(); dialog.remove(); };
-    dialog.querySelector('.dialog-close').addEventListener('click', close);
-    dialog.addEventListener('click', (event) => { if (event.target === dialog) close(); });
-
+    const clearError = () => { panel.querySelector('#gazetteerError').hidden = true; };
     let currentTab = 'places';
-    const list = dialog.querySelector('.gazetteer-list');
-    const searchInput = dialog.querySelector('.gazetteer-search');
-    const resultBox = dialog.querySelector('.gazetteer-result');
+    const list = panel.querySelector('.gazetteer-list');
+    list.dataset.administrationSortGroup = 'gazetteer';
+    const searchInput = panel.querySelector('.gazetteer-search');
+    const resultBox = panel.querySelector('.gazetteer-result');
 
     const renderList = () => {
       const tables = historicalGazetteerTables();
       const filter = searchInput.value.trim().toLocaleLowerCase();
-      const entries = Object.entries(tables[currentTab] || {})
-        .filter(([name]) => !filter || name.toLocaleLowerCase().includes(filter) || JSON.stringify(tables[currentTab][name]).toLocaleLowerCase().includes(filter));
+      const detailFor = (entry) => currentTab === 'aliases'
+        ? `→ ${typeof entry === 'string' ? entry : JSON.stringify(entry)}`
+        : `${entry.modernName || entry.historicalRegion || ''} · ${entry.latitude}, ${entry.longitude}${entry.country ? ` · ${entry.country}` : ''}`;
+      const sortKey = `gazetteer-${currentTab}`;
+      const entries = administrationSorted(sortKey, Object.entries(tables[currentTab] || {})
+        .filter(([name]) => !filter || name.toLocaleLowerCase().includes(filter) || JSON.stringify(tables[currentTab][name]).toLocaleLowerCase().includes(filter)),
+      { name: (entry) => entry[0], detail: (entry) => detailFor(entry[1]) });
       list.replaceChildren();
+      const header = document.createElement('div');
+      header.className = 'gazetteer-sort-head';
+      const nameHeader = document.createElement('span');
+      nameHeader.className = 'gazetteer-row-name';
+      nameHeader.append(administrationSortButton(sortKey, 'name', currentTab === 'aliases' ? 'Alias' : 'Historic name', renderList));
+      const detailHeader = document.createElement('span');
+      detailHeader.className = 'gazetteer-row-detail';
+      detailHeader.append(administrationSortButton(sortKey, 'detail', 'Details', renderList));
+      header.append(nameHeader, detailHeader);
+      list.append(header);
       if (!entries.length) {
         const empty = document.createElement('p');
         empty.className = 'gazetteer-empty';
@@ -289,11 +304,9 @@
         label.textContent = name;
         const detail = document.createElement('span');
         detail.className = 'gazetteer-row-detail';
-        detail.textContent = currentTab === 'aliases'
-          ? `→ ${typeof entry === 'string' ? entry : JSON.stringify(entry)}`
-          : `${entry.modernName || entry.historicalRegion || ''} · ${entry.latitude}, ${entry.longitude}${entry.country ? ` · ${entry.country}` : ''}`;
+        detail.textContent = detailFor(entry);
         const coordsButton = currentTab === 'aliases' ? null : (() => {
-          const button = makeButton('', 'gazetteer-map');
+          const button = makeButton('', 'button button-secondary administration-small gazetteer-map');
           button.type = 'button';
           button.title = `Show "${name}" on the map site`;
           button.setAttribute('aria-label', button.title);
@@ -303,7 +316,7 @@
           });
           return button;
         })();
-        const editButton = makeButton('Edit', 'gazetteer-edit');
+        const editButton = makeButton('Edit', 'button button-secondary administration-small gazetteer-edit');
         editButton.type = 'button';
         editButton.addEventListener('click', () => {
           const nextLat = window.prompt(`New latitude for ${name}`, entry.latitude);
@@ -329,10 +342,10 @@
       }
     };
 
-    for (const tab of dialog.querySelectorAll('.gazetteer-tab')) {
+    for (const tab of panel.querySelectorAll('.gazetteer-tab')) {
       tab.addEventListener('click', () => {
         currentTab = tab.dataset.gazetteerTab;
-        for (const other of dialog.querySelectorAll('.gazetteer-tab')) {
+        for (const other of panel.querySelectorAll('.gazetteer-tab')) {
           other.classList.toggle('is-current', other === tab);
           other.setAttribute('aria-selected', String(other === tab));
         }
@@ -341,7 +354,7 @@
     }
     searchInput.addEventListener('input', renderList);
 
-    dialog.querySelector('.gazetteer-test').addEventListener('click', () => {
+    panel.querySelector('.gazetteer-test').addEventListener('click', () => {
       const place = searchInput.value.trim();
       clearError();
       resultBox.hidden = true;
@@ -364,15 +377,15 @@
       resultBox.append(line, timing);
     });
     searchInput.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') { event.preventDefault(); dialog.querySelector('.gazetteer-test').click(); }
+      if (event.key === 'Enter') { event.preventDefault(); panel.querySelector('.gazetteer-test').click(); }
     });
 
-    dialog.querySelector('.gazetteer-add').addEventListener('click', () => {
-      const name = dialog.querySelector('.gazetteer-add-name').value.trim();
-      const target = dialog.querySelector('.gazetteer-add-target').value.trim();
-      const lat = dialog.querySelector('.gazetteer-add-lat').value.trim();
-      const lon = dialog.querySelector('.gazetteer-add-lon').value.trim();
-      const region = dialog.querySelector('.gazetteer-add-region').value.trim();
+    panel.querySelector('.gazetteer-add').addEventListener('click', () => {
+      const name = panel.querySelector('.gazetteer-add-name').value.trim();
+      const target = panel.querySelector('.gazetteer-add-target').value.trim();
+      const lat = panel.querySelector('.gazetteer-add-lat').value.trim();
+      const lon = panel.querySelector('.gazetteer-add-lon').value.trim();
+      const region = panel.querySelector('.gazetteer-add-region').value.trim();
       clearError();
       if (!name) { showError('Enter the historic name to add.'); return; }
       if (lat && lon) {
@@ -386,12 +399,12 @@
         showError('Fill the modern name (for an alias) or both coordinates (for a historic place).');
         return;
       }
-      for (const input of dialog.querySelectorAll('.gazetteer-add-row input')) input.value = '';
+      for (const input of panel.querySelectorAll('.gazetteer-add-row input')) input.value = '';
       renderList();
     });
 
     // Export writes the merged tables (built-in + user aliases + session edits).
-    dialog.querySelector('.gazetteer-export').addEventListener('click', () => {
+    panel.querySelector('.gazetteer-export').addEventListener('click', () => {
       const tables = historicalGazetteerTables();
       if (window.KINSHIP_GAZETTEER_EDITS) {
         for (const [name, edit] of Object.entries(window.KINSHIP_GAZETTEER_EDITS)) {
@@ -411,7 +424,7 @@
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
 
-    dialog.querySelector('#gazetteerImportInput').addEventListener('change', async (event) => {
+    panel.querySelector('#gazetteerImportInput').addEventListener('change', async (event) => {
       const file = event.target.files?.[0];
       event.target.value = '';
       if (!file) return;
@@ -447,7 +460,7 @@
       }
     });
 
-    dialog.querySelector('.gazetteer-reload').addEventListener('click', () => {
+    panel.querySelector('.gazetteer-reload').addEventListener('click', () => {
       // Reloading the script tag is not possible offline in a loaded page; the
       // honest reset is clearing user aliases and session edits.
       historicalUserAliases = {};
@@ -459,8 +472,7 @@
     });
 
     renderList();
-    document.body.append(dialog);
-    dialog.showModal();
+    return panel;
   }
 
   // Public surface: map.js and future screens call these without reaching into
@@ -471,7 +483,6 @@
     addAlias: addHistoricalAlias,
     addPlace: addHistoricalPlace,
     editPlace: editHistoricalPlace,
-    openDialog: openHistoricalGazetteerDialog,
     setProvider: setPreferredMapProvider
   };
   loadUserAliases();

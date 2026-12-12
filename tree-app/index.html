@@ -23,31 +23,50 @@
 <body>
   <header class="topbar">
     <div class="topbar-left">
-      <a class="brand" href="#" aria-label="Kinship Atlas home">
-        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-        <span><span class="brand-kicker">LOCAL FAMILY ARCHIVE</span><strong>Kinship Atlas</strong></span>
-      </a>
-      <label class="view-switch" for="viewSwitch">
-        <span class="view-switch-label">View</span>
-        <select id="viewSwitch" disabled>
+      <div class="brand-group">
+        <button id="welcomeHomeButton" class="welcome-home-button" type="button" aria-label="Return to Welcome" title="Return to Welcome">
+          <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10"/><path d="M5.5 11.5 12 6l6.5 5.5h-1.6v6h-3.4v-4h-3v4H7.1v-6z"/></svg>
+        </button>
+        <a class="brand" href="#" aria-label="Kinship Atlas home">
+          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span><span class="brand-kicker">LOCAL FAMILY ARCHIVE</span><strong>Kinship Atlas</strong></span>
+        </a>
+      </div>
+      <div class="settings-menu view-menu" id="viewMenu">
+        <button id="viewMenuButton" class="button button-quiet" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="viewPanel" disabled>
+          Change View <span class="menu-caret" aria-hidden="true">▾</span>
+        </button>
+        <div id="viewPanel" class="settings-panel" role="menu" aria-label="Change View" hidden>
+          <button class="menu-item" type="button" role="menuitem" data-view="tree"><svg class="button-icon menu-item-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="12" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v5M5 17v-5h14v5M12 12v5"/></svg><span>Tree View</span></button>
+          <button class="menu-item" type="button" role="menuitem" data-view="map"><svg class="button-icon menu-item-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c-3 3-3 15 0 18M12 3c3 3 3 15 0 18"/></svg><span>Map View</span></button>
+          <button class="menu-item" type="button" role="menuitem" data-view="pedigree"><svg class="button-icon menu-item-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10h4v4H4zM16 3h4v4h-4zM16 17h4v4h-4zM8 12h4M12 5v14M12 5h4M12 19h4"/></svg><span>Pedigree View</span></button>
+          <button class="menu-item" type="button" role="menuitem" data-view="timeline"><svg class="button-icon menu-item-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v18M5 6h14M5 12h10M5 18h14"/></svg><span>Timeline View</span></button>
+          <button class="menu-item" type="button" role="menuitem" data-view="reports"><svg class="button-icon menu-item-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10l4 4v14H5zM15 3v5h4M8 17v-3M12 17v-6M16 17v-4"/></svg><span>Reports</span></button>
+          <button class="menu-item" type="button" role="menuitem" data-view="media"><svg class="button-icon menu-item-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 3-4 5 6"/></svg><span>Media</span></button>
+          <button class="menu-item" type="button" role="menuitem" data-view="favourites"><svg class="button-icon menu-item-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-8-4.9-8-10a4.3 4.3 0 0 1 8-2.2A4.3 4.3 0 0 1 20 10c0 5.1-8 10-8 10z"/></svg><span>Favourites</span></button>
+          <button class="menu-item" type="button" role="menuitem" data-view="research"><svg class="button-icon menu-item-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m14.5 14.5 5 5M8 10h4M10 8v4"/></svg><span>Research Centre</span></button>
+        </div>
+        <select id="viewSwitch" tabindex="-1" aria-hidden="true" disabled>
+          <option value="" disabled hidden>Change View</option>
           <option value="tree">Tree View</option>
           <option value="map">Map View</option>
           <option value="pedigree">Pedigree View</option>
+          <option value="timeline">Timeline View</option>
           <option value="reports">Reports</option>
           <option value="media">Media</option>
           <option value="favourites">Favourites</option>
           <option value="research">Research Centre</option>
         </select>
-      </label>
+      </div>
       <button id="mapViewButton" class="button button-quiet" type="button" aria-pressed="false" disabled hidden>Map View</button>
       <button id="reportsButton" class="button button-quiet" type="button" aria-pressed="false" disabled hidden>Reports</button>
       <button id="mediaLibraryButton" class="button button-quiet media-library-nav-button" type="button" aria-pressed="false" disabled hidden>Media</button>
     </div>
-    <div class="topbar-meta"><span class="privacy-indicator"><span class="privacy-dot"></span> ON THIS DEVICE</span><span class="topbar-divider"></span><button id="treeLabel" class="tree-label-button" type="button" title="Update defaults: choose the GEDCOM file and media folder that open automatically" disabled>No tree loaded</button><button id="mediaFolderLink" class="tree-label-button media-folder-link" type="button" title="Open this tree's media folder in File Explorer" hidden disabled>Media Folder</button></div>
+    <div class="topbar-meta"><span class="privacy-indicator"><span class="privacy-dot"></span> ON THIS DEVICE</span><span class="topbar-divider"></span><button id="treeLabel" class="tree-label-button" type="button" title="Update defaults: choose the GEDCOM file and media folder that open automatically" disabled>No tree loaded</button></div>
     <div class="topbar-actions">
       <div id="primaryPersonBar" class="primary-person-bar" hidden>
         <button id="primaryHomeButton" class="button button-quiet primary-home-button" type="button" title="Show the home person in Relationship View">
-          <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5.5h4V20"/></svg>
+          <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 10.5 12 3l4.8 3.8V4h2.3v4.6l2.4 1.9h-1.4V21H3.9V10.5z"/><circle cx="12" cy="13" r="2.6"/><path d="M7.5 19c.5-2.1 2.2-3.1 4.5-3.1s4 1 4.5 3.1"/></svg>
           Home Person
         </button>
         <span class="primary-person-label"><span class="primary-person-kicker">PRIMARY PERSON</span><strong id="primaryPersonName"></strong></span>
@@ -63,7 +82,7 @@
             Open GEDCOM
             <input id="gedcomInput" type="file" accept=".ged,.gedcom,text/plain">
           </label>
-          <button id="administrationMenuButton" class="menu-item" type="button" role="menuitem" disabled title="Open administration: keyword classification rules, historic city names and the media folder">
+          <button id="administrationMenuButton" class="menu-item" type="button" role="menuitem" disabled title="Open administration: keyword classification rules, historic city names, research sources and the media folder">
             <svg class="button-icon menu-item-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6z"/><path d="M9.5 12l1.8 1.8L15 10"/></svg>
             Administration
           </button>
@@ -221,6 +240,52 @@
         </div>
       </div>
       <div id="graphViewport" class="graph-viewport">
+        <section id="timelineView" class="timeline-view" aria-labelledby="timelineTitle" hidden>
+          <div class="timeline-toolbar">
+            <h2 id="timelineTitle">Timeline View</h2>
+            <p>Recorded life and family events, with the same relevant historical context as Life Events. Nothing is automatically approved.</p>
+            <div class="timeline-controls">
+              <label>Events <select id="timelineFilter"><option value="all">Show All</option><option value="life">Life Events</option><option value="family">Family Events</option><option value="shared-family">Family Events Only (shared records)</option><option value="historical">Historical Events</option><option value="approved">Approved Historical Events Only</option></select></label>
+              <label><input id="timelineShowFamilyEvents" type="checkbox" checked>Show Family Events</label>
+              <label>Scale <select id="timelineScale"><option value="5">5 Years</option><option value="10">10 Years</option><option value="20">20 Years</option><option value="50">50 Years</option><option value="all" selected>Entire Lifetime</option></select></label>
+              <button class="button button-secondary" type="button" data-timeline-zoom="-1">Zoom In</button>
+              <button class="button button-secondary" type="button" data-timeline-zoom="1">Zoom Out</button>
+              <button class="button button-secondary" type="button" data-timeline-period="-1">Previous Period</button>
+              <button class="button button-secondary" type="button" data-timeline-period="1">Next Period</button>
+            </div>
+            <fieldset class="timeline-controls"><legend>Family events</legend>
+              <label><input type="checkbox" data-timeline-role="parents" checked>Parents</label>
+              <label><input type="checkbox" data-timeline-role="spouses" checked>Spouses</label>
+              <label><input type="checkbox" data-timeline-role="children" checked>Children</label>
+              <label><input type="checkbox" data-timeline-role="siblings" checked>Siblings</label>
+            </fieldset>
+            <div class="timeline-controls" aria-label="Timeline navigation">
+              <span class="timeline-legend-group" role="list" aria-label="Event colours">
+                <span class="timeline-legend timeline-legend-life" role="listitem"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 11h18"/></svg>Life Events</span>
+                <span class="timeline-legend family-event-legend" role="listitem"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v8M5 12h14M5 12v8M19 12v8"/><circle cx="12" cy="3" r="2"/><circle cx="5" cy="21" r="2"/><circle cx="19" cy="21" r="2"/></svg>Family Events</span>
+                <span class="timeline-legend timeline-legend-historical" role="listitem"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v16M12 5C8 2 4 3 2 4v16c3-2 6-2 10 1M12 5c4-3 8-2 10-1v16c-3-2-6-2-10 1"/></svg>Historical Events</span>
+              </span>
+              <button class="button button-secondary" type="button" data-timeline-jump="birth">Jump To Birth</button>
+              <button class="button button-secondary" type="button" data-timeline-jump="marriage">Jump To Marriage</button>
+              <button class="button button-secondary" type="button" data-timeline-jump="death">Jump To Death</button>
+              <button class="button button-secondary" type="button" data-timeline-jump="historical">Jump To Historical Event</button>
+              <button class="button button-secondary" type="button" data-timeline-jump="present">Jump To Present</button>
+              <button class="button button-primary" id="timelineBiography" type="button">Generate Biography From Timeline</button>
+            </div>
+            <div class="timeline-controls">
+              <p id="timelineStatus" role="status" aria-live="polite"></p>
+              <button id="timelinePrevious" class="button button-secondary" type="button">Previous Page</button>
+              <button id="timelineNext" class="button button-secondary" type="button">Next Page</button>
+            </div>
+          </div>
+          <div class="timeline-workspace">
+            <div id="timelineList" class="timeline-list" aria-label="Chronological events"></div>
+            <aside class="timeline-detail-panel" aria-label="Timeline summary and event details">
+              <details open><summary>Person summary and milestones</summary><div id="timelineSummary"></div></details>
+              <div id="timelineDetails"></div>
+            </aside>
+          </div>
+        </section>
         <div id="mapView" hidden></div>
         <section id="pedigreeView" class="pedigree-view" aria-labelledby="pedigreeTitle" hidden>
           <div class="pedigree-heading">
@@ -259,7 +324,7 @@
           <div>
             <div class="eyebrow">ADMINISTRATION <span class="eyebrow-rule"></span><span id="administrationFileName"></span></div>
             <h1 id="administrationTitle">Administration</h1>
-            <p id="administrationSubtitle">Configuration for the app rather than the tree: classification rules, place names and the media folder.</p>
+            <p id="administrationSubtitle">Configuration for the app rather than the tree: classification rules, place names, research sources and the media folder.</p>
           </div>
           <button id="administrationBackButton" class="button button-secondary" type="button">Back to tree</button>
         </div>
@@ -408,10 +473,16 @@
       <div>
         <div class="eyebrow">FAVOURITES <span class="eyebrow-rule"></span><span id="favouritesFileName"></span></div>
         <h1 id="favouritesTitle">Favourites</h1>
-        <p>Quick access to your most important people.</p>
+        <p>Quick access to your favourite people and events.</p>
       </div>
       <button id="favouritesBackButton" class="button button-secondary" type="button">Back to tree</button>
     </div>
+    <nav class="administration-nav favourites-tabs" aria-label="Favourites categories">
+      <button type="button" class="administration-nav-item is-current" data-favourites-tab="people" data-favourites-icon="heart" aria-pressed="true">Favourite People</button>
+      <button type="button" class="administration-nav-item" data-favourites-tab="notable" data-favourites-icon="list" aria-pressed="false">Notable Life Events</button>
+      <button type="button" class="administration-nav-item" data-favourites-tab="historical" data-favourites-icon="book" aria-pressed="false">Saved Historic Events</button>
+      <button type="button" class="administration-nav-item" data-favourites-tab="family" data-favourites-icon="tree" aria-pressed="false">Saved Family Events</button>
+    </nav>
     <div class="favourites-toolbar">
       <label class="favourites-search" for="favouritesSearch">Search people
         <input id="favouritesSearch" type="search" placeholder="Name or GEDCOM ID" autocomplete="off">
@@ -604,15 +675,20 @@
           <article class="help-article" data-help-article="exploring" hidden>
             <h3>Exploring the family tree</h3>
             <h4>Display views</h4>
-            <p>Choose a view from the <strong>View</strong> selector in the top bar:</p>
+            <p>Open the highlighted <strong>Change View</strong> menu in the top bar and choose an icon-labelled view:</p>
             <ul>
               <li><strong>Tree View</strong> shows the relationship map around the selected person. The directory and person record stay visible.</li>
               <li><strong>Map View</strong> plots people using places recorded in the GEDCOM. Click a pin to open that person.</li>
               <li><strong>Pedigree View</strong> shows the selected person and up to four generations of recorded ancestors. Click an ancestor to follow that line; use the zoom buttons to resize the chart or the printer button to print it on A4.</li>
+              <li><strong>Timeline View</strong> replaces the central canvas while keeping the directory and person record. It follows your selected person and combines their recorded life events, family milestones, approved historical links and the same relevant historical events as Life Events, with different theme colours. Matching does not approve a link; hidden and rejected links stay excluded.</li>
               <li><strong>Reports</strong> shows tree statistics and occupation summaries; <strong>Media</strong> opens the library of attached files.</li>
               <li><strong>Research Centre</strong> keeps its heading and section tabs visible while the content below scrolls. Open <strong>Notable Events</strong> for marked life events, or <strong>Statistics</strong> for tree-wide research statistics (not shown on the Dashboard).</li>
             </ul>
-            <p>Click the Kinship Atlas name or logo in the top bar to return to Welcome from any view. Your selected person and navigation history are kept. Welcome hides the map heading and person record; choose a person or a view to restore them.</p>
+            <p>Click the circular home icon, Kinship Atlas name or logo in the top bar to return to Welcome from any view. Your selected person and navigation history are kept. Welcome hides the map heading and person record; choose a person or a view to restore them. The separate <strong>Home Person</strong> button opens the primary person's relationship map.</p>
+            <h4>Timeline View</h4>
+            <p>Use the event filter and Parents, Spouses, Children and Siblings switches to narrow the chronology. Historical Events includes relevant matches; Approved Historical Events Only excludes suggestions. Shared marriage and divorce events appear once. Sibling weddings include the recorded spouse or partner, with links to both people in the details; missing partners are not inferred. Click an event for its dates, notes, sources, media and related people, or for historical status, commentary, citations and theme tags. All dates retain their recorded precision; events with no usable date appear in an undated group.</p>
+            <p>Choose 5, 10, 20 or 50 years, or Entire Lifetime. Zoom changes the year window, Previous/Next Period moves it, and the jump buttons locate birth, marriage, death, the first historical event or the present year. A missing dated event produces a notice rather than inventing one. Long timelines are paged at 100 events; summaries describe the full chronology rather than just the current filter.</p>
+            <p><strong>Generate Biography From Timeline</strong> opens the existing Biography Builder in Detailed style with the complete chronology, including family milestones and undated events. Only approved historical links, commentary and their theme tags are used, including when you change styles. Researcher-selected life periods are preserved; source-checked possible overlap can help place other approved context. This does not create facts or approve suggestions. Ordinary Biography Builder openings retain their existing behaviour, including labelled suggestions in Detailed style.</p>
             <h4>The directory</h4>
             <ul>
               <li>Type in <strong>Find a person</strong> (shortcut <kbd>/</kbd>) to search by name.</li>
@@ -628,9 +704,23 @@
             </ul>
             <h4>The person record</h4>
             <p>The panel on the right lists the person's recorded life events, relationships, source references and attached media. Click a relative's name to move to them. The map and record show what the GEDCOM says; they do not independently verify it.</p>
+            <p>Use the <strong>Historical Events</strong>, <strong>Relationship Events</strong> and <strong>Family Events</strong> switches in Life Events to show or hide each kind of event independently. Relationship events include recorded births and deaths of children and siblings, and deaths of parents and partners. Detailed biographies include these separately from the person's own events. A usable birth date is required; dates that could overlap an uncertain lifespan are included as recorded. If no death is recorded, the comparison ends today, without asserting that the person is living. Undated events are not included.</p>
+            <p>For a marriage, select an existing spouse or partner, or leave them unknown. Changing a recorded partner moves only the marriage and its evidence to a family with the selected person; the original family, children and other events remain unchanged. If that family already has a marriage, edit that event instead. Selecting a partner for an individual marriage moves that event to a shared family record.</p>
+            <h4>Shared Family Events</h4>
+            <p>Use <strong>Add to Favourites</strong> in a Family or Historical Event to save it for the current tree; select <strong>Remove Favourite</strong> to undo this. The Favourites view has tabs for favourite people, notable life events, saved historic events and saved family events. Mark personal life events as notable in their editor. Saved event references are private selections and are not written into the GEDCOM.</p>
+            <p>In Family Event details, select a linked image to open the attachment viewer. The controls above the image let you use Previous and Next for multiple available images, open the current image in a new browser tab, locate it, or close the viewer to return to the event.</p>
+            <p>Delete actions are highlighted in red throughout the app. Deleting still requires any confirmation shown for the item; removing an attachment link does not delete the file.</p>
+            <p>Choose the icon-labelled <strong>Add Family Event</strong> button in the person record, or <strong>Settings &gt; Administration &gt; Family Events</strong>. Record one event with dates, category, location, description and primary person/role/comments. Search/select people by name, with recorded birth/death details to distinguish matches; no technical person IDs are required. Family Events appear only within <strong>Life Events</strong>, not in a separate person-record section.</p>
+            <p>Search/select existing sources by title, or enter a <strong>New source title</strong>; new GEDCOM source records are created only when the event is confirmed and saved. Cancelling leaves sources unchanged. <strong>Choose existing attachment</strong> searches your linked media folder by filename. <strong>Add attachments</strong> stages photos, PDFs and supported documents for copying to the selected writable media folder on Save. Existing files stay in place; removing a link does not delete a file or source record.             Historical Event editors offer the same attachment controls, and linked media appears in their detail popup.             Family and Historical Event detail popups use enlarged 184-pixel image thumbnails that fit narrow containers. Life Events and other views retain the original 46-pixel thumbnails.             Family Event details hide the internal ID and offer a location map button using your selected map provider. Life Events cards show title, dates and location with a map button, without participant-status or primary-person summary text. Choose an attached or newly uploaded image as the <strong>primary card image</strong> in the attachment picker, or select <strong>No primary card image</strong>. This image is shared across linked people; removing its attachment link clears the card image without deleting the file. Family Event details omit the Participants count and the Created and Modified dates. Historical Event detail popups open scrolled to the top and have a ✕ close button in the top right.</p>
+            <p>Include parents, partners, siblings, children, grandchildren or <strong>All Descendants</strong>, plus manual inclusions/exclusions. Descendant expansion has no generation limit and deduplicates shared ancestry/cycles. <strong>Preview participants</strong> and explicitly confirm before saving. Changes to the primary person or rules require another preview. The preview shows counts and the first 100 names, but all reviewed matches are linked. Existing-event previews show how many links will be added/removed; new relatives are not added until you explicitly refresh and confirm.</p>
+            <p>Automatic relative and descendant links are <strong>Associated</strong>, not proof of participation or inherited influence. Open an event to manage participant roles, statuses and notes, or add/remove links. The primary person cannot be removed. A family association can predate a person's birth; Biography Builder labels this cautiously rather than inventing participation. Shared references use a distinct theme colour in Life Events, Timeline, details, biographies and private reports. Timeline offers <strong>Family Events Only</strong> and a <strong>Show Family Events</strong> switch.</p>
+            <p>Administration provides search, category filters, editing, duplication, deletion, custom categories and private JSON import/export. Import requires confirmation, rejects existing event IDs without overwriting and never remaps person IDs. Missing people/sources remain visibly unavailable. Deletion leaves people, GEDCOM facts, source records and files intact. <strong>Reports</strong> includes chronological Family/Timeline/Research/Narrative/Ancestor Family Event supplements; <strong>Tree Maintenance &gt; Family Event Analysis</strong> shows category/decade counts, links, missing sources and largest groups.</p>
+            <p>Shared records are private selections data, grouped by GEDCOM filename, not part of GEDCOM exports. Keep a private <strong>Export Family Events</strong> backup.             Lists are paged at 100; Life Events shows up to 100 shared references with a link to all records. The local helper's total selections payload is limited to <strong>5 MB</strong>; an oversized save reports an error and leaves existing records unchanged.</p>
             <p>Use <strong>Add life event &gt; Membership</strong> for an organisation or society membership, with its description, date, place, sources and attachments. It is saved as a GEDCOM <code>EVEN</code> with <code>TYPE Membership</code>, so other genealogy software can keep the event.</p>
             <p><strong>Add life event &gt; Travel</strong> offers a date, free-text <strong>Place of departure</strong>, <strong>Place of arrival</strong> and <strong>Details</strong>, plus sources and attachments. Both places are shown in the person record. Travel uses a ship SVG; Award/Certificate/Honour/Medal uses a trophy and Military uses a ribbon and medal. Changing a Travel event to another type warns before removing its departure field and keeps the arrival as Place.</p>
-            <p>Life-event dates and source-citation dates are separate. Changing the event date with the calendar or by typing a year does not change its citation dates.</p>
+            <p>The Life events list shows the first 60 characters of each event's combined notes and does not display its sources. Open an event to see its complete notes and sources; nothing is removed from the GEDCOM. Life-event dates and source-citation dates are separate. Changing the event date with the calendar or by typing a year does not change its citation dates.</p>
+            <p><strong>Employment</strong> records an employer, role and related details. <strong>Name</strong> records a name-related life event without changing the person's record name. Existing Employment events are recognised automatically; <strong>Reclassify Existing Life Events</strong> in GEDCOM Maintenance can convert an Other event named <strong>Name Change</strong> to Name while keeping its details, sources and media. Membership uses an identity-card icon, and Name uses a text-field-and-cursor icon.</p>
+            <p><strong>Obituary</strong> is a separate life-event type with a dove icon, date, place, optional event name, description, multiline notes, sources and media. It is not treated as Death or Biography. Research Centre event-type filters include Obituary when a notable obituary is recorded.</p>
             <p><strong>Religious</strong> life events include an optional <strong>Religion</strong> dropdown. Your selection is saved as <code>2 RELI</code> inside that event and is shown in its details. The PERSON RECORD shows the corresponding SVG symbol beside gender, using the latest dated selection. If the latest dates tie or overlap, their distinct selections are shown together; if no selection has a usable date, all distinct undated choices are shown. Religion is never inferred from names, descriptions or other records.</p>
             <p>To remove a life event, click it to open <strong>Edit life event</strong>, choose <strong>Delete life event</strong>, then click <strong>Confirm delete life event</strong>. Cancel leaves the GEDCOM unchanged. Deletion removes the event and its nested details, but keeps linked source records and media files. Deleting a shared marriage or divorce event affects the family record for both spouses, without removing their relationship. An additional marriage or divorce event recorded only against one person is removed only from that person's record, without requiring spouse details.</p>
             <p>Siblings include people linked to the same parent family or sharing a recorded parent across separate family records. Missing parents are not inferred, and separate family records are not merged.</p>
@@ -643,6 +733,7 @@
               <li><strong>Add Life Event:</strong> record another event, such as a residence, marriage, occupation, military service, burial or an event of your own.</li>
               <li><strong>Add relative:</strong> create a new person linked as a parent, child, sibling or partner. You are asked to confirm if the name matches someone already in the tree.</li>
               <li><strong>Parent not identified:</strong> click to create a new parent or select an existing person. The missing parent role and family are preselected; adding a parent to that family links them to all its children.</li>
+              <li><strong>Other parent:</strong> when adding a child, only the current person's spouses are offered; a sole spouse is selected and highlighted automatically. You can choose None instead. When selecting an existing parent, the optional list below Select person shows only that selected parent's spouses. It is hidden when creating a new parent.</li>
               <li><strong>✎ next to a relative:</strong> edit the relationship (for example, parent role or marriage details) or delete it.</li>
               <li><strong>Set as primary person:</strong> adds the <strong>Home Person</strong> button and shows how others are related to this person.</li>
               <li><strong>Print record:</strong> prints the record on A4, without attached media.</li>
@@ -661,20 +752,20 @@
           </article>
           <article class="help-article" data-help-article="public-records" hidden>
             <h3>Research Centre</h3>
-            <p>The <strong>Research Centre</strong>, in the View dropdown, finds what is missing from your tree and recommends where to look for it. The Dashboard and Opportunities show grouped categories and short intelligence finding lists. Choose a category, search, open the backlog, or select <strong>Review</strong> to see more.</p>
+            <p>The <strong>Research Centre</strong>, in the Change View dropdown, finds what is missing from your tree and recommends where to look for it. The <strong>Opportunities</strong> tab shows the Research Opportunities card grid, including <strong>Conflicting Facts</strong> and <strong>Timeline Gaps</strong>. Click a card to open paged person cards with <strong>Add to backlog</strong> and <strong>Open in tree</strong> actions. People already in the backlog have <strong>Open workspace</strong> instead. Choose <strong>All opportunities</strong>, with its circular back icon, to return to the grid. The Dashboard keeps recent work and research summaries without duplicating this catalogue.</p>
             <h4>What it shows</h4>
             <ul>
               <li><strong>Research Opportunities</strong> — grouped counts of missing birth and death events and places, marriages, parents, children, sources, media, profile images, occupations, biographies, residence, burial, immigration, naturalisation, census, military, probate and obituaries. Click a category to see the people it affects.</li>
               <li><strong>Research Score</strong> — 0 to 100, how complete a profile is. It appears as a coloured ring on the person record, the backlog cards and the workspace. Click the ring on a person record to open their research workspace.</li>
               <li><strong>Research Queue Score</strong> — 0 to 100, how urgently that person should be researched, with a recommendation such as <strong>Research Immediately</strong>. <strong>What should I research next?</strong> lists the highest scores.</li>
               <li><strong>Research Backlog</strong> — only the people you add with <strong>Add To Research Backlog</strong> on their person record. Adding captures the date and both scores; the Research Board then tracks them as a person-based kanban.</li>
-              <li><strong>Conflicting Facts</strong> — potentially contradictory dates, places or values for related events, not proof of an error. Review shows each value, cited source IDs and titles, and the underlying events. Exact dates are compared; overlapping partial or approximate dates, successive occupations and separate marriages are not automatically treated as contradictions. Save a finding as open, investigating, resolved or ignored. Include resolved and ignored conflicts to review or reopen them later.</li>
-              <li><strong>Timeline Gaps</strong> — gaps strictly longer than the saved threshold, initially 15 years. Set a whole-number threshold from 1 to 200 years for this tree. Review shows the start and end events and suggested missing record types. Date ranges are respected; undated events, unbounded before/after dates and post-death records do not create life-timeline gaps.</li>
-              <li><strong>Research Recommendations</strong> — local suggestions from existing events, possible country movement, occupations, military service, gaps, citations, journal entries and open hypotheses. Review shows the reason, suggested record types and sources from your configured library. These suggestions are not findings or genealogical conclusions, never alter Research Score or Queue Score, and never run searches automatically. Source links here open generic catalogue pages without sending profile search details.</li>
+              <li><strong>Conflicting Facts</strong> — open this category inside Opportunities for compact person cards showing the conflicting dates, places or values, without source listings or duplicate status dropdowns. Occupations are always excluded: people can have multiple jobs. Overlapping approximate dates and separate marriages are not automatically contradictions. Add a Conflicting Facts task in the person's Workspace to retain the conflicting values and use <strong>Open Relevant Event</strong> to open the corresponding event in their record. Existing Person Record conflict controls remain available. This category is not shown on the Dashboard.</li>
+              <li><strong>Timeline Gaps</strong> — expand this category inside Opportunities to review gaps of <strong>80 years or more</strong> by default, including gaps exactly equal to the cutoff. Saved custom cutoffs are retained; choose 1 to 200 years for this tree. Review shows surrounding events and suggested missing records. Date ranges are respected; undated events, unbounded before/after dates and post-death records do not create gaps. This category is not shown on the Dashboard.</li>
+              <li><strong>Research Task guidance</strong> — Workspace task cards include person-specific recommendation reasons and suggested record types relevant to the task, such as possible migration and passenger lists for a missing immigration event. Suggestions use recorded events, gaps, citations, journals and open hypotheses. They are not genealogical conclusions, do not alter Research Score or Queue Score, and do not run searches automatically. Task source links respect your source-library settings and open pre-filled searches only when you choose them. There is no separate Research Recommendations opportunity.</li>
             </ul>
             <h4>Where records are searched</h4>
             <p><strong>Research Notes and Hypotheses:</strong> the Workspace and Person Record share the same Research Journal. Add, edit or delete a journal entry in either place; the other view shows the same saved entries. Hypotheses, confidence and supporting or contradicting evidence are also shared. They are research notes and theories, not GEDCOM facts. Existing Workspace notes are preserved as labelled journal entries with no assumed research date; long notes are split into consecutive entries. These records remain available even if the person is not in the backlog.</p>
-            <p>Every source the person record used to search from its own panel — Open Archives, WikiTree, Europeana, Digital Public Library of America, Internet Archive and Find A Grave — is in the Research Centre source library, along with FamilySearch, Ancestry, Trove, the Australian state registries, GRO, FreeBMD, Findmypast, ScotlandsPeople, IrishGenealogy, Archion, Matricula, Geneteka, NARA, Library and Archives Canada, Geneanet, WieWasWie and others. Recommended sources and pre-filled search links for a person appear in their workspace, and the <strong>Sources</strong> tab lets you disable, re-prioritise or add your own without changing any code.</p>
+            <p>Every source the person record used to search from its own panel — Open Archives, WikiTree, Europeana, Digital Public Library of America, Internet Archive and Find A Grave — is in the research source library, along with FamilySearch, Ancestry, Trove, the Australian state registries, GRO, FreeBMD, Findmypast, ScotlandsPeople, IrishGenealogy, Archion, Matricula, Geneteka, NARA, Library and Archives Canada, Geneanet, WieWasWie and others. Recommended sources and pre-filled search links for a person appear in their workspace. Use <strong>Settings &gt; Administration &gt; Research Sources</strong> to disable, re-prioritise or add sources. Existing source settings are kept; there is no separate Sources tab in the Research Centre.</p>
           </article>
           <article class="help-article" data-help-article="media" hidden>
             <h3>Photos, documents &amp; media</h3>
@@ -694,7 +785,7 @@
               <li>Every life event with a recorded place shows a <strong>📍 map button</strong> beside the place name. Clicking it opens that location on a map site in a new tab. Historic place names (Königsberg, Danzig, Breslau, Lemberg…) are resolved through the offline Historical Gazetteer to their modern locations (Kaliningrad, Gdansk, Wroclaw, Lviv…) so the pin lands where the town is today. Choose which map site links open under <strong>Settings &gt; Tree Management &gt; Map links open</strong> (Google Maps or OpenStreetMap).</li>
             </ul>
             <h4>The media library</h4>
-            <p>Choose <strong>Media</strong> in the top bar, or <strong>Settings &gt; Media library</strong>, to review every file referenced in the tree. Search by filename or person, filter by type, preview files, classify them, see who they are linked to, and choose card images. Files that are missing from the folder are listed but cannot be previewed until they are found. Deleting a file here removes it permanently, along with its GEDCOM links.</p>
+            <p>Choose <strong>Media</strong> under <strong>Change View</strong>, or <strong>Settings &gt; Media library</strong>, to review every file referenced in the tree. Search by filename or person, filter by type, preview files, classify them, see who they are linked to, and choose card images. Files that are missing from the folder are listed but cannot be previewed until they are found. Deleting a file here removes it permanently, along with its GEDCOM links.</p>
             <p>The library displays up to 60 items per page. Use <strong>Previous</strong> and <strong>Next</strong> to browse. Search, filters and sorting apply to the full library. Checked items stay selected as you change pages, and <strong>Select all matches</strong> selects matching items across all pages.</p>
             <p><strong>Review profile card images</strong> finds people with attached Portrait-classified media whose current card image is not a Portrait, and suggests the first attached portrait. Select any combination or use Select all / Deselect all, then update the chosen profile cards.</p>
             <h4>Find faces</h4>
@@ -714,6 +805,18 @@
               <li>A file already stored under the right name is left where it is, so running the check twice changes nothing.</li>
             </ul>
             <p>The archive folder name can be changed before organising. The same command is available from a terminal without the app: <code>node helpers/media-organise-cli.mjs "&lt;media folder&gt;" "&lt;gedcom file&gt;" --apply</code>.</p>
+            <h4>Duplicate life events</h4>
+            <p><strong>Settings &gt; Tree Maintenance &gt; Data Quality &gt; Duplicate Life Events</strong> scans the whole tree without changing it. <strong>Smart Cleanup &gt; Run Scan</strong> includes the same check and opens its review dialog from the results. Events must belong to the same person or shared family record and have the same type and date. Dated Residence events whose other fields match are also flagged when identical text is stored as a description on one event and a Note on the other, with a warning to review the full records. Additional or conflicting notes, ages, addresses and other extra fields still prevent this match. Undated Residence events require identical event fields; sources and attachments may differ and must be reviewed before deleting. Other missing dates are skipped. A year alone never matches a full date, and approximate dates remain distinct from exact dates. Place, event name, description and notes are compared conservatively, with case, punctuation, spacing, spelling variations and a small set of abbreviations allowed. Different military branches, numbers or other extra event fields prevent a match.</p>
+            <p>Only matches scoring at least 80% are shown, grouped by person with the highest-confidence groups first; 95% or higher is labelled High confidence. Review <strong>Retain Event A</strong> and <strong>Delete Event B</strong>, expand <strong>All event fields</strong> to inspect citations and attachments, then tick only the events you want to delete. Nothing is selected initially. <strong>Select All Duplicates</strong> covers all result pages; individual choices and <strong>Clear All Selections</strong> remain available. <strong>Delete Selected Duplicates</strong> shows the event and affected-person counts and requires a separate confirmation.</p>
+            <p>Deletion removes the entire selected event, including its citations and attachment links; these are not merged into Event A. Sources and media files themselves, retained events and unselected events are kept. Shared family events affect both spouses and are identified in the review. The GEDCOM is saved afterwards; a failed or cancelled save is explicitly reported as unsaved. Results refresh after deletion. Confidence measures text similarity, not proof that events describe the same occurrence. Very large same-type/date groups have a bounded fuzzy comparison budget; any exact-only remainder is reported for manual review.</p>
+            <h4>Reclassify Existing Life Events</h4>
+            <p><strong>Settings &gt; Tree Maintenance &gt; GEDCOM Maintenance &gt; Reclassify Existing Life Events</strong> previews mappings grouped by current event name and new type, with event and affected-person counts. Nothing changes until you choose <strong>Confirm reclassification</strong>, which applies the preview and saves the GEDCOM. Before/after totals show Other events and remaining unknown event names.</p>
+            <p>Known mappings include Address to Residence; Destination and Origin to Travel; NaturalizationCertificate, NaturalizationDeclaration and NaturalizationPetition to Naturalization; MilitaryId, Enlistment and Internment to Military; Medal and Honour to Award/Certificate/Honour/Medal; CauseOfDeath to Death; and Name Change to Name. Arrival and Departure are already recognised types; their legacy EVEN records are normalised to standard IMMI and EMIG tags. Origin places become Travel departure places. Original descriptions, notes, obituary headlines, sources, media and other subfields are retained. The explicit Marrage typo can become an individual Marriage event without inventing a spouse or family; other individual Marriage/Divorce names still require family review. Ambiguous or continued type names are left for manual review.</p>
+            <p>WebAddress is standardised to <strong>Web Address</strong> but remains Other. Property Audit maps to <strong>Property</strong>; Police Record maps to <strong>Police Record/Court Papers</strong>. Original event names are kept in notes. One-off descriptions such as Author and Hotel Name remain Other. The tool does not merge events or delete records. Repeating the scan makes no further changes.</p>
+            <h4>Life Event Type Analysis</h4>
+            <p><strong>Analyse event types</strong> is read-only. It shows total events, counts by type, Other event names sorted by highest count, affected-person counts and suggested mappings. Shared family events are counted once, with both recorded spouses included in affected-person counts. Suggestions use exact known names, ignoring case, extra spaces and dash variants; they are not conclusions about the records.</p>
+            <h4>Historical Event Analysis</h4>
+            <p><strong>Analyse historical events</strong> counts events by country and category, linked people, approved coverage and the most referenced events. Separate approved-link counts show event country labels and event tags or impact types; these are not proof of nationality or personal impact. The all-status reference counts include suggestions and rejected or hidden links.</p>
             <h4>Orphan records</h4>
             <p><strong>Settings &gt; Tree Management &gt; Orphan records</strong> lists people with no parent, child, spouse or sibling link, so they appear on no other person's card. Choose <strong>Scan for orphans</strong>, tick the records you mean to remove (or <strong>Select all</strong>), then <strong>Delete selected records</strong>. Deleting removes each person's record and life events; sources and media files are kept. A person who turns out to be linked after all is left alone.</p>
             <h4>Find duplicate images</h4>
@@ -766,7 +869,7 @@
               <li><strong>Select Media Folder</strong> links a folder for GEDCOM media; <strong>Media library</strong> reviews and manages attached files.</li>
               <li><strong>Administration</strong> (Settings &gt; Administration) holds the keyword classification rules, the <strong>Historic City Names List</strong> — an offline reference of historic place names (1700-1970), Prussian, Austro-Hungarian, Russian and British-isles spellings mapped to modern locations, where you can test-resolve a place, add your own aliases or towns, edit coordinates and import/export the tables — and <strong>Change Media Folder</strong>.</li>
               <li><strong>People without a birth country</strong> helps find and correct places; <strong>Find duplicate people</strong> lists possible duplicate records to review; <strong>Remove duplicate relationships</strong> lets you select repeated links to the same parent or spouse for removal. Deleting a duplicate link keeps the original connection.</li>
-              <li><strong>Theme</strong> offers six colour themes, each with its own title typeface. <strong>Pink Fern</strong> pairs pink and plum with blue and gold accents. <strong>Heritage</strong> has a leaf-and-fern toolbar pattern at 25% opacity; <strong>Pink Fern</strong> keeps its own toolbar pattern at 25% transparency (75% opacity). Toolbar text and controls remain fully opaque. A custom banner image takes precedence if you choose one.</li>
+              <li><strong>Theme</strong> offers six colour themes, each with its own title typeface. <strong>Pink Fern</strong> pairs pink and plum with blue and gold accents. <strong>Heritage</strong> has a leaf-and-fern toolbar pattern at 25% opacity; <strong>Pink Fern</strong> keeps its own toolbar pattern at 25% transparency (75% opacity). <strong>Antique Parchment</strong> has a globe-and-travel toolbar pattern at 15% opacity. Toolbar text and controls remain fully opaque. A custom banner image takes precedence if you choose one.</li>
               <li><strong>Check for application updates</strong> checks for a newer published release. <strong>Start Again</strong> closes the current tree so you can open another one; unsaved edits are discarded. <strong>Exit Kinship Atlas</strong> saves preferences and stops the local helper, asking first if there are unsaved GEDCOM changes.</li>
             </ul>
             <h4>Finishing a session</h4>
@@ -777,6 +880,7 @@
           <article class="help-article" data-help-article="administration" hidden>
             <h3>Administration</h3>
             <p><strong>Settings &gt; Administration</strong> holds the settings that describe how the app works rather than what is in the tree.</p>
+            <p>Select a column heading or list sort button to sort ascending; select it again to sort descending. Sorting changes the display only, not saved records or classification priorities. Action controls are not sortable. Family Event sorting applies to all matching results before paging.</p>
             <h4>Keyword Classification Rules</h4>
             <p>Each rule maps a keyword or phrase to a media classification. <strong>Tree Maintenance &gt; Find Media/Attachment Classifications</strong> reads the titles and text of the sources recorded against each attachment and proposes the best rule's classification. When several rules match, the highest priority wins, and the longer keyword breaks a tie.</p>
             <ul>
@@ -785,9 +889,15 @@
               <li>A rule can only target a classification the Media Library already knows.</li>
             </ul>
             <h4>Historic City Names List</h4>
-            <p>Search, add, edit, test-resolve and import or export the historic-to-modern place name translations used by every place link and map pin. This used to be a Settings entry of its own.</p>
+            <p>Search, add, edit, test-resolve and import or export the historic-to-modern place name translations used by every place link and map pin directly in this Administration section.</p>
             <h4>Change Media Folder</h4>
             <p>Choose the folder that holds this tree's photos and documents. This replaces the old Settings <strong>Select Media Folder</strong> entry.</p>
+            <h4>Research Sources</h4>
+            <p>Manage the source library used by Research Centre recommendations and task links. Enable or disable a source, change its priority, or add and remove custom sources. These are the same saved settings previously shown in the Research Centre Sources tab; moving this screen does not reset them.</p>
+            <h4>Historical Events</h4>
+            <p>Add, edit, view or delete historical events in the events table. Select <strong>Edit event</strong> to change its title, dates, place components and category in place. If a source-checked field changes, its previous value is retained as conflicting evidence until the citation is reviewed. Import and export the events and their historical sources as JSON; imports reject conflicting IDs instead of replacing existing records. A linked event cannot be deleted until its person links are removed. Select <strong>View</strong> on an event to see its linked sources and citations together. Use <strong>Edit source details</strong> beside a citation to change the shared source (changes apply to every event that cites it), <strong>Edit citation</strong> to change checked fields, notes and conflicting evidence, and <strong>Link a source</strong> to cite an existing source or choose <strong>+ Create a new source</strong> and enter its details in the same form. Sources no longer cited by any event appear under <strong>Unlinked sources</strong>, where they can be edited or deleted; a cited source cannot be deleted. In <strong>Edit event</strong>, choose an attached image as the <strong>primary card image</strong> to show it on the historical event card in the Life Events of people the event is shown for. List only fields you have checked; leave the list empty for further reading. Other details remain unverified.</p>
+            <p>The Person Record's <strong>Life events</strong> section has a <strong>Historical Events</strong> switch to show or hide historical context. Select a historical event to view its details, sources and conflicting evidence. It displays source-checked dates that may overlap the person's lifespan and are worldwide, match the birth-country label, or match an arrival/departure country and possible period. The historical event's editable <strong>Country</strong> field accepts multiple comma-separated matching labels. Each label uses the same country-name resolver as the person flags, with literal matching for unrecognised labels. For example, E.Prussia and Preussen match Prussia; Prussia is not converted to Germany. These are researcher-defined targets, not verification of historical geography: country citation conflicts remain visible but do not block targeting. Unchecked or disputed event dates still block their timeline entries. Missing migration endpoints use the lifespan as a bound. For a different death-country label, arrival or travel dates limit matches to possible periods after arrival; if no usable arrival date exists, its matches can span the lifespan. Undated migration to other countries does not establish a period. Country labels do not establish nationality, residence or personal experience. A missing death date leaves the upper bound open to today, not proof the person is living. Historical context does not become a personal fact or an approved link.</p>
+            <p>Detailed Biography shows the same matching events, including clearly labelled unapproved suggestions; other biography styles retain approved context only. Mark an event <strong>Significant worldwide</strong> in its editor to include it regardless of country. Start and end dates are displayed separately only where the individual date is source-checked and not disputed. The former Historical Context tab is hidden; its saved links and commentary remain unchanged. Links use the tree filename, like the research journal, and the local helper limits combined selections to 5 MiB. Reports and analysis count approved links, not shared experiences.</p>
           </article>
         </div>
       </div>
@@ -921,7 +1031,7 @@
         <p id="lifeEventTypeHint" class="life-event-type-hint" hidden></p>
         <p id="lifeEventTypeChange" class="life-event-type-change" role="status" hidden></p>
         <label id="lifeEventCustomTypeField" class="new-gedcom-field" for="lifeEventCustomType" hidden>Event name<input id="lifeEventCustomType" type="text" maxlength="90" placeholder="e.g. Census, Probate" autocomplete="off"></label>
-        <label id="lifeEventSpouseField" class="new-gedcom-field life-event-wide" for="lifeEventSpouse" hidden>Spouse<select id="lifeEventSpouse"></select></label>
+        <label id="lifeEventSpouseField" class="new-gedcom-field life-event-wide" for="lifeEventSpouse" hidden>Spouse or partner<select id="lifeEventSpouse"></select></label>
         <label id="lifeEventNewSpouseGivenField" class="new-gedcom-field" for="lifeEventNewSpouseGiven" hidden>New spouse given name(s)<input id="lifeEventNewSpouseGiven" type="text" maxlength="120" autocomplete="off"></label>
         <label id="lifeEventNewSpouseSurnameField" class="new-gedcom-field" for="lifeEventNewSpouseSurname" hidden>New spouse surname<input id="lifeEventNewSpouseSurname" type="text" maxlength="120" autocomplete="off"></label>
         <label id="lifeEventDateField" class="new-gedcom-field" for="lifeEventDate">Date (day and month optional)<input id="lifeEventDate" type="text" maxlength="40" placeholder="1883, MAR 1883 or 14 MAR 1883"><input id="lifeEventDatePicker" type="date" aria-label="Choose exact event date"></label>
@@ -1004,6 +1114,35 @@
         <button class="dialog-button dialog-button-quiet" type="button" data-close-dialog="hypothesisDialog">Cancel</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="biographyDialog" class="app-dialog biography-dialog" aria-labelledby="biographyTitle">
+    <section class="dialog-panel biography-panel">
+      <header class="biography-dialog-head">
+        <div class="biography-dialog-copy">
+          <div class="eyebrow">BIOGRAPHY BUILDER</div>
+          <h2 id="biographyTitle">Generated biography</h2>
+          <p id="biographySubtitle" class="biography-subtitle"></p>
+        </div>
+        <div class="biography-toolbar">
+          <label class="biography-style" for="biographyStyle">Style
+            <select id="biographyStyle"></select>
+          </label>
+          <button id="biographySettingsToggle" class="button button-secondary biography-tool" type="button" aria-expanded="false" aria-controls="biographySettingsPanel">Options</button>
+          <button id="biographyCopy" class="button button-secondary biography-tool" type="button">Copy text</button>
+          <button id="biographyPrint" class="button button-primary biography-tool" type="button" data-biography-print="">Print / PDF</button>
+          <button class="dialog-button dialog-button-quiet" type="button" data-close-dialog="biographyDialog">Close</button>
+        </div>
+      </header>
+      <div id="biographySettingsPanel" class="biography-settings" hidden>
+        <p class="dialog-hint">Choose what the biography includes. These choices are remembered and never change the GEDCOM.</p>
+        <label><input id="biographySetting-includeResearchNotes" type="checkbox"> Include research notes (entries tagged <em>significant</em>)</label>
+        <label><input id="biographySetting-includeSources" type="checkbox"> Include the source count</label>
+        <label><input id="biographySetting-includeTimeline" type="checkbox"> Include the timeline</label>
+        <label><input id="biographySetting-includeHypotheses" type="checkbox"> Include active hypotheses</label>
+        <label><input id="biographySetting-printPhotos" type="checkbox"> Show profile photo</label>
+      </div>
+      <div id="biographyBody" class="biography-body"></div>
+    </section>
   </dialog>
   <dialog id="lifeEventTypeChangeDialog" class="app-dialog" aria-labelledby="lifeEventTypeChangeTitle">
     <section class="dialog-panel">
@@ -1194,6 +1333,88 @@
       </div>
     </section>
   </dialog>
+  <dialog id="duplicateLifeEventsDialog" class="app-dialog media-organise-dialog duplicate-life-events-dialog" aria-labelledby="duplicateLifeEventsTitle">
+    <section class="dialog-panel">
+      <h2 id="duplicateLifeEventsTitle">Duplicate Life Events</h2>
+      <p id="duplicateLifeEventsSummary" aria-live="polite"></p>
+      <p class="dialog-hint">Nothing is deleted by scanning. Retain Event A; select Event B only after reviewing both events. Deletion removes the selected event's citations and attachment links without merging them into the retained event. Sources and media files themselves are kept.</p>
+      <p id="duplicateLifeEventsScanNotes" class="dialog-hint"></p>
+      <div id="duplicateLifeEventsList" class="media-organise-list" aria-label="Duplicate event review"></div>
+      <div class="dialog-actions">
+        <button id="duplicateLifeEventsPrevious" class="dialog-button" type="button">Previous</button>
+        <span id="duplicateLifeEventsPage"></span>
+        <button id="duplicateLifeEventsNext" class="dialog-button" type="button">Next</button>
+        <button id="duplicateLifeEventsSelectAll" class="dialog-button" type="button">Select All Duplicates</button>
+        <button id="duplicateLifeEventsClear" class="dialog-button" type="button">Clear All Selections</button>
+      </div>
+      <p id="duplicateLifeEventsSelected" class="media-organise-status" aria-live="polite"></p>
+      <p id="duplicateLifeEventsStatus" class="media-organise-status" role="status"></p>
+      <div class="dialog-actions">
+        <button id="duplicateLifeEventsDelete" class="dialog-button dialog-button-danger" type="button" disabled>Delete Selected Duplicates</button>
+        <button id="duplicateLifeEventsScan" class="dialog-button dialog-button-primary" type="button">Scan for duplicates</button>
+        <button class="dialog-button dialog-button-quiet" type="button" data-close-dialog="duplicateLifeEventsDialog">Close</button>
+      </div>
+    </section>
+  </dialog>
+  <dialog id="duplicateLifeEventsConfirmDialog" class="app-dialog" aria-labelledby="duplicateLifeEventsConfirmTitle">
+    <section class="dialog-panel">
+      <h2 id="duplicateLifeEventsConfirmTitle">Delete selected duplicate life events?</h2>
+      <p id="duplicateLifeEventsConfirmSummary"></p>
+      <p>This action cannot be undone. Only selected events will be removed. Their citations and attachment links will not be merged into the retained events.</p>
+      <div class="dialog-actions">
+        <button class="dialog-button dialog-button-quiet" type="button" data-close-dialog="duplicateLifeEventsConfirmDialog">Cancel</button>
+        <button id="duplicateLifeEventsConfirmDelete" class="dialog-button dialog-button-danger" type="button">Delete Duplicates</button>
+      </div>
+    </section>
+  </dialog>
+  <dialog id="otherEventMigrationDialog" class="app-dialog media-organise-dialog" aria-labelledby="otherEventMigrationTitle">
+    <section class="dialog-panel">
+      <h2 id="otherEventMigrationTitle">Reclassify Existing Life Events</h2>
+      <p id="otherEventMigrationSummary"></p>
+      <p class="dialog-hint">Only exact names (ignoring case and extra spaces) are matched. All other event data is kept. Marriage and Divorce require manual family review. Unmatched and ambiguous names are not changed.</p>
+      <div id="otherEventMigrationList" class="media-organise-list"></div>
+      <p id="otherEventMigrationStatus" class="media-organise-status" role="status"></p>
+      <div class="dialog-actions">
+        <button id="otherEventMigrationApply" class="dialog-button dialog-button-primary" type="button">Confirm reclassification</button>
+        <button class="dialog-button dialog-button-quiet" type="button" data-close-dialog="otherEventMigrationDialog">Close</button>
+      </div>
+    </section>
+  </dialog>
+
+  <dialog id="historicalEventDetailsDialog" class="app-dialog historical-event-dialog" aria-labelledby="historicalEventDetailsTitle">
+    <section class="dialog-panel">
+      <header class="historical-event-dialog-head">
+        <h2 id="historicalEventDetailsTitle">Historical event</h2>
+        <button type="button" class="icon-button historical-event-dialog-x" data-close-dialog="historicalEventDetailsDialog" aria-label="Close historical event details">✕</button>
+      </header>
+      <p>Historical context does not establish personal experience or impact. Historical and personal life events use different theme colours.</p>
+      <div id="historicalEventDetailsBody" class="historical-event-dialog-body"></div>
+      <div class="dialog-actions">
+        <button class="dialog-button dialog-button-quiet" type="button" data-close-dialog="historicalEventDetailsDialog">Close</button>
+      </div>
+    </section>
+  </dialog>
+
+  <dialog id="historicalEventAnalysisDialog" class="app-dialog media-organise-dialog" aria-labelledby="historicalEventAnalysisTitle">
+    <div class="dialog-content">
+      <h2 id="historicalEventAnalysisTitle">Historical Event Analysis</h2>
+      <p id="historicalEventAnalysisSummary"></p>
+      <div id="historicalEventAnalysisBody" class="media-organise-list"></div>
+      <div class="dialog-actions">
+        <button class="dialog-button dialog-button-quiet" type="button" data-close-dialog="historicalEventAnalysisDialog">Close</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="lifeEventAnalysisDialog" class="app-dialog media-organise-dialog" aria-labelledby="lifeEventAnalysisTitle">
+    <div class="dialog-content">
+      <h2 id="lifeEventAnalysisTitle">Life Event Type Analysis</h2>
+      <p id="lifeEventAnalysisSummary"></p>
+      <div id="lifeEventAnalysisBody" class="media-organise-list"></div>
+      <div class="dialog-actions">
+        <button class="dialog-button dialog-button-quiet" type="button" data-close-dialog="lifeEventAnalysisDialog">Close</button>
+      </div>
+    </div>
+  </dialog>
   <dialog id="orphanRecordsDialog" class="app-dialog media-organise-dialog" aria-labelledby="orphanRecordsTitle">
     <section class="dialog-panel">
       <h2 id="orphanRecordsTitle">Orphan records</h2>
@@ -1233,6 +1454,9 @@
       <p id="attachmentPreviewMeta" class="attachment-preview-meta"></p>
       <div id="attachmentPreviewBody" class="attachment-preview-body"></div>
       <div class="dialog-actions">
+        <button id="attachmentPreviewPrevious" class="dialog-button" type="button" hidden>Previous</button>
+        <span id="attachmentPreviewPosition" hidden></span>
+        <button id="attachmentPreviewNext" class="dialog-button" type="button" hidden>Next</button>
         <button id="attachmentPreviewOpenExternal" class="dialog-button" type="button">Open in a new tab</button>
         <button id="attachmentPreviewLocate" class="dialog-button" type="button" hidden>Locate file</button>
         <button id="closeAttachmentPreview" class="dialog-button dialog-button-quiet" type="button">Close</button>
@@ -1248,12 +1472,12 @@
         <label class="new-gedcom-field" for="relativeParentRole">Parent role<select id="relativeParentRole"><option value="HUSB">Father / HUSB</option><option value="WIFE">Mother / WIFE</option></select></label>
         <label id="relativeModeField" class="new-gedcom-field" for="relativeMode">Person<select id="relativeMode"><option value="NEW">Create new person</option><option value="EXISTING">Select existing person</option></select></label>
         <label id="relativeFamilyField" class="new-gedcom-field" for="relativeFamily">Existing parent (applies to all children in that family)<select id="relativeFamily"></select></label>
-        <label id="relativeSpouseField" class="new-gedcom-field" for="relativeSpouse">Other parent from a spouse relationship (optional)<select id="relativeSpouse"></select></label>
         <div id="relativeExistingFields" hidden>
           <label class="new-gedcom-field" for="relativeSearch">Search existing people<input id="relativeSearch" type="search" placeholder="Name"></label>
           <label class="new-gedcom-field" for="relativeExistingPerson">Select person<select id="relativeExistingPerson" size="6" aria-describedby="relativeSearchCount"></select></label>
           <p id="relativeSearchCount" role="status"></p>
         </div>
+        <label id="relativeSpouseField" class="new-gedcom-field" for="relativeSpouse">Other parent from a spouse relationship (optional)<select id="relativeSpouse"></select></label>
         <label class="new-gedcom-field" for="relativeGivenName">Given name(s)<input id="relativeGivenName" type="text" required maxlength="120"></label>
         <label class="new-gedcom-field" for="relativeSurname">Surname<input id="relativeSurname" type="text" maxlength="120"></label>
         <label class="new-gedcom-field" for="relativeSex">Sex<select id="relativeSex"><option value="">Not recorded</option><option value="F">Female</option><option value="M">Male</option></select></label>
@@ -1285,7 +1509,7 @@
       <p id="relationshipError" class="form-error" role="alert" hidden></p>
       <p id="relationshipDeleteWarning" class="form-error" hidden></p>
       <div class="dialog-actions">
-        <button id="relationshipDelete" class="dialog-button dialog-button-quiet" type="button">Delete relationship</button>
+        <button id="relationshipDelete" class="dialog-button dialog-button-danger" type="button">Delete relationship</button>
         <button class="dialog-button dialog-button-primary" type="submit">Save to GEDCOM</button>
         <button class="dialog-button dialog-button-quiet" type="button" data-close-dialog="relationshipDialog">Cancel</button>
       </div>

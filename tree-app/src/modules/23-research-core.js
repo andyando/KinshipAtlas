@@ -71,7 +71,6 @@ const researchOpportunityTypes = [
   { id: 'missing-census', label: 'Missing Census Records', short: 'Census', group: 'Records', sourceEvent: 'census', task: 'Find a census entry' },
   { id: 'conflicting-facts', label: 'Conflicting Facts', short: 'Conflicts', group: 'Intelligence', sourceEvent: '', task: 'Resolve conflicting facts' },
   { id: 'timeline-gaps', label: 'Timeline Gaps', short: 'Gaps', group: 'Intelligence', sourceEvent: '', task: 'Fill the gap in the timeline' },
-  { id: 'research-recommendations', label: 'Research Recommendations', short: 'Recommendations', group: 'Intelligence', sourceEvent: '', task: 'Follow the suggested research' },
   { id: 'missing-military', label: 'Missing Military Service', short: 'Military', group: 'Records', sourceEvent: 'military', task: 'Check for military service' },
   { id: 'missing-probate', label: 'Missing Probate Records', short: 'Probate', group: 'Records', sourceEvent: 'probate', task: 'Look for a will or probate' },
   { id: 'missing-obituary', label: 'Missing Obituaries', short: 'Obituaries', group: 'Records', sourceEvent: 'obituary', task: 'Search newspapers for an obituary' }
@@ -369,7 +368,8 @@ function researchQueueScoreFor(facts, options = {}) {
     (priority === 'critical' || priority === 'high' ? q.highPriority : 0) +
     (options.recentActivity ? q.recentActivity : 0) +
     (status === 'backlog' || status === 'in-progress' || status === 'waiting' ? q.backlogStatus : 0) +
-    (Number(config.queueBoost[priority]) || 0);
+    (Number(config.queueBoost[priority]) || 0) +
+    Math.min(5, Math.max(0, Number(options.historicalBoost) || 0));
   return researchClamp(Math.round(raw));
 }
 

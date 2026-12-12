@@ -14,7 +14,7 @@ const conflictStatuses = ['open', 'investigating', 'resolved', 'ignored'];
 const conflictStorageKey = 'kinship-atlas:conflict-status:v2';
 
 // A gap shorter than this is normal life, not a research gap.
-const defaultGapThresholdYears = 15;
+const defaultGapThresholdYears = 80;
 const gapThresholdStorageKey = 'kinship-atlas:timeline-gap-threshold:v1';
 let gapThresholdTree = '';
 let gapThresholdValue = defaultGapThresholdYears;
@@ -27,7 +27,7 @@ function researchGapThreshold() {
     gapThresholdValue = defaultGapThresholdYears;
     if (value !== undefined) {
       if (Number.isInteger(value) && value >= 1 && value <= 200) gapThresholdValue = value;
-      else showToast('The saved timeline gap threshold is invalid; using 15 years.');
+      else showToast('The saved timeline gap threshold is invalid; using 80 years.');
     }
     gapThresholdTree = tree;
   }
@@ -139,9 +139,7 @@ const conflictRules = [
   { key: 'death', label: 'Death place', field: 'place', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
   { key: 'marriage', label: 'Marriage date', field: 'date', normalize: (value) => analyticsYear(value) },
   { key: 'marriage', label: 'Marriage place', field: 'place', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
-  { key: 'occupation', label: 'Occupation', field: 'value', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
   { key: 'education', label: 'Education', field: 'value', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
-  { key: 'military', label: 'Military service', field: 'value', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
   { key: 'custom', label: 'Custom event', field: 'value', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() }
 ];
 
@@ -162,10 +160,10 @@ function buildConflictCandidates(analysis) {
     const contexts = new Map();
     for (const fact of facts) {
       const context = rule.key === 'marriage' ? fact.familyId || fact.spouseId || fact.year || 'undated'
-        : ['occupation', 'education', 'military', 'custom'].includes(rule.key)
+        : ['education', 'custom'].includes(rule.key)
           ? `${rule.key === 'custom' ? normalizeConflictText(fact.detail) : ''}:${normalizeConflictText(fact.date)}:${normalizeConflictText(fact.place)}`
           : '';
-      if (['occupation', 'education', 'military', 'custom'].includes(rule.key) && !fact.year) continue;
+      if (['education', 'custom'].includes(rule.key) && !fact.year) continue;
       if (!contexts.has(context)) contexts.set(context, new Map());
       const groups = contexts.get(context);
       const raw = fact[rule.field] || '';
@@ -242,7 +240,7 @@ function buildGapCandidates(analysis, threshold) {
     const fromYear = new Date(previous.dateRange.to).getUTCFullYear();
     const toYear = new Date(current.dateRange.from).getUTCFullYear();
     const length = toYear - fromYear;
-    if (length <= threshold) {
+    if (length < threshold) {
       if (current.dateRange.to >= previous.dateRange.to) previous = current;
       continue;
     }
@@ -335,6 +333,7 @@ let recommendationCatalogue = null;
 let recommendationSourceList = [];
 let recommendationSourcesDirty = true;
 let recommendationSourceRevision = 0;
+let recommendationHistoricalRevision = 0;
 let recommendationSourceSignature = '';
 const recommendationSourceQueries = new Map();
 
@@ -350,6 +349,14 @@ function researchIntelligenceSourcesChanged(signature) {
 function researchIntelligenceResearchChanged(personId) {
   recommendationRevisions.set(personId, (recommendationRevisions.get(personId) || 0) + 1);
   researchSummaryInvalidate('journal-or-hypothesis', personId);
+}
+
+function researchIntelligenceHistoricalChanged(personId) {
+  if (personId) researchIntelligenceResearchChanged(personId);
+  else {
+    recommendationHistoricalRevision += 1;
+    researchSummaryInvalidate('historical-events');
+  }
 }
 
 function recommendationSources(country, eventType) {
@@ -448,7 +455,7 @@ function buildRecommendations(analysis, inputs) {
   });
   if (inputs.gaps.length) push({
     id: `${analysis.personId}:timeline-records`, title: 'Fill timeline gaps',
-    reason: `${inputs.gaps.length} timeline gaps exceed ${inputs.threshold} years; the longest is ${Math.max(...inputs.gaps.map((gap) => gap.years))} years.`,
+    reason: `${inputs.gaps.length} timeline gaps are at least ${inputs.threshold} years; the longest is ${Math.max(...inputs.gaps.map((gap) => gap.years))} years.`,
     recordTypes: [...new Set(inputs.gaps.flatMap((gap) => gap.suggestions))]
   });
   const occupations = analysis.eventsByType.get('occupation') || [];
@@ -487,6 +494,18 @@ function buildRecommendations(analysis, inputs) {
     });
   }
   return recommendations.map((entry) => {
+    const historicalRules = [
+      { pattern: /:military$/, impacts: /military|war/i, records: ['Military Archives', 'War Records'] },
+      { pattern: /:(?:migration|naturalisation|journey-records)$/, impacts: /migration|settlement/i, records: ['Passenger Lists', 'Immigration'] },
+      { pattern: /:occupation-records$/, impacts: /occupation|economic|industrial/i, records: ['Employment Records', 'Newspapers'] }
+    ];
+    const rule = historicalRules.find((candidate) => candidate.pattern.test(entry.id));
+    const context = rule ? (inputs.historicalContext || []).filter(({ event }) =>
+      rule.impacts.test([event.category, ...(event.impactTypes || [])].join(' '))) : [];
+    if (context.length) {
+      entry.reason += ` Approved historical context: ${context.map(({ event }) => event.title).join(', ')}. These are research leads, not evidence of personal impact.`;
+      entry.recordTypes = [...new Set([...(entry.recordTypes || []), ...rule.records])];
+    }
     const eventType = /military/.test(entry.id) ? 'military' : /migration|naturalisation|journey/.test(entry.id) ? 'immigration'
       : /occupation/.test(entry.id) ? 'occupation' : 'census';
     const suggestedSources = entry.id.endsWith(':journal-review') ? []
@@ -504,13 +523,15 @@ function recommendationsFor(personOrId) {
   const catalogue = window.KINSHIP_RESEARCH_SOURCES;
   let cached = recommendationCache.get(analysis);
   if (!cached || cached.revision !== revision || cached.threshold !== threshold || cached.catalogue !== catalogue
-      || cached.sourceRevision !== recommendationSourceRevision) {
+      || cached.sourceRevision !== recommendationSourceRevision || cached.historicalRevision !== recommendationHistoricalRevision) {
     const inputs = {
       ...analysis.recommendationInputs, threshold,
       gaps: gapsFor(analysis.personId, threshold),
-      journal: journalEntries(analysis.personId), hypotheses: hypothesesFor(analysis.personId)
+      journal: journalEntries(analysis.personId), hypotheses: hypothesesFor(analysis.personId),
+      historicalContext: typeof historicalApprovedContext === 'function' ? historicalApprovedContext(analysis.personId) : []
     };
-    cached = { revision, threshold, catalogue, sourceRevision: recommendationSourceRevision, rows: buildRecommendations(analysis, inputs) };
+    cached = { revision, threshold, catalogue, sourceRevision: recommendationSourceRevision,
+      historicalRevision: recommendationHistoricalRevision, rows: buildRecommendations(analysis, inputs) };
     recommendationCache.set(analysis, cached);
   }
   return cached.rows.map((row) => ({ ...row, status: conflictStatusOf(row.id) }));

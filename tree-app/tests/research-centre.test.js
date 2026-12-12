@@ -34,13 +34,66 @@ function harness() {
     this.api = {
       defaultResearchConfig, researchNormalizeConfig, researchScoreBand, researchScoreFor,
       researchQueueScoreFor, researchPriorityRecommendation, researchFacts, researchYear,
+      researchHistoricalQueueBoost,
       researchMatchesOpportunity, researchSuggestedTasks, researchIsRecent, researchClamp,
       researchFillUrlTemplate, researchSearchContext, researchSourceUrl, researchRecommendSources,
       researchSuggestion, researchCleanId, researchNormalizeRecord, researchNormalizeSource,
       researchOpportunityTypes, researchScoreBands
     };`, context);
+  context.api.setHistoricalContext = (events, overlaps) => {
+    context.historicalApprovedContext = () => events;
+    context.biographyPossibleLifetimeOverlap = () => overlaps;
+  };
   return context.api;
 }
+
+test('historical queue leads are bounded and require possible overlap and a missing record', () => {
+  const api = harness();
+  const p = fullPerson();
+  const facts = fullFacts(api, p);
+  api.setHistoricalContext([{ event: { category: 'War', impactTypes: ['Military'] } }], false);
+  assert.equal(api.researchHistoricalQueueBoost(p, facts), 0);
+  api.setHistoricalContext([{ event: { category: 'War', impactTypes: ['Military'] } }], true);
+  assert.equal(api.researchHistoricalQueueBoost(p, facts), 5);
+  assert.equal(api.researchHistoricalQueueBoost(p, { ...facts, military: true }), 0);
+  const baseline = api.researchQueueScoreFor(facts);
+  assert.equal(api.researchQueueScoreFor(facts, { historicalBoost: 50 }), Math.min(100, baseline + 5));
+});
+
+test('conflict task details and event types survive normalisation', () => {
+  const { researchNormalizeRecord } = harness();
+  const record = researchNormalizeRecord({
+    personId: 'I1',
+    researchTasks: [{
+      id: 'conflict-task', label: 'Resolve conflicting facts', opportunity: 'conflicting-facts',
+      detail: 'Birth place: Example town vs Example village', eventType: 'BIRT'
+    }]
+  });
+  assert.equal(record.researchTasks[0].detail, 'Birth place: Example town vs Example village');
+  assert.equal(record.researchTasks[0].eventType, 'BIRT');
+});
+
+test('conflict event links select the requested individual event or shared family event', () => {
+  const firstBirth = { type: 'BIRT', ordinal: 0, date: '1880' };
+  const secondBirth = { type: 'BIRT', ordinal: 4, date: '1885' };
+  const firstMarriage = { type: 'MARR', ordinal: -1, familyId: 'F1', date: '1900' };
+  const secondMarriage = { type: 'MARR', ordinal: -1, familyId: 'F2', date: '1920' };
+  const person = { id: 'I1', name: 'Alex Example', events: [firstBirth, secondBirth] };
+  const opened = [];
+  const context = vm.createContext({
+    researchMode: false, state: { people: new Map([['I1', person]]) },
+    researchCleanId: (id) => id, setFocus: () => {},
+    lifeEventTypes: [{ key: 'BIRT', tag: 'BIRT' }, { key: 'MARR', tag: 'MARR' }],
+    marriageEventsFor: () => [firstMarriage, secondMarriage],
+    openLifeEventEditor: (who, event) => opened.push({ who, event })
+  });
+  vm.runInContext(slice('function researchOpenEvent(', 'const researchTabs ='), context);
+  assert.equal(context.researchOpenEvent('I1', 'BIRT', { ordinal: 4 }), true);
+  assert.equal(opened[0].who, person);
+  assert.equal(opened[0].event, secondBirth);
+  assert.equal(context.researchOpenEvent('I1', 'MARR', { ordinal: -1, familyId: 'F2' }), true);
+  assert.equal(opened[1].event, secondMarriage);
+});
 
 // A person with everything filled in; tests remove what they are testing.
 function fullPerson(overrides = {}) {

@@ -23,7 +23,7 @@ function harness({ people = [], favourites = null, store = {} } = {}) {
   const context = vm.createContext({
     state: { people: new Map(people.map((person) => [person.id, person])), selectedId: null, fileName: 'tree.ged' },
     readSelection: (key) => (key in store ? store[key] : null),
-    storeSelection: (key, value) => { saves.push({ key, value }); return true; },
+    storeSelection: (key, value) => { saves.push({ key, value }); store[key] = value; return true; },
     normalizeDirectoryName: (text) => String(text || '').toLocaleLowerCase(),
     showToast() { },
     renderDetails() { },
@@ -38,7 +38,7 @@ function harness({ people = [], favourites = null, store = {} } = {}) {
   const end = source.indexOf('const favouritesViewElement = document.querySelector(', start);
   assert.ok(start >= 0 && end > start, 'missing the favourites block');
   const body = source.slice(start, end);
-  vm.runInContext(body + '\n' + 'this.api = { normalizeFavouriteEntries, loadFavourites, saveFavourites, toggleFavourite, isFavourite, favouriteCount, compareFavourites, favouriteSurname, favouriteGiven, favouriteBirthYear, favouritesCountText, favouritePeople, favouritesMap, setSort: (value) => { favouritesSort = value; }, getSort: () => favouritesSort };', context);
+  vm.runInContext(body + '\n' + 'this.api = { normalizeFavouriteEntries, loadFavourites, saveFavourites, toggleFavourite, isFavourite, favouriteCount, compareFavourites, favouriteSurname, favouriteGiven, favouriteBirthYear, favouritesCountText, favouritePeople, favouritesMap, eventFavouritesRead, isEventFavourite, toggleEventFavourite, setSort: (value) => { favouritesSort = value; }, getSort: () => favouritesSort };', context);
   if (favourites !== null) store['kinship-atlas:favourites:v1'] = favourites;
   return { api: context.api, saves, context, store };
 }
@@ -169,4 +169,32 @@ test('the count summary reads naturally at 0, 1 and many', () => {
   assert.equal(api.favouritesCountText(0), 'No favourite people');
   assert.equal(api.favouritesCountText(1), '1 favourite person');
   assert.equal(api.favouritesCountText(27), '27 favourite people');
+});
+
+test('event favourites persist independently by tree and type and can be removed', () => {
+  const { api, context, store } = harness();
+  assert.equal(api.toggleEventFavourite('historical', 'E1'), true);
+  assert.equal(api.toggleEventFavourite('family', 'E1'), true);
+  context.state.fileName = 'another.ged';
+  assert.equal(api.isEventFavourite('historical', 'E1'), false);
+  api.toggleEventFavourite('historical', 'E2');
+  context.state.fileName = 'tree.ged';
+  assert.equal(api.isEventFavourite('family', 'E1'), true);
+  assert.equal(api.toggleEventFavourite('historical', 'E1'), false);
+  assert.equal(api.isEventFavourite('family', 'E1'), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(store['kinship-atlas:event-favourites:v1'].trees['another.ged'].historical)), ['E2']);
+  const reloaded = harness({ store });
+  assert.equal(reloaded.api.isEventFavourite('family', 'E1'), true);
+  assert.equal(reloaded.api.isEventFavourite('historical', 'E1'), false);
+});
+
+test('invalid saved event data and failed writes are reported without overwriting', () => {
+  const store = { 'kinship-atlas:event-favourites:v1': { version: 1, trees: { 'tree.ged': { family: 'bad', historical: [] } } } };
+  const { api, context } = harness({ store });
+  assert.throws(() => api.toggleEventFavourite('family', 'E1'), /invalid/);
+  assert.equal(store['kinship-atlas:event-favourites:v1'].trees['tree.ged'].family, 'bad');
+  delete store['kinship-atlas:event-favourites:v1'];
+  context.storeSelection = () => false;
+  assert.throws(() => api.toggleEventFavourite('family', 'E1'), /could not be saved/);
+  assert.equal(api.isEventFavourite('family', 'E1'), false);
 });

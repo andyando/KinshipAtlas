@@ -121,18 +121,117 @@ test('picking Melanie in the Select person list links her as mother', async () =
   assert.ok(family.lines.includes('1 WIFE @I238@'), `lines: ${family.lines.join(' | ')}`);
 });
 
-test('picking Melanie only in the other-parent dropdown still links her as mother', async () => {
+test('the other-parent choice cannot replace the required Select person choice', async () => {
   const h = harness();
   openDialogForMichael(h);
+  const before = JSON.stringify(h.state.gedcomRecords);
   h.field('relativeSpouse').value = 'I238';
   await submit(h);
-  const family = h.state.gedcomRecords.find((record) => record.xref === 'F713');
-  assert.ok(family.lines.includes('1 WIFE @I238@'), `lines: ${family.lines.join(' | ')}`);
+  assert.equal(JSON.stringify(h.state.gedcomRecords), before);
+  assert.equal(h.field('relativeError').hidden, false);
+  assert.match(h.field('relativeError').textContent, /Select person/);
 });
 
-test('the other-parent dropdown offers both of AExample9\u2019s wives', () => {
+const spouseOptions = (h) => h.field('relativeSpouse').options.filter((option) => option.value).map((option) => option.value);
+const change = (h, id, value) => {
+  h.field(id).value = value;
+  for (const handler of h.field(id).handlers.change || []) handler();
+};
+
+test('parent spouse choices follow Select person, not the child or existing parent', () => {
+  const h = harness();
+  h.state.families.set('F800', { id: 'F800', husbandId: 'I220', wifeId: 'I235', childIds: [] });
+  openDialogForMichael(h);
+  assert.deepEqual(spouseOptions(h), []);
+  change(h, 'relativeExistingPerson', 'I238');
+  assert.deepEqual(spouseOptions(h), ['I219']);
+  change(h, 'relativeSpouse', 'I219');
+  change(h, 'relativeExistingPerson', 'I235');
+  assert.deepEqual(spouseOptions(h), ['I219']);
+  assert.equal(h.field('relativeSpouse').value, '', 'do not carry a choice across people');
+  change(h, 'relativeExistingPerson', '');
+  assert.deepEqual(spouseOptions(h), []);
+});
+
+test('searching away the selected parent clears their spouse choices', () => {
   const h = harness();
   openDialogForMichael(h);
-  const options = h.field('relativeSpouse').options.filter((option) => option.value).map((option) => option.value);
-  assert.deepEqual(options, ['I235', 'I238'].sort());
+  change(h, 'relativeExistingPerson', 'I238');
+  change(h, 'relativeSpouse', 'I219');
+  h.field('relativeSearch').value = 'no matches';
+  h.context.syncExistingRelativeChoices();
+  assert.equal(h.field('relativeExistingPerson').value, '');
+  assert.deepEqual(spouseOptions(h), []);
+  assert.equal(h.field('relativeSpouse').dataset.selected, 'false');
+});
+
+test('a sole spouse is automatically selected for a child, excluding the parents\u2019 spouses', async () => {
+  const h = harness();
+  h.state.selectedId = 'I238';
+  h.state.families.set('F800', { id: 'F800', husbandId: 'I219', wifeId: '', childIds: ['I238'] });
+  h.context.openRelativeEditor('CHILD');
+  assert.deepEqual(spouseOptions(h), ['I219']);
+  assert.equal(h.field('relativeSpouse').value, 'I219');
+  assert.equal(h.field('relativeSpouse').dataset.selected, 'true');
+  assert.equal(h.field('relativeSpouseField').hidden, false);
+  h.field('relativeGivenName').value = 'Fictional Child';
+  await submit(h);
+  const family = h.state.gedcomRecords.find((record) => record.xref === 'FNEW');
+  assert.ok(family.lines.includes('1 WIFE @I238@'));
+  assert.ok(family.lines.includes('1 HUSB @I219@'));
+  assert.ok(family.lines.includes('1 CHIL @INEW@'));
+});
+
+test('child choices deduplicate spouses, preserve None, and reset when reopening', () => {
+  const h = harness();
+  h.state.selectedId = 'I238';
+  h.state.families.set('F800', { id: 'F800', husbandId: 'I219', wifeId: 'I238', childIds: [] });
+  h.context.openRelativeEditor('CHILD');
+  assert.deepEqual(spouseOptions(h), ['I219']);
+  change(h, 'relativeSpouse', '');
+  h.context.syncRelativeEntryMode();
+  assert.equal(h.field('relativeSpouse').value, '');
+  assert.equal(h.field('relativeSpouse').dataset.selected, 'false');
+  h.context.openRelativeEditor('CHILD');
+  assert.equal(h.field('relativeSpouse').value, 'I219');
+});
+
+test('child choices with no spouse or multiple spouses do not automatically select one', () => {
+  const h = harness();
+  h.context.openRelativeEditor('CHILD');
+  assert.deepEqual(spouseOptions(h), []);
+  assert.equal(h.field('relativeSpouse').value, '');
+  h.state.selectedId = 'I219';
+  h.context.openRelativeEditor('CHILD');
+  assert.deepEqual(spouseOptions(h), ['I235', 'I238']);
+  assert.equal(h.field('relativeSpouse').value, '');
+  change(h, 'relativeSpouse', 'I238');
+  assert.equal(h.field('relativeSpouse').dataset.selected, 'true');
+});
+
+test('creating a new parent hides, disables and clears other-parent choices before saving', async () => {
+  const h = harness();
+  openDialogForMichael(h);
+  change(h, 'relativeExistingPerson', 'I238');
+  change(h, 'relativeSpouse', 'I219');
+  change(h, 'relativeMode', 'NEW');
+  assert.equal(h.field('relativeSpouseField').hidden, true);
+  assert.equal(h.field('relativeSpouse').disabled, true);
+  assert.equal(h.field('relativeSpouse').value, '');
+  h.field('relativeFamily').value = '';
+  h.field('relativeGivenName').value = 'Fictional Parent';
+  await submit(h);
+  const family = h.state.gedcomRecords.find((record) => record.xref === 'FNEW');
+  assert.deepEqual(Array.from(family.lines), ['0 @FNEW@ FAM', '1 WIFE @INEW@', '1 CHIL @I220@']);
+});
+
+test('an existing parent and their selected spouse are saved as the two parents of a separate family', async () => {
+  const h = harness();
+  openDialogForMichael(h);
+  change(h, 'relativeExistingPerson', 'I238');
+  change(h, 'relativeSpouse', 'I219');
+  h.field('relativeFamily').value = '';
+  await submit(h);
+  const family = h.state.gedcomRecords.find((record) => record.xref === 'FNEW');
+  assert.deepEqual(Array.from(family.lines), ['0 @FNEW@ FAM', '1 HUSB @I219@', '1 WIFE @I238@', '1 CHIL @I220@']);
 });

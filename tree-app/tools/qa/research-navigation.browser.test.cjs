@@ -23,6 +23,277 @@ const gedcom = [
 ].join('\n');
 const image = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="green"/></svg>';
 
+test('Administration tabs share styles and the embedded city names manager works', { timeout: 60000 }, async (t) => {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.addInitScript(() => {
+    window.open = (url) => { window.qaMapUrl = url; return {}; };
+    const event = {
+      id: 'fe-sample', title: 'Sample event', shortTitle: '', description: '', category: 'Business',
+      startDate: '', endDate: '', location: '', notes: '', primaryPersonId: 'I1', primaryRole: 'Founder',
+      primaryComments: '', primaryRelationship: '', createdDate: '2020-01-01T00:00:00Z', modifiedDate: '2020-01-01T00:00:00Z',
+      sources: [], media: [], rules: { parents: false, spouses: false, siblings: false, children: false, grandchildren: false,
+        allDescendants: false, manualIds: [], excludedIds: [] }
+    };
+    const categories = ['Business', 'Property', 'Migration', 'Settlement', 'Military', 'Agriculture', 'Community',
+      'Religion', 'Education', 'Financial', 'Family Milestone', 'Family Gathering', 'Organisation', 'Custom'];
+    const events = [event], links = { 'fe-sample': [['I1', 0, 0]] };
+    for (let i = 0; i < 104; i++) {
+      const id = `fe-example-${i}`;
+      events.push({ ...event, id, title: `Example ${String(104 - i).padStart(3, '0')}`,
+        category: i % 2 ? 'Business' : 'Property', startDate: String(1900 + i % 100),
+        endDate: i % 3 ? String(1901 + i % 100) : '', location: `Place ${i % 12}` });
+      links[id] = [['I1', 0, 0], ...Array.from({ length: i % 3 === 0 ? 9 : i % 3 === 1 ? 1 : 0 }, (_, j) => [`missing-${j}`, 8, 1])];
+    }
+    localStorage.setItem('kinship-atlas:family-events:v1', JSON.stringify({
+      version: 1, updatedAt: 1, trees: { 'example.ged': { categories, events, links } }
+    }));
+  });
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.hostname !== '127.0.0.1') return route.abort();
+    const name = decodeURIComponent(url.pathname).slice(1);
+    if (name === 'api/media-info') return route.fulfill({ json: { available: true, folder: 'Synthetic media' } });
+    if (name === 'api/media-files') return route.fulfill({ json: { files: [] } });
+    if (name === 'kinship-selections.json') return route.fulfill({ json: { selections: {} } });
+    if (name === 'api/selections') return route.fulfill({ json: { ok: true } });
+    if (name.startsWith('api/') || name.endsWith('.ged') || name === 'kinship-defaults.json') return route.fulfill({ status: 404, body: '' });
+    if (name === 'primary-data.js') return route.fulfill({
+      contentType: 'text/javascript', body: `window.KINSHIP_PRIMARY = ${JSON.stringify({ gedcomName: 'example.ged', gedcomText: gedcom, media: [] })};`
+    });
+    if (name === 'data/historical-gazetteer.js') return route.fulfill({
+      contentType: 'text/javascript',
+      body: `window.KINSHIP_HISTORICAL_GAZETTEER = ${JSON.stringify({
+        places: { 'Oldtown': { modernName: 'Newtown', latitude: 12, longitude: 34, country: 'Example' },
+          'Atown': { modernName: 'Ztown', latitude: 2, longitude: 3, country: 'Example' } },
+        aliases: { 'Old Village': 'Oldtown', 'Another Village': 'Ztown' },
+        regions: { 'Example Region': { historicalRegion: 'Example Region', latitude: 10, longitude: 20 },
+          'Another Region': { historicalRegion: 'Zed Region', latitude: 2, longitude: 4 } }
+      })};`
+    });
+    const file = path.resolve(appDir, name || 'index.html');
+    if (!file.startsWith(`${appDir}${path.sep}`)) return route.abort();
+    try {
+      return route.fulfill({ body: await fs.readFile(file), contentType: { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' }[path.extname(file)] || 'application/octet-stream' });
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return route.fulfill({ status: 404, body: '' });
+    }
+  });
+  await page.goto('http://127.0.0.1:19881/', { waitUntil: 'networkidle' });
+  await page.locator('#settingsButton').click();
+  await page.locator('#administrationMenuButton').click();
+  const stylesFor = async (selector, properties) => page.locator(selector).first().evaluate(
+    (element, fields) => fields.map((field) => getComputedStyle(element)[field]), properties);
+  const textStyle = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'color'];
+  const buttonStyle = ['fontFamily', 'fontSize', 'fontWeight', 'minHeight', 'padding', 'borderRadius', 'backgroundColor', 'color'];
+  const fieldStyle = ['fontFamily', 'fontSize', 'minHeight', 'padding', 'borderRadius', 'borderTopColor', 'backgroundColor', 'color'];
+  const panelStyle = ['padding', 'borderRadius', 'borderTopColor', 'backgroundColor', 'boxShadow', 'gap'];
+  for (const theme of ['heritage', 'dark', 'parchment', 'forest', 'royal', 'pink']) {
+    await page.evaluate((choice) => { document.documentElement.dataset.theme = choice; }, theme);
+    await page.locator('[data-administration-section="keywords"]').click();
+    await page.mouse.move(0, 0);
+    const reference = {
+      heading: await stylesFor('#administrationContent .administration-panel-head h2', textStyle),
+      description: await stylesFor('#administrationContent .administration-panel-head p', textStyle),
+      panel: await stylesFor('#administrationContent .administration-panel', panelStyle),
+      button: await stylesFor('#administrationContent .administration-panel-actions .button', buttonStyle),
+      smallButton: await stylesFor('#administrationContent .administration-rule-actions .button', buttonStyle),
+      input: await stylesFor('#administrationRuleForm input[name="keyword"]', fieldStyle)
+    };
+    for (const [section, button, smallButton, input] of [
+      ['gazetteer', '.gazetteer-test', '.gazetteer-edit', '.gazetteer-search'],
+      ['research-sources', '.research-source-actions button', '.research-source-actions button', '.research-source-add input[name="name"]'],
+      ['historical-events', '.historical-import-label', '.historical-event-row .administration-rule-actions button', '.historical-event-editor input[name="title"]'],
+      ['family-events', '.family-event-actions button', '.family-event-table td .button', '.family-event-field input[name="eventSearch"]'],
+      ['media-folder', '.administration-panel-actions .button', null, null]
+    ]) {
+      await page.locator(`[data-administration-section="${section}"]`).click();
+      await page.mouse.move(0, 0);
+      const base = '#administrationContent ';
+      for (const [label, selector, properties] of [
+        ['heading', '.administration-panel-head h2', textStyle],
+        ['description', '.administration-panel-head p', textStyle],
+        ['panel', '.administration-panel', panelStyle]
+      ]) assert.deepEqual(await stylesFor(base + selector, properties), reference[label], `${theme}: ${section} ${label}`);
+      const expectedButton = section === 'research-sources' ? reference.smallButton : reference.button;
+      assert.deepEqual(await stylesFor(base + button, buttonStyle), expectedButton, `${theme}: ${section} action`);
+      if (smallButton) assert.deepEqual(await stylesFor(base + smallButton, buttonStyle), reference.smallButton, `${theme}: ${section} row action`);
+      if (input) assert.deepEqual(await stylesFor(base + input, fieldStyle), reference.input, `${theme}: ${section} input`);
+    }
+  }
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'heritage'; });
+  const content = page.locator('#administrationContent');
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+  const assertOrder = (values, direction, label) => {
+    for (let i = 1; i < values.length; i++) {
+      const a = values[i - 1], b = values[i];
+      assert.ok(a !== '' || b === '', `${label}: empty values must be last`);
+      if (a !== '' && b !== '') assert.ok(collator.compare(a, b) * direction <= 0, `${label}: ${a} / ${b}`);
+    }
+  };
+  await page.locator('[data-administration-section="keywords"]').click();
+  await page.locator('#administrationRuleForm [name="keyword"]').fill('Unsaved synthetic rule');
+  for (const [key, index] of [['keyword', 0], ['classification', 1], ['priority', 2], ['enabled', 3], ['description', 4]]) {
+    const button = content.locator(`.administration-sort-button[data-sort-column="${key}"]`);
+    for (const direction of [1, -1]) {
+      await button.click();
+      const values = await content.locator('[data-administration-rule]').evaluateAll((rows, column) => rows.map((row) =>
+        column === 3 ? String(Number(row.children[column].querySelector('input').checked)) : row.children[column].textContent.trim()), index);
+      assertOrder(values, direction, `keyword ${key}`);
+    }
+  }
+  assert.equal(await page.locator('#administrationRuleForm [name="keyword"]').inputValue(), 'Unsaved synthetic rule');
+  await page.locator('[data-administration-section="research-sources"]').click();
+  await content.locator('.research-source-add [name="name"]').fill('Unsaved synthetic source');
+  for (const key of ['name', 'access', 'description', 'countries', 'eventTypes', 'priority', 'enabled']) {
+    const button = content.locator(`.administration-sort-button[data-sort-column="${key}"]`);
+    for (const direction of [1, -1]) {
+      await button.click();
+      const values = await content.locator('.research-source-row').evaluateAll((rows, field) => rows.map((row) => {
+        const meta = row.querySelector('.research-source-meta').textContent.split(' · ');
+        return ({ name: () => row.querySelector('.research-source-name').textContent,
+          access: () => row.querySelector('.research-source-access').textContent,
+          description: () => row.querySelector('.research-source-description').textContent,
+          countries: () => meta[0], eventTypes: () => meta[1],
+          priority: () => row.querySelector('.research-source-priority').value,
+          enabled: () => String(Number(!row.classList.contains('is-disabled'))) })[field]().trim();
+      }), key);
+      assertOrder(values, direction, `research ${key}`);
+    }
+  }
+  assert.equal(await content.locator('.research-source-add [name="name"]').inputValue(), 'Unsaved synthetic source');
+  await page.locator('[data-administration-section="historical-events"]').click();
+  await content.locator('[data-historical-event-id="german-unification"]').getByRole('button', { name: /^Edit event/ }).click();
+  const historicalDraft = content.locator('.historical-event-details .historical-event-editor');
+  await historicalDraft.locator('[name="description"]').fill('Unsaved historical description');
+  await historicalDraft.locator('[name="newAttachments"]').setInputFiles({ name: 'draft.pdf', mimeType: 'application/pdf', buffer: Buffer.from('synthetic') });
+  for (const [key, index] of [['title', 0], ['dates', 1], ['place', 2], ['category', 3]]) {
+    const button = content.locator(`.administration-sort-button[data-sort-column="${key}"]`);
+    for (const direction of [1, -1]) {
+      await button.click();
+      const values = await content.locator('[data-historical-event-id]').evaluateAll((rows, column) => rows.map((row) => {
+        const value = row.children[column].textContent.trim();
+        return value === 'Unknown date' || value === 'Unknown place' ? '' : value.replace(' to ', ' ');
+      }), index);
+      assertOrder(values, direction, `historical ${key}`);
+    }
+  }
+  assert.equal(await historicalDraft.locator('[name="description"]').inputValue(), 'Unsaved historical description');
+  assert.match(await historicalDraft.innerText(), /draft\.pdf \(new\)/);
+  assert.equal(await content.locator('[data-historical-event-id="german-unification"] + .historical-event-details').isVisible(), true);
+  await page.locator('[data-administration-section="family-events"]').click();
+  const familyBefore = await page.evaluate(() => localStorage.getItem('kinship-atlas:family-events:v1'));
+  for (const [key, index] of [['title', 0], ['category', 1], ['startDate', 2], ['endDate', 3], ['primaryPerson', 4],
+    ['participants', 5], ['location', 6], ['modifiedDate', 7]]) {
+    for (const direction of [1, -1]) {
+      const button = content.locator(`.administration-sort-button[data-sort-column="${key}"]`);
+      await button.click();
+      assert.equal(await button.locator('..').getAttribute('aria-sort'), direction === 1 ? 'ascending' : 'descending');
+      const readPage = () => content.locator('[data-family-event-row]').evaluateAll((rows, column) => rows.map((row) => {
+        const value = row.children[column].textContent.trim();
+        return value === 'Undated' ? '' : value;
+      }), index);
+      const first = await readPage();
+      assert.equal(first.length, 100);
+      await content.getByRole('button', { name: 'Next page', exact: true }).click();
+      const second = await readPage();
+      assert.equal(second.length, 5);
+      assertOrder([...first, ...second], direction, `family ${key}`);
+    }
+  }
+  assert.equal(await page.evaluate(() => localStorage.getItem('kinship-atlas:family-events:v1')), familyBefore);
+  await content.locator('[name="eventSearch"]').fill('Example 01');
+  assert.equal(await content.locator('.administration-sort-button[data-sort-column="modifiedDate"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(await content.locator('[data-family-event-row]').count(), 10);
+  await page.locator('[data-administration-section="keywords"]').click();
+  await page.locator('[data-administration-section="family-events"]').click();
+  assert.equal(await content.locator('.administration-sort-button[data-sort-column="modifiedDate"]').getAttribute('aria-pressed'), 'true');
+  await page.locator('[data-administration-section="gazetteer"]').click();
+  const panel = page.locator('#administrationContent .gazetteer-panel');
+  for (const tab of ['Historic places', 'Aliases', 'Historic regions']) {
+    await panel.getByRole('tab', { name: tab }).click();
+    for (const [key, selector] of [['name', '.gazetteer-row-name'], ['detail', '.gazetteer-row-detail']]) {
+      const button = panel.locator(`.administration-sort-button[data-sort-column="${key}"]`);
+      for (const direction of [1, -1]) {
+        await button.click();
+        const values = await panel.locator(`.gazetteer-row ${selector}`).allTextContents();
+        assertOrder(values.map((value) => value.trim()), direction, `${tab} ${key}`);
+      }
+    }
+  }
+  await panel.getByRole('tab', { name: 'Historic places' }).click();
+  assert.equal(await panel.getByRole('heading', { name: 'Historic City Names List' }).count(), 1);
+  assert.equal(await page.locator('.gazetteer-dialog, [data-administration-open-gazetteer]').count(), 0);
+  assert.match(await panel.locator('.gazetteer-list').textContent(), /Oldtown.*Newtown/);
+  await panel.locator('.gazetteer-search').fill('Oldtown');
+  await panel.locator('.gazetteer-search').press('Enter');
+  assert.match(await panel.locator('.gazetteer-result').textContent(), /Newtown.*12, 34/);
+  await panel.locator('.gazetteer-map').click();
+  assert.match(await page.evaluate(() => window.qaMapUrl), /12(?:%2C|,)34/i);
+  const answers = ['15', '35'];
+  page.on('dialog', async (dialog) => dialog.accept(answers.shift()));
+  await panel.locator('.gazetteer-edit').click();
+  assert.match(await panel.locator('.gazetteer-list').textContent(), /15, 35/);
+  await panel.locator('.gazetteer-search').fill('');
+  await panel.locator('.gazetteer-add').click();
+  assert.match(await panel.locator('#gazetteerError').textContent(), /Enter the historic name/);
+  await panel.locator('.gazetteer-add-name').fill('Sample Alias');
+  await panel.locator('.gazetteer-add-target').fill('Oldtown');
+  await panel.locator('.gazetteer-add').click();
+  await panel.getByRole('tab', { name: 'Aliases' }).click();
+  assert.match(await panel.locator('.gazetteer-list').textContent(), /Sample Alias.*Oldtown/);
+  await panel.getByRole('tab', { name: 'Historic regions' }).click();
+  assert.match(await panel.locator('.gazetteer-list').textContent(), /Example Region/);
+  await panel.getByRole('tab', { name: 'Historic places' }).click();
+  await panel.locator('.gazetteer-add-name').fill('Sample Place');
+  await panel.locator('.gazetteer-add-target').fill('Sample Modern');
+  await panel.locator('.gazetteer-add-lat').fill('21');
+  await panel.locator('.gazetteer-add-lon').fill('22');
+  await panel.locator('.gazetteer-add').click();
+  assert.match(await panel.locator('.gazetteer-list').textContent(), /Sample Place.*21, 22/);
+  await panel.locator('#gazetteerImportInput').setInputFiles({
+    name: 'example.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ places: { Imported: { latitude: 1, longitude: 2 } } }))
+  });
+  await page.waitForFunction(() => document.querySelector('.gazetteer-list')?.textContent.includes('Imported'));
+  const [download] = await Promise.all([page.waitForEvent('download'), panel.locator('.gazetteer-export').click()]);
+  const exported = JSON.parse(await fs.readFile(await download.path(), 'utf8'));
+  assert.equal(exported.historicalGazetteer.Imported.latitude, 1);
+  assert.equal(exported.historicalGazetteer.Oldtown.latitude, 15);
+  assert.equal(exported.placeAliases['Sample Alias'], 'Oldtown');
+  await panel.locator('#gazetteerImportInput').setInputFiles({
+    name: 'invalid.json', mimeType: 'application/json', buffer: Buffer.from('{')
+  });
+  await page.waitForFunction(() => document.querySelector('#gazetteerError')?.textContent.includes('could not be imported'));
+  assert.equal(await panel.locator('#gazetteerError').isVisible(), true);
+  await page.locator('[data-administration-section="keywords"]').click();
+  await page.locator('[data-administration-section="gazetteer"]').click();
+  await panel.getByRole('tab', { name: 'Aliases' }).click();
+  assert.match(await panel.locator('.gazetteer-list').textContent(), /Sample Alias/);
+  await panel.locator('.gazetteer-reload').click();
+  assert.doesNotMatch(await panel.locator('.gazetteer-list').textContent(), /Sample Alias/);
+  await page.setViewportSize({ width: 360, height: 900 });
+  for (const section of ['keywords', 'gazetteer', 'research-sources', 'historical-events', 'family-events', 'media-folder']) {
+    await page.locator(`[data-administration-section="${section}"]`).click();
+    assert.equal(await page.locator('#administrationContent .administration-panel').evaluate(
+      (element) => element.scrollWidth <= element.clientWidth), true, `${section} fits a narrow screen`);
+    if (section !== 'media-folder') {
+      const sort = page.locator('#administrationContent .administration-sort-button').first();
+      await sort.click();
+      assert.equal(await sort.getAttribute('aria-pressed'), 'true', `${section} sort works on a narrow screen`);
+    }
+  }
+  await page.evaluate(() => { delete window.KINSHIP_HISTORICAL_GAZETTEER; });
+  await page.locator('[data-administration-section="keywords"]').click();
+  await page.locator('[data-administration-section="gazetteer"]').click();
+  assert.match(await panel.getByRole('alert').textContent(), /data file was not found/);
+  assert.deepEqual(errors, []);
+});
+
 test('Person Record and Workspace share journal edits, deletion, hypotheses and migrated notes after reload', { timeout: 60000 }, async (t) => {
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
@@ -175,15 +446,17 @@ test('individual Marriage and Divorce edits and confirmed deletion preserve shar
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   const errors = [];
   const saves = [];
+  const longNote = 'A'.repeat(30) + 'B'.repeat(35);
+  const exactNote = 'C'.repeat(60);
   page.on('pageerror', (error) => errors.push(error.message));
   let persisted = [
     '0 HEAD', '1 FILE example.ged', '1 GEDC', '2 VERS 5.5.1',
     '0 @I1@ INDI', '1 NAME Alex /Example/', '1 SEX M', '1 BIRT', '2 DATE 1850', '1 FAMS @F1@',
     '0 @I2@ INDI', '1 NAME Robin /Example/', '1 SEX F', '1 BIRT', '2 DATE 1852',
-    '1 MARR', '2 DATE BET 1890 AND 1899', '2 PLAC Example additional marriage', '2 SOUR @S1@',
-    '1 DIV', '2 DATE 1905', '2 PLAC Example additional divorce', '2 SOUR @S1@', '1 FAMS @F1@',
+    '1 MARR', '2 DATE BET 1890 AND 1899', '2 PLAC Example additional marriage', `2 NOTE ${longNote}`, '2 SOUR @S1@',
+    '1 DIV', '2 DATE 1905', '2 PLAC Example additional divorce', `2 NOTE ${exactNote}`, '2 SOUR @S1@', '1 FAMS @F1@',
     '0 @F1@ FAM', '1 HUSB @I1@', '1 WIFE @I2@',
-    '1 MARR', '2 DATE 1880', '2 PLAC Example shared marriage',
+    '1 MARR', '2 DATE 1880', '2 PLAC Example shared marriage', '2 NOTE Shared note', `2 NOTE ${exactNote}`, '2 SOUR @S1@',
     '0 @S1@ SOUR', '1 TITL Example register', '0 TRLR', ''
   ].join('\r\n');
   await page.route('**/*', async (route) => {
@@ -224,12 +497,32 @@ test('individual Marriage and Divorce edits and confirmed deletion preserve shar
   await page.locator('#viewSwitch').selectOption('tree');
   await page.locator('.person-card[data-person-id="I2"]').click();
   assert.equal(await page.locator('#focusTitle').textContent(), 'Robin Example');
+  const marriage = page.locator('.event-item').filter({ hasText: 'Example additional marriage' });
+  const divorce = page.locator('.event-item').filter({ hasText: 'Example additional divorce' });
+  const shared = page.locator('.event-item[data-family-event="MARR"]');
+  assert.match(await marriage.textContent(), new RegExp(`${longNote.slice(0, 60)}…`));
+  assert.ok(!(await marriage.textContent()).includes(longNote), 'long notes are truncated in the list');
+  assert.ok((await divorce.textContent()).includes(exactNote), 'a 60-character note is not truncated');
+  assert.ok(!(await divorce.textContent()).includes(`${exactNote}…`));
+  const combinedNotes = `Shared note · ${exactNote}`;
+  assert.ok((await shared.textContent()).includes(`${combinedNotes.slice(0, 60)}…`), 'the limit applies across all notes');
+  for (const card of [marriage, divorce, shared]) {
+    assert.equal(await card.locator('.event-source').count(), 0);
+    assert.doesNotMatch(await card.textContent(), /S1|Example register/);
+  }
+  await marriage.click();
+  assert.equal(await page.locator('#lifeEventDescription').inputValue(), longNote, 'full note remains editable');
+  assert.equal(await page.locator('.life-event-source-select').inputValue(), 'S1', 'event source remains editable');
+  await page.locator('[data-close-dialog="lifeEventDialog"]').click();
   for (const place of ['Example additional marriage', 'Example additional divorce']) {
     const additionalEvent = page.locator('.event-item').filter({ hasText: place });
     await additionalEvent.click();
-    assert.equal(await page.locator('#lifeEventSpouseField').isVisible(), false, 'individual events have no spouse input');
+    assert.equal(await page.locator('#lifeEventSpouseField').isVisible(), place.includes('marriage'),
+      'individual marriages offer an optional partner; divorces remain unchanged');
     await page.locator('#lifeEventDate').fill('1895');
     await saveAction('#lifeEventSave');
+    assert.ok(persisted.includes(`2 NOTE ${place.includes('marriage') ? longNote : exactNote}\r\n2 SOUR @S1@`),
+      'saving an unrelated field preserves the complete note and citation');
     await additionalEvent.click();
     assert.equal(await page.locator('#lifeEventDate').inputValue(), '1895');
     const savesBefore = saves.length;
@@ -247,13 +540,35 @@ test('individual Marriage and Divorce edits and confirmed deletion preserve shar
   assert.match(await page.locator('#lifeEventDeleteHint').textContent(), /both spouses/);
   await saveAction('#lifeEventDelete');
   assert.deepEqual(familyRecords(persisted), sharedFamilies.map((block) =>
-    block.replace('1 MARR\r\n2 DATE 1880\r\n2 PLAC Example shared marriage\r\n', '')),
+    block.replace(`1 MARR\r\n2 DATE 1880\r\n2 PLAC Example shared marriage\r\n2 NOTE Shared note\r\n2 NOTE ${exactNote}\r\n2 SOUR @S1@\r\n`, '')),
   'deleting a shared marriage still removes only its event, not the family or relationships');
   await page.reload({ waitUntil: 'networkidle' });
   await page.locator('#viewSwitch').selectOption('tree');
   await page.locator('.person-card[data-person-id="I2"]').click();
   assert.equal(await page.locator('#detailsContent .event-item').filter({ hasText: 'Example additional' }).count(), 0);
   assert.equal(await page.locator('#detailsContent .relation-button').filter({ hasText: 'Alex Example' }).count(), 1);
+  await page.locator('[data-add-life-event="I2"]').click();
+  await page.locator('#lifeEventType').selectOption('MARR');
+  assert.equal(await page.locator('#lifeEventSpouse').inputValue(), '');
+  await page.locator('#lifeEventDate').fill('1920');
+  await page.locator('#lifeEventPlace').fill('Synthetic ceremony');
+  await saveAction('#lifeEventSave');
+  let unknownFamily = familyRecords(persisted).find((block) => block.includes('2 PLAC Synthetic ceremony'));
+  assert.ok(unknownFamily);
+  assert.match(unknownFamily, /1 WIFE @I2@/);
+  assert.doesNotMatch(unknownFamily, /1 HUSB/);
+  await page.locator('.event-item[data-family-event="MARR"]').filter({ hasText: 'Synthetic ceremony' }).click();
+  await page.locator('#lifeEventSpouse').selectOption('I1');
+  await saveAction('#lifeEventSave');
+  unknownFamily = familyRecords(persisted).find((block) => block.includes('1 WIFE @I2@') && !block.includes('1 HUSB'));
+  assert.ok(unknownFamily);
+  assert.doesNotMatch(unknownFamily, /1 MARR/);
+  assert.match(familyRecords(persisted).find((block) => block.includes('1 HUSB @I1@')), /1 MARR\r\n2 DATE 1920\r\n2 PLAC Synthetic ceremony/);
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.locator('#viewSwitch').selectOption('tree');
+  await page.locator('.person-card[data-person-id="I2"]').click();
+  await page.locator('.event-item[data-family-event="MARR"]').filter({ hasText: 'Synthetic ceremony' }).click();
+  assert.equal(await page.locator('#lifeEventSpouse').inputValue(), 'I1');
   assert.deepEqual(errors, []);
 });
 
@@ -406,6 +721,31 @@ test('Welcome portraits are square and 150% size; Heritage and Pink Fern persist
   assert.ok(await page.locator('.dashboard-avatar').count() >= 3, 'Home and notable/favourite cards all have portraits');
   assert.ok(await page.locator('.dashboard-avatar img').count() > 0);
   assert.ok(await page.locator('.dashboard-avatar:not(:has(img))').count() > 0, 'initials also use the square frame');
+  for (const theme of ['heritage', 'dark', 'parchment', 'forest', 'royal', 'pink']) {
+    const styles = await page.evaluate((choice) => {
+      document.documentElement.dataset.theme = choice;
+      const fixture = document.createElement('section');
+      fixture.className = 'administration-panel';
+      fixture.innerHTML = '<h2>Example</h2><p>Example</p><button class="button button-secondary">Example</button>';
+      document.body.append(fixture);
+      const style = (node, fields) => fields.map((field) => getComputedStyle(node)[field]);
+      const text = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'color'];
+      const panel = ['padding', 'borderTopColor', 'borderRadius', 'backgroundColor', 'boxShadow'];
+      const button = ['fontFamily', 'fontSize', 'fontWeight', 'minHeight', 'padding', 'borderRadius'];
+      const result = [
+        [style(document.querySelector('.dashboard-intro h2'), text), style(document.querySelector('#administrationTitle'), text)],
+        [style(document.querySelector('.dashboard-intro-note'), text), style(document.querySelector('#administrationSubtitle'), text)],
+        [style(document.querySelector('.dashboard-panel-head h3'), text), style(fixture.querySelector('h2'), text)],
+        [style(document.querySelector('.dashboard-panel-note'), text), style(fixture.querySelector('p'), text)],
+        [style(document.querySelector('.dashboard-panel'), panel), style(fixture, panel)],
+        [style(document.querySelector('.dashboard-action'), button), style(fixture.querySelector('button'), button)]
+      ];
+      fixture.remove();
+      return result;
+    }, theme);
+    for (const [welcome, administration] of styles) assert.deepEqual(welcome, administration, `${theme}: Welcome matches Administration`);
+  }
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'heritage'; });
   for (const width of [1440, 360]) {
     await page.setViewportSize({ width, height: 900 });
     for (const avatar of await page.locator('.dashboard-avatar').all()) {
@@ -464,7 +804,17 @@ test('Welcome portraits are square and 150% size; Heritage and Pink Fern persist
   await page.reload({ waitUntil: 'networkidle' });
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'heritage');
   assert.equal((await readBanner()).image, '/themes/heritage-fern.png');
-  for (const theme of ['heritage', 'pink']) {
+  await chooseTheme('parchment');
+  const parchmentBanner = await readBanner();
+  assert.equal(parchmentBanner.image, '/themes/parchment-globe.png');
+  assert.equal(parchmentBanner.opacity, '0.15');
+  assert.ok(parchmentBanner.width > 0, 'the supplied globe PNG really loads');
+  assert.equal(parchmentBanner.barOpacity, '1');
+  assert.equal(parchmentBanner.controlsOpacity, '1');
+  await page.reload({ waitUntil: 'networkidle' });
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'parchment');
+  assert.equal((await readBanner()).image, '/themes/parchment-globe.png');
+  for (const theme of ['heritage', 'pink', 'parchment']) {
     await chooseTheme(theme);
     await page.locator('#settingsButton').click();
     await page.locator('#themeMenuButton').click();
@@ -475,8 +825,8 @@ test('Welcome portraits are square and 150% size; Heritage and Pink Fern persist
       'an explicitly chosen custom banner keeps its existing opacity and takes precedence');
     await page.locator('#customThemeBannerClear').click();
     const restoredBanner = await readBanner();
-    assert.equal(restoredBanner.opacity, theme === 'heritage' ? '0.25' : '0.75');
-    assert.equal(restoredBanner.image, `/themes/${theme === 'pink' ? 'pink' : 'heritage'}-fern.png`,
+    assert.equal(restoredBanner.opacity, theme === 'heritage' ? '0.25' : theme === 'parchment' ? '0.15' : '0.75');
+    assert.equal(restoredBanner.image, `/themes/${theme === 'parchment' ? 'parchment-globe.png' : `${theme}-fern.png`}`,
       'removing a custom banner restores the selected theme image');
     if (await page.locator('#settingsPanel').isVisible()) await page.locator('#settingsButton').click();
   }
@@ -519,7 +869,8 @@ test('World Map timeline shows lifespans, preserves All years and loads themed p
     }
   });
   await page.goto('http://127.0.0.1:19882/', { waitUntil: 'networkidle' });
-  await page.locator('#viewSwitch').selectOption('map');
+  await page.locator('#viewMenuButton').click();
+  await page.getByRole('menuitem', { name: 'Map View', exact: true }).click();
   await page.locator('.map-timeline').waitFor({ state: 'visible' });
   const ids = () => page.locator('.map-marker').evaluateAll((markers) =>
     markers.flatMap((marker) => marker.pinsRef.map((pin) => pin.person.id)).sort());
@@ -591,7 +942,13 @@ test('Welcome selection, Maintenance media tools and Research Centre navigation'
   const storageKey = `kinship-atlas:primary-media:v1:${createHash('sha256').update(gedcom).digest('hex')}`;
   const selections = {
     'kinship-atlas:primary-person:v1:example.ged': { id: 'I1' },
-    [`${storageKey}:additional-media:v1`]: { I2: ['helper.svg'] }
+    [`${storageKey}:additional-media:v1`]: { I2: ['helper.svg'] },
+    'kinship-atlas:historical-events:v1': {
+      version: 1,
+      overrides: { 'example-event': { id: 'example-event', title: 'Synthetic historical event', startDate: '1900-01-01', description: 'Synthetic historical context.',
+        citations: [{ sourceId: 'unavailable-source', fields: [], conflicts: [{ field: 'startDate', value: '1901' }] }] } },
+      deletedIds: []
+    }
   };
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
@@ -636,6 +993,35 @@ test('Welcome selection, Maintenance media tools and Research Centre navigation'
   });
   await page.goto('http://127.0.0.1:19876/', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.dashboard-home-card .dashboard-avatar img');
+  assert.equal(await page.locator('#viewSwitch').inputValue(), '', 'Tree View can be selected on the initial Welcome screen');
+  assert.equal(await page.locator('#mediaFolderLink').count(), 0, 'media folder link is removed from the toolbar');
+  assert.equal(await page.getByRole('button', { name: 'Change View', exact: true }).count(), 1);
+  assert.equal(await page.locator('#welcomeHomeButton svg circle').count(), 1, 'Welcome has a circular home icon');
+  assert.equal(await page.locator('#primaryHomeButton svg circle').count(), 1, 'Home Person shows a person inside the house');
+  const viewButton = page.locator('#viewMenuButton');
+  for (const theme of ['heritage', 'dark', 'parchment', 'forest', 'royal', 'pink']) {
+    await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+    assert.equal(await viewButton.evaluate((element) => getComputedStyle(element).color), 'rgb(242, 191, 117)', `${theme}: Change View is highlighted`);
+    assert.notEqual(await page.locator('#primaryHomeButton').evaluate((element) => getComputedStyle(element).color), 'rgb(242, 191, 117)', `${theme}: Home Person is not highlighted`);
+  }
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'heritage'; });
+  await viewButton.click();
+  assert.equal(await viewButton.getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('#viewPanel [role="menuitem"]').count(), 7);
+  assert.equal(await page.locator('#viewPanel [role="menuitem"] svg').count(), 7);
+  for (const mode of ['favourites', 'research']) {
+    assert.equal(await page.locator(`#viewPanel [data-view="${mode}"] span`).textContent(),
+      await page.locator(`#viewSwitch option[value="${mode}"]`).textContent(), `${mode} count is synchronized`);
+  }
+  assert.equal(await page.locator('#viewPanel').evaluate((element) => getComputedStyle(element).backgroundColor),
+    await page.locator('#settingsPanel').evaluate((element) => getComputedStyle(element).backgroundColor));
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#viewPanel').isHidden(), true);
+  assert.equal(await viewButton.evaluate((element) => document.activeElement === element), true);
+  await viewButton.click();
+  await page.locator('#settingsButton').click();
+  assert.equal(await page.locator('#viewPanel').isHidden(), true, 'opening Settings closes Change View');
+  await page.locator('#settingsButton').click();
   await page.waitForFunction(() => {
     const image = document.querySelector('.dashboard-home-card img');
     return image?.complete && image.naturalWidth > 0;
@@ -663,7 +1049,14 @@ test('Welcome selection, Maintenance media tools and Research Centre navigation'
 
   for (const width of [1440, 700]) {
     await page.setViewportSize({ width, height: 900 });
-    for (const tab of ['Dashboard', 'Opportunities', 'Backlog', 'Research Board', 'Brick Walls', 'Sources', 'Completed', 'Notable Events', 'Statistics']) {
+    const toolbar = await page.locator('.topbar').evaluate((element) => {
+      const left = element.querySelector('.topbar-left').getBoundingClientRect();
+      const actions = element.querySelector('.topbar-actions').getBoundingClientRect();
+      return { leftRight: left.right, actionsLeft: actions.left, actionsRight: actions.right, width: innerWidth };
+    });
+    assert.ok(toolbar.leftRight <= toolbar.actionsLeft, `toolbar controls do not overlap at ${width}px`);
+    assert.ok(toolbar.actionsRight <= toolbar.width, `toolbar controls fit at ${width}px`);
+    for (const tab of ['Dashboard', 'Opportunities', 'Backlog', 'Research Board', 'Brick Walls', 'Completed', 'Notable Events', 'Statistics']) {
       await page.getByRole('tab', { name: tab, exact: true }).click();
       const before = await page.locator('.research-centre-heading').boundingBox();
       const tabsBefore = await page.locator('#researchCentreTabs').boundingBox();
@@ -694,8 +1087,9 @@ test('Welcome selection, Maintenance media tools and Research Centre navigation'
   const details = await page.locator('#detailsContent').textContent();
   const backDisabled = await page.locator('#backButton').isDisabled();
   for (const mode of ['tree', 'media', 'reports', 'pedigree', 'favourites', 'research']) {
-    for (const brand of ['.brand-mark', '.brand-kicker']) {
-      await page.locator('#viewSwitch').selectOption(mode);
+    for (const brand of ['.brand-mark', '.brand-kicker', '#welcomeHomeButton']) {
+      await viewButton.click();
+      await page.locator(`#viewPanel [data-view="${mode}"]`).click();
       await page.locator(brand).click();
       assert.equal(await page.locator('.dashboard-welcome').isVisible(), true, `Welcome from ${mode}`);
       assert.equal(await page.locator('.main-heading').isVisible(), false);
@@ -705,12 +1099,36 @@ test('Welcome selection, Maintenance media tools and Research Centre navigation'
       assert.equal(await page.locator('#backButton').isDisabled(), backDisabled, 'history is preserved');
     }
   }
-  await page.locator('#viewSwitch').selectOption('tree');
+  assert.equal(await page.locator('#viewSwitch').inputValue(), '', 'Welcome permits selecting the current tree view again');
+  await viewButton.focus();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('End');
+  assert.equal(await page.locator('#viewPanel [data-view="research"]').evaluate((element) => document.activeElement === element), true);
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('#viewSwitch').inputValue(), 'tree', 'keyboard can select Tree View from Welcome');
   assert.equal(await page.locator('.details-panel').isVisible(), true);
   assert.equal(await page.locator('.main-heading').isVisible(), true);
+  for (const [toggle, mode] of [['[data-favourite-toggle]', 'favourites'], ['[data-research-backlog-toggle]', 'research']]) {
+    await page.locator(toggle).first().click();
+    assert.match(await page.locator(`#viewPanel [data-view="${mode}"] span`).textContent(), /\(\d+\)/, `${mode} count updates`);
+    assert.equal(await page.locator(`#viewPanel [data-view="${mode}"] span`).textContent(),
+      await page.locator(`#viewSwitch option[value="${mode}"]`).textContent());
+    if (mode === 'research') {
+      await viewButton.click();
+      await page.locator('#viewPanel [data-view="tree"]').click();
+    }
+    await page.locator(toggle).first().click();
+    assert.equal(await page.locator(`#viewPanel [data-view="${mode}"] span`).textContent(),
+      await page.locator(`#viewSwitch option[value="${mode}"]`).textContent());
+  }
   await page.locator('#backButton').click();
   assert.equal(await page.locator('#focusTitle').textContent(), 'Alex Example');
   await page.locator('#forwardButton').click();
+  assert.equal(await page.locator('#focusTitle').textContent(), 'Robin Example');
+  await page.locator('#primaryHomeButton').click();
+  assert.equal(await page.locator('#focusTitle').textContent(), 'Alex Example', 'Home Person still navigates to the primary person');
+  await page.locator('#backButton').click();
   assert.equal(await page.locator('#focusTitle').textContent(), 'Robin Example');
 
   await page.evaluate(() => {
@@ -731,6 +1149,20 @@ test('Welcome selection, Maintenance media tools and Research Centre navigation'
   assert.deepEqual(await page.evaluate(() => window.scannedMedia), ['/media/bundled.svg'], 'library scan keeps its filters');
   await page.locator('.face-scan-cancel').click();
   await page.evaluate(() => { window.scannedMedia = []; });
+  for (const previousView of ['tree', 'pedigree']) {
+    await viewButton.click();
+    await page.locator(`#viewPanel [data-view="${previousView}"]`).click();
+    await page.locator('#settingsButton').click();
+    await page.locator('#treeMaintenanceMenuButton').click();
+    await page.locator('#treeMaintenanceView').waitFor({ state: 'visible' });
+    await viewButton.click();
+    await page.locator('#viewPanel [data-view="tree"]').click();
+    assert.equal(await page.locator('#treeMaintenanceView').isHidden(), true, `Maintenance closes when returning from ${previousView}`);
+    assert.equal(await page.locator('.main-panel').evaluate((element) => element.classList.contains('maintenance-mode')), false);
+    assert.equal(await page.locator('.graph-viewport').isVisible(), true);
+    assert.equal(await page.locator('.main-heading').isVisible(), true);
+    assert.equal(await page.locator('#focusTitle').textContent(), 'Robin Example', 'the selected person is preserved');
+  }
   await page.locator('#settingsButton').click();
   await page.locator('#treeMaintenanceMenuButton').click();
   await page.locator('#maintenanceMediaCards').getByRole('heading', { name: 'Media Library', exact: true }).waitFor();
@@ -771,6 +1203,50 @@ test('Welcome selection, Maintenance media tools and Research Centre navigation'
   assert.doesNotMatch(savedGedcom.at(-1), /About 1850/);
 
   await page.locator('#viewSwitch').selectOption('tree');
+  for (const [key, type, description] of [
+    ['EMPLOYMENT', 'Employment', 'Example Employer'],
+    ['NAME', 'Name', 'Example name change'],
+    ['OBIT', 'Obituary', 'Example obituary description']
+  ]) {
+    await page.locator('[data-add-life-event]').click();
+    await page.locator('#lifeEventType').selectOption(key);
+    await page.locator('#lifeEventDate').fill('1874');
+    await page.locator('#lifeEventDescription').fill(description);
+    if (key === 'OBIT') {
+      await page.locator('#lifeEventTitleText').fill('Example newspaper obituary');
+      await page.locator('#lifeEventLongText').fill('First fictional note\nSecond fictional line');
+      await page.locator('#lifeEventNotable').click();
+    }
+    await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === '/api/gedcom-save'),
+      page.locator('#lifeEventSave').click()
+    ]);
+    assert.ok(savedGedcom.at(-1).match(new RegExp(`1 EVEN ${description}\\r?\\n2 TYPE ${type}\\r?\\n(?:2 TITL [^\\r\\n]*\\r?\\n)?2 DATE 1874`)));
+    assert.match(savedGedcom.at(-1), /1 NAME Robin/, 'Name events do not replace the person name');
+    const card = page.locator('.event-item').filter({ hasText: description });
+    if (key === 'NAME') assert.equal(await card.locator('.event-icon svg circle').count(), 2, 'Name uses the text-field SVG rather than a generic calendar');
+    if (key === 'OBIT') {
+      assert.equal(await card.locator('.event-icon svg circle').count(), 1);
+      assert.equal(await card.locator('.event-icon svg rect').count(), 0, 'Obituary uses the dove, not a calendar or identity card');
+      assert.match(await card.textContent(), /Example newspaper obituary/);
+      assert.match(savedGedcom.at(-1), /2 NOTE First fictional note\r?\n3 CONT Second fictional line/);
+    }
+    await card.click();
+    assert.equal(await page.locator('#lifeEventType').inputValue(), key);
+    assert.equal(await page.locator('#lifeEventDescription').inputValue(), description);
+    assert.equal(await page.locator('#lifeEventDate').inputValue(), '1874');
+    if (key === 'OBIT') {
+      assert.equal(await page.locator('#lifeEventTitleText').inputValue(), 'Example newspaper obituary');
+      assert.equal(await page.locator('#lifeEventLongText').inputValue(), 'First fictional note\nSecond fictional line');
+    }
+    await page.locator('[data-close-dialog="lifeEventDialog"]').click();
+  }
+  await page.locator('#viewSwitch').selectOption('research');
+  await page.getByRole('tab', { name: 'Notable Events', exact: true }).click();
+  await page.getByLabel('Filter by event type', { exact: true }).selectOption('Obituary');
+  assert.equal(await page.locator('.research-notable-table tbody tr').count(), 1);
+  assert.match(await page.locator('.research-notable-table tbody').textContent(), /Example newspaper obituary/);
+  await page.locator('#viewSwitch').selectOption('tree');
   await page.locator('[data-add-life-event]').click();
   await page.locator('#lifeEventType').selectOption('MEMBERSHIP');
   await page.locator('#lifeEventDate').fill('1875');
@@ -780,6 +1256,7 @@ test('Welcome selection, Maintenance media tools and Research Centre navigation'
     page.locator('#lifeEventSave').click()
   ]);
   assert.match(savedGedcom.at(-1), /1 EVEN Example Society\r?\n2 TYPE Membership\r?\n2 DATE 1875/);
+  assert.equal(await page.locator('.event-item').filter({ hasText: 'Example Society' }).locator('.event-icon svg circle').count(), 1, 'Membership uses the identity-card portrait SVG');
   await page.locator('.event-item').filter({ hasText: 'Membership' }).click();
   assert.equal(await page.locator('#lifeEventType').inputValue(), 'MEMBERSHIP');
   assert.equal(await page.locator('#lifeEventDescription').inputValue(), 'Example Society');
@@ -937,6 +1414,194 @@ test('Welcome selection, Maintenance media tools and Research Centre navigation'
   await page.locator('.brand-mark').click();
   await page.waitForFunction(() => document.querySelector('.dashboard-home-card img')?.src.includes('/media/portrait.svg'));
   assert.equal(await page.locator('.details-panel').isVisible(), false);
+  await page.locator('#settingsButton').click();
+  await page.locator('#administrationMenuButton').click();
+  await page.locator('[data-administration-section="historical-events"]').click();
+  const historical = page.locator('#administrationContent');
+  assert.equal(await historical.getByRole('heading', { name: 'Historical Events', exact: true }).isVisible(), true);
+  assert.match(await historical.textContent(), /unverified unless a citation identifies the fields checked/);
+  assert.match(await historical.textContent(), /79 historical events/);
+  assert.match(await historical.textContent(), /Industrial Revolution/);
+  await historical.getByText('Synthetic historical event', { exact: false }).click();
+  assert.equal(await historical.getByText('Synthetic historical context.', { exact: true }).isVisible(), true);
+  assert.match(await historical.textContent(), /Unavailable source: unavailable-source/);
+  assert.match(await historical.textContent(), /source ID: unavailable-source; checked fields: not specified/);
+  assert.match(await historical.textContent(), /Conflicting evidence — startDate: 1901/);
+  await historical.getByText('Internet Era', { exact: false }).click();
+  assert.equal(await historical.locator('details').filter({ hasText: 'Internet Era' })
+    .getByText('No citations recorded; all event details remain unverified.').isVisible(), true);
+  await historical.getByText('Federation of Australia', { exact: false }).click();
+  assert.equal(await historical.getByRole('link', { name: /Federation — National Museum of Australia/ }).getAttribute('href'),
+    'https://www.nma.gov.au/defining-moments/resources/federation');
+  assert.match(await historical.textContent(), /checked fields: title, startDate, endDate, country/);
+  await historical.getByText('Cold War', { exact: false }).click();
+  const coldWar = historical.locator('details').filter({ hasText: 'Cold War' });
+  assert.match(await coldWar.textContent(), /1991-12-26/);
+  assert.match(await coldWar.textContent(), /Conflicting evidence — endDate: 1989/);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('#settingsButton').click();
+  await page.locator('#administrationMenuButton').click();
+  await page.locator('[data-administration-section="historical-events"]').click();
+  assert.match(await historical.textContent(), /Synthetic historical event/, 'saved historical events survive reload');
+  await historical.getByText('Manage historical sources', { exact: true }).click();
+  const sourceManager = historical.locator('section > details').first();
+  let sourceForm = sourceManager.locator('form');
+  await sourceForm.getByLabel('Source ID (lowercase letters, numbers and hyphens)').fill('example-archive');
+  await sourceForm.getByLabel('Title', { exact: true }).fill('Example archive');
+  await sourceForm.getByLabel('Source type').fill('Archive');
+  await sourceForm.getByLabel('Reference ID').fill('EX-1');
+  await sourceForm.getByLabel('URL').fill('https://example.test/record');
+  await sourceForm.getByRole('button', { name: 'Add source' }).click();
+  await sourceManager.getByRole('button', { name: 'Edit source Example archive' }).click();
+  sourceForm = sourceManager.locator('form');
+  await sourceForm.getByLabel('Publisher').fill('Example publisher');
+  await sourceForm.getByRole('button', { name: 'Save source' }).click();
+  await historical.getByText('Internet Era', { exact: false }).click();
+  let internetEvent = historical.locator('section > ul > li').filter({ hasText: 'Internet Era' });
+  await internetEvent.getByText('Add citation', { exact: true }).click();
+  let citationForm = internetEvent.locator('form');
+  await citationForm.getByLabel('Source', { exact: true }).selectOption('example-archive');
+  await citationForm.getByLabel('Checked event fields (comma-separated; leave empty for further reading)').fill('title');
+  await citationForm.getByLabel('Citation notes').fill('Example research note');
+  await citationForm.getByRole('button', { name: 'Add conflicting evidence' }).click();
+  await citationForm.getByLabel('Field', { exact: true }).fill('startDate');
+  await citationForm.getByLabel('Alternative value').fill('1989');
+  await citationForm.getByLabel('Explanation').fill('Another reported year.');
+  await citationForm.getByRole('button', { name: 'Add citation', exact: true }).click();
+  assert.match(await internetEvent.textContent(), /Conflicting evidence — startDate: 1989/);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('#settingsButton').click();
+  await page.locator('#administrationMenuButton').click();
+  await page.locator('[data-administration-section="historical-events"]').click();
+  await historical.getByText('Internet Era', { exact: false }).click();
+  internetEvent = historical.locator('section > ul > li').filter({ hasText: 'Internet Era' });
+  assert.match(await internetEvent.textContent(), /Example archive — Example publisher/);
+  assert.match(await internetEvent.textContent(), /Type: Archive; Reference: EX-1/);
+  assert.match(await internetEvent.textContent(), /Conflicting evidence — startDate: 1989/);
+  await internetEvent.getByText('Edit citation', { exact: true }).click();
+  citationForm = internetEvent.locator('form');
+  await citationForm.getByLabel('Citation notes').fill('Updated research note');
+  await citationForm.getByRole('button', { name: 'Save citation' }).click();
+  assert.match(await internetEvent.textContent(), /Conflicting evidence — startDate: 1989/, 'editing preserves conflicting evidence');
+  await historical.getByText('Manage historical sources', { exact: true }).click();
+  page.once('dialog', (dialog) => dialog.accept());
+  await sourceManager.getByRole('button', { name: 'Delete source Example archive' }).click();
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('still cited'));
+  assert.equal(await sourceManager.getByRole('button', { name: 'Edit source Example archive' }).count(), 1);
+  const expectedError = errors.findIndex((message) => message.includes('Historical source could not be deleted.'));
+  assert.notEqual(expectedError, -1);
+  errors.splice(expectedError, 1);
+  await internetEvent.getByText('Edit citation', { exact: true }).click();
+  citationForm = internetEvent.locator('form');
+  page.once('dialog', (dialog) => dialog.accept());
+  await citationForm.getByRole('button', { name: 'Delete citation' }).click();
+  page.once('dialog', (dialog) => dialog.accept());
+  await sourceManager.getByRole('button', { name: 'Delete source Example archive' }).click();
+  assert.equal(await sourceManager.getByRole('button', { name: 'Edit source Example archive' }).count(), 0);
+  await page.locator('#settingsButton').click();
+  await page.locator('#clearButton').click();
+  assert.equal(await viewButton.isDisabled(), true, 'Change View is disabled without a tree');
+  assert.equal(await page.locator('#viewPanel').isHidden(), true);
+  assert.deepEqual(errors, []);
+});
+
+test('Maintenance previews and saves Other event conversions without losing supporting data', { timeout: 60000 }, async (t) => {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const errors = [];
+  let saves = 0;
+  const supporting = [
+    '2 DATE 1916', '2 PLAC Example town', '3 MAP', '4 LATI N1', '4 LONG E1',
+    '2 NOTE Original note', '3 CONT Second line', '2 SOUR @S1@', '3 PAGE Example page',
+    '2 OBJE @O1@', '2 _NOTABLE Y', '2 RANK Captain', '2 _EXAMPLE Keep me'
+  ];
+  let persisted = [
+    '0 HEAD', '1 GEDC', '2 VERS 5.5.1',
+    '0 @I1@ INDI', '1 NAME Alex /Example/', '1 BIRT', '2 DATE 1880',
+    '1 EVEN Infantry', '2 TYPE Military', ...supporting,
+    '1 EVEN Example address', '2 TYPE Residence', '2 DATE 1900',
+    '1 EVEN Unknown description', '2 TYPE Unlisted name',
+    '1 EVEN Ceremony', '2 TYPE Marriage',
+    '1 EVEN Example employer', '2 TYPE Employment', ...supporting,
+    '1 EVEN Previous and new names', '2 TYPE Name Change', ...supporting,
+    '1 EVEN Example death notice', '2 TYPE Obituary - The Chemist and Druggist', ...supporting,
+    '1 EVEN https://example.invalid/', '2 TYPE WebAddress',
+    '1 EVEN Arrival details', '2 TYPE Arrival', ...supporting,
+    '0 @S1@ SOUR', '1 TITL Example register', '0 @O1@ OBJE', '1 FILE example.jpg', '0 TRLR'
+  ].join('\r\n');
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.hostname !== '127.0.0.1') return route.abort();
+    const name = decodeURIComponent(url.pathname).slice(1);
+    if (name === 'api/media-info') return route.fulfill({ json: {
+      available: true, folder: 'Synthetic media', saveGedcom: true, readsPrimaryGedcom: true, gedcom: 'example.ged'
+    } });
+    if (name === 'api/media-files') return route.fulfill({ json: { files: [] } });
+    if (name === 'kinship-selections.json') return route.fulfill({ json: { selections: {} } });
+    if (name === 'api/selections') return route.fulfill({ json: { ok: true } });
+    if (name === 'api/gedcom-save') {
+      persisted = route.request().postData();
+      saves += 1;
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (name === 'primary-data.js') return route.fulfill({
+      contentType: 'text/javascript',
+      body: `window.KINSHIP_PRIMARY = ${JSON.stringify({ gedcomName: 'example.ged', gedcomText: persisted, media: [] })};`
+    });
+    if (name.startsWith('api/') || name.endsWith('.ged') || name === 'kinship-defaults.json') return route.fulfill({ status: 404, body: '' });
+    const file = path.resolve(appDir, name || 'index.html');
+    if (!file.startsWith(`${appDir}${path.sep}`)) return route.abort();
+    try {
+      return route.fulfill({ body: await fs.readFile(file), contentType: {
+        '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml'
+      }[path.extname(file)] || 'application/octet-stream' });
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return route.fulfill({ status: 404, body: '' });
+    }
+  });
+  const openReview = async () => {
+    await page.locator('#settingsButton').click();
+    await page.locator('#treeMaintenanceMenuButton').click();
+    await page.locator('#maintenanceRepairCards').getByRole('button', { name: 'Review event types', exact: true }).click();
+  };
+  await page.goto('http://127.0.0.1:19877/', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.dashboard-welcome');
+  await openReview();
+  assert.match(await page.locator('#otherEventMigrationSummary').textContent(), /6 matching life events across 1 person/);
+  assert.match(await page.locator('#otherEventMigrationSummary').textContent(), /1 unmatched, 0 ambiguous and 1 requiring family review/);
+  assert.match(await page.locator('#otherEventMigrationList').textContent(), /Military/);
+  assert.equal(await page.locator('#otherEventMigrationList').getByRole('columnheader', { name: 'People affected', exact: true }).count(), 1);
+  await page.locator('#otherEventMigrationDialog [data-close-dialog]').click();
+  assert.equal(saves, 0, 'preview and close leave the GEDCOM untouched');
+  await page.locator('#maintenanceRepairCards').getByRole('button', { name: 'Analyse event types', exact: true }).click();
+  assert.equal(await page.locator('#lifeEventAnalysisBody').getByRole('columnheader', { name: 'Suggested mapping', exact: true }).count(), 1);
+  assert.match(await page.locator('#lifeEventAnalysisBody').getByRole('row').filter({ hasText: 'WebAddress' }).textContent(), /Other: Web Address/);
+  await page.locator('#lifeEventAnalysisDialog [data-close-dialog]').click();
+  assert.equal(saves, 0, 'analysis is read-only');
+  await page.locator('#maintenanceRepairCards').getByRole('button', { name: 'Review event types', exact: true }).click();
+  await page.locator('#otherEventMigrationApply').click();
+  await page.waitForFunction(() => document.querySelector('#otherEventMigrationStatus').textContent.startsWith('Reclassified 6 events and saved the GEDCOM.'));
+  assert.equal(saves, 1);
+  assert.ok(persisted.includes(['1 EVEN Infantry', '2 TYPE Military Service', ...supporting].join('\r\n')));
+  assert.ok(persisted.includes('1 RESI\r\n2 DATE 1900\r\n2 NOTE Example address'));
+  assert.ok(persisted.includes('2 TYPE Unlisted name'));
+  assert.ok(persisted.includes('2 TYPE Marriage'));
+  assert.ok(persisted.includes(['1 EVEN Example employer', '2 TYPE Employment', ...supporting].join('\r\n')));
+  assert.ok(persisted.includes(['1 EVEN Previous and new names', '2 TYPE Name', ...supporting].join('\r\n')));
+  assert.ok(persisted.includes('1 NAME Alex /Example/'));
+  assert.ok(persisted.includes('2 TYPE Obituary\r\n'));
+  assert.ok(persisted.includes('2 TITL Obituary - The Chemist and Druggist'));
+  assert.ok(persisted.includes('2 TYPE Web Address'));
+  assert.ok(persisted.includes('1 IMMI\r\n'));
+  await page.locator('#otherEventMigrationDialog [data-close-dialog]').click();
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('.brand-mark').click();
+  await openReview();
+  assert.match(await page.locator('#otherEventMigrationSummary').textContent(), /^0 matching life events/);
+  assert.equal(await page.locator('#otherEventMigrationApply').isDisabled(), true);
   assert.deepEqual(errors, []);
 });
 

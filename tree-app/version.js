@@ -7,6 +7,401 @@
 window.KINSHIP_VERSION = {
   releases: [
     {
+      version: '1.55.1',
+      date: '2026-12-08',
+      changes: [
+        'Correct other-parent spouse choices when adding relatives, automatically select a sole spouse for a child, and place the optional parent choice below Select person.'
+      ]
+    },
+    {
+      version: '1.55.0',
+      date: '2026-12-07',
+      changes: [
+        'Add a Family Events switch and align the Life Events display switches.'
+      ]
+    },
+    {
+      version: '1.54.0',
+      date: '2026-12-07',
+      changes: [
+        'Show relatives’ recorded births and deaths during a person’s lifetime in Life Events and detailed biographies.',
+        'Choose an existing partner or leave the partner unknown when recording a marriage.'
+      ]
+    },
+    {
+      version: '1.53.0',
+      date: '2026-12-07',
+      changes: [
+        'Add ascending and descending sorting to Administration tables and lists.'
+      ]
+    },
+    {
+      version: '1.52.11',
+      date: '2026-12-07',
+      changes: [
+        'Add the COVID-19 pandemic as a worldwide historical event with a linked source.'
+      ]
+    },
+    {
+      version: '1.52.10',
+      date: '2026-12-07',
+      changes: [
+        'Add Wikipedia sources and country matching to the East Prussia and Versailles historical events, while preserving uncertain dates.'
+      ]
+    },
+    {
+      version: '1.52.9',
+      date: '2026-12-07',
+      changes: [
+        'Keep historical event edits when saving sources or citations and allow the event to be saved afterwards.'
+      ]
+    },
+    {
+      version: '1.52.8',
+      date: '2026-12-07',
+      changes: [
+        'Add six historical events about East Prussia and the Treaty of Versailles.'
+      ]
+    },
+    {
+      version: '1.52.7',
+      date: '2026-12-06',
+      changes: [
+        'Use consistent headings, text, controls and table styling across Administration tabs.'
+      ]
+    },
+    {
+      version: '1.52.6',
+      date: '2026-12-06',
+      changes: [
+        'Manage the Historic City Names List directly on its Administration page instead of opening a separate window.'
+      ]
+    },
+    {
+      version: '1.52.5',
+      date: '2026-12-06',
+      changes: [
+        'Match the Welcome screen headings, text, panels and buttons to the Administration style.'
+      ]
+    },
+    {
+      version: '1.52.4',
+      date: '2026-12-06',
+      changes: [
+        'Use the Administration tab and button style for the Favourites categories.'
+      ]
+    },
+    {
+      version: '1.52.3',
+      date: '2026-12-06',
+      changes: [
+        'Match Family Event detail buttons to the other event dialogs and highlight delete actions consistently across the app.'
+      ]
+    },
+    {
+      version: '1.52.2',
+      date: '2026-12-06',
+      changes: [
+        'Make the Family Event image viewer taller and use one scrollable image area.'
+      ]
+    },
+    {
+      version: '1.52.1',
+      date: '2026-12-06',
+      changes: [
+        'Move Family Event image viewer controls above the image so they remain easy to reach.'
+      ]
+    },
+    {
+      version: '1.52.0',
+      date: '2026-12-06',
+      changes: [
+        'Save and remove favourite Historical and Family Events, and browse them alongside favourite people and notable life events in the Favourites tabs.',
+        'Family Event details now match Historical Event styling and offer a larger linked-image viewer with previous and next controls.'
+      ]
+    },
+    {
+      version: '1.51.0',
+      date: '2026-12-05',
+      changes: [
+        'Historical event popups now open scrolled to the top and have a close (✕) button in the top right.',
+        'Historical Events administration shows each event\'s linked sources with its citations, so you can edit a source, edit a citation, link an existing source or create a new source in one place. The separate sources table is replaced by an Unlinked sources list.',
+        'Choose a primary card image for a historical event; it appears on the event card in the Life Events of people the event is shown for.',
+        'Family Event popups no longer show the Participants count or the Created and Modified dates.'
+      ]
+    },
+    {
+      version: '1.50.0',
+      date: '2026-12-05',
+      changes: [
+        'Simplify Family Event cards in Life Events by removing category, participant status and primary-person summary text.',
+        'Choose an attached image as the shared Family Event primary card image, including newly uploaded images.',
+        'Show Family Event locations with map buttons directly on Life Events cards.'
+      ]
+    },
+    {
+      version: '1.49.2',
+      date: '2026-12-05',
+      changes: [
+        'Keep enlarged attachment thumbnails only in Family and Historical Event detail popups; restore original 46-pixel thumbnails in Life Events and other views.'
+      ]
+    },
+    {
+      version: '1.49.1',
+      date: '2026-12-05',
+      changes: [
+        'Fix Family Event cards wrapping into a narrow column in Life Events.',
+        'Hide the internal Family Event ID in details and add location map buttons using the selected map provider.',
+        'Increase attached-image thumbnails by 300 percent, from 46 to 184 pixels, while keeping them responsive.'
+      ]
+    },
+    {
+      version: '1.49.0',
+      date: '2026-12-05',
+      changes: [
+        'Choose Family Event people by name and sources by title, with new source creation instead of technical ID fields.',
+        'Add new or existing attachments to Family Events and Historical Events using file and media pickers.',
+        'Keep Family Events in Life Events only, match the Add Family Event button icon and size, and lighten text-entry backgrounds across themes.'
+      ]
+    },
+    {
+      version: '1.48.0',
+      date: '2026-12-05',
+      changes: [
+        'Add shared Family Events with primary people, participant preview and confirmed family-network or unlimited descendant linking.',
+        'Manage shared records, participant roles, sources, media references, categories and private JSON backups in Administration.',
+        'Show Family Events consistently in person records, Life Events, Timeline, Biography Builder, private reports and Maintenance analysis.'
+      ]
+    },
+    {
+      version: '1.47.1',
+      date: '2026-12-05',
+      changes: [
+        'Show the same relevant historical events in Timeline View as Life Events, while keeping approved-only filtering and biography output.',
+        'Show the recorded spouse or partner on sibling wedding timeline entries and in their details.'
+      ]
+    },
+    {
+      version: '1.47.0',
+      date: '2026-12-05',
+      changes: [
+        'Add Timeline View alongside the existing views, following the selected person with life events, family milestones and approved historical context.',
+        'Add timeline filters, year scales, chronological jumps, paged events and source-aware details.',
+        'Generate detailed biographies from the complete timeline using approved historical links and commentary only, without changing personal facts or link approvals.'
+      ]
+    },
+    {
+      version: '1.46.1',
+      date: '2026-12-05',
+      changes: [
+        'Use the person-flag country resolver for historical event matching, so abbreviated Prussian birthplaces match Prussia without being treated as Germany.'
+      ]
+    },
+    {
+      version: '1.46.0',
+      date: '2026-12-05',
+      changes: [
+        'Detect matching dated Residence events when identical text is stored as a description on one copy and a note on the other.',
+        'Include Duplicate Life Events in Smart Cleanup scans and review results.',
+        'Allow editable, comma-separated historical country matching labels while retaining citation conflicts and explicit link approval.'
+      ]
+    },
+    {
+      version: '1.45.0',
+      date: '2026-12-05',
+      changes: [
+        'Add Property and Police Record/Court Papers life event types and mappings for their former Other event names.',
+        'Move Duplicate Life Events to Data Quality and check exact undated Residence duplicates.',
+        'Simplify historical life event summaries and add sourced Boer War and Königsberg November pogrom events.'
+      ]
+    },
+    {
+      version: '1.44.2',
+      date: '2026-12-05',
+      changes: [
+        'Simplify historical life event titles and give personal life events a separate theme colour.',
+        'Add a subtle books background to the Royal Archive toolbar.'
+      ]
+    },
+    {
+      version: '1.44.1',
+      date: '2026-12-04',
+      changes: [
+        'Open historical life events to see their full details and sources.',
+        'Simplify historical event summaries and match the switch label size to other tree controls.'
+      ]
+    },
+    {
+      version: '1.44.0',
+      date: '2026-12-04',
+      changes: [
+        'Match historical events to birth, migration and death-country periods as well as worldwide events.',
+        'Give historical life events a background that follows the selected theme.'
+      ]
+    },
+    {
+      version: '1.43.2',
+      date: '2026-12-04',
+      changes: [
+        'Edit historical event details in the table, including each part of the place.',
+        'Improve historical event and citation form spacing and preserve source-checked values when details change.'
+      ]
+    },
+    {
+      version: '1.43.1',
+      date: '2026-12-04',
+      changes: [
+        'Use a switch for historical life events and simplify their labels.',
+        'Show historical events in an administration table and make source management directly accessible.'
+      ]
+    },
+    {
+      version: '1.43.0',
+      date: '2026-12-04',
+      changes: [
+        'Show source-checked historical context alongside life events, with a visibility toggle and matching suggestions in detailed biographies.',
+        'Hide the historical context tab without deleting its saved links and present historical sources in a table.'
+      ]
+    },
+    {
+      version: '1.42.0',
+      date: '2026-12-04',
+      changes: [
+        'Added researcher-selected biography life periods, source-aware lifetime context, and supporting or contradicting historical links to hypotheses.',
+        'Expanded historical timelines, research leads, queue scoring, analysis and reports while keeping context separate from personal facts.'
+      ]
+    },
+    {
+      version: '1.41.0',
+      date: '2026-12-04',
+      changes: [
+        'Added historical event editing, JSON import and export, person links with approval, and historical context in biographies and timelines.',
+        'Added links to research notes and hypotheses, plus a historical event analysis in Tree Maintenance.'
+      ]
+    },
+    {
+      version: '1.40.1',
+      date: '2026-12-04',
+      changes: [
+        'Added more historical events with source-checked dates and places, preserving the precision of the available evidence.'
+      ]
+    },
+    {
+      version: '1.40.0',
+      date: '2026-12-04',
+      changes: [
+        'Added historical source and citation management in Administration, including field-specific evidence and conflicting accounts.'
+      ]
+    },
+    {
+      version: '1.39.0',
+      date: '2026-12-04',
+      changes: [
+        'Expanded the initial historical events collection with attributed dates and places, and recorded additional uncertainty and conflicting evidence.'
+      ]
+    },
+    {
+      version: '1.38.0',
+      date: '2026-12-04',
+      changes: [
+        'Added an initial historical events repository with supplied starter events, selected sourced events, and field-specific citations in Administration. Conflicting evidence is retained; historical context is not treated as a personal fact.'
+      ]
+    },
+    {
+      version: '1.37.2',
+      date: '2026-12-04',
+      changes: [
+        'Fixed Change View leaving the Maintenance workspace visible when returning to Tree View.'
+      ]
+    },
+    {
+      version: '1.37.1',
+      date: '2026-12-03',
+      changes: [
+        'Highlighted Change View instead of Home Person and gave the view menu matching toolbar styling and icons.'
+      ]
+    },
+    {
+      version: '1.37.0',
+      date: '2026-12-03',
+      changes: [
+        'Simplified the top toolbar: added a circular Welcome home icon, refreshed the Home Person icon, renamed the view selector to Change View and removed the Media Folder link.'
+      ]
+    },
+    {
+      version: '1.36.1',
+      date: '2026-12-03',
+      changes: [
+        'Made the person record life-events list more compact by hiding source citations and showing only the first 60 characters of notes. Full notes and sources remain in the event editor and GEDCOM.'
+      ]
+    },
+    {
+      version: '1.36.0',
+      date: '2026-12-03',
+      changes: [
+        'Added Obituary life events with a dove SVG, optional event name, description, notes, sources and media.',
+        'Added Reclassify Existing Life Events with grouped preview, explicit confirmation, known-name mappings, standard Web Address naming and before/after counts. Original descriptions, obituary titles and complete supporting records are preserved.',
+        'Added read-only Life Event Type Analysis with type totals, Other event names, affected-person counts and suggested mappings. Reports now use the same event catalogue as the app; Arrival and Departure are not incorrectly counted as Other.'
+      ]
+    },
+    {
+      version: '1.35.0',
+      date: '2026-12-02',
+      changes: [
+        'Added Employment and Name life events, stored as typed GEDCOM events without changing a person record name. Existing Employment events are recognised automatically; Convert Other Life Events now maps Name Change to Name while preserving the event details.',
+        'Added a Membership identity-card SVG and a Name text-field-and-cursor SVG. Employment uses the briefcase icon.',
+        'Reduced the Parchment toolbar artwork to 15% opacity; text, controls and custom-banner overrides remain unchanged.'
+      ]
+    },
+    {
+      version: '1.34.0',
+      date: '2026-12-02',
+      changes: [
+        'Moved the Research Opportunities card grid from Dashboard to Opportunities, including Conflicting Facts and Timeline Gaps, and removed the duplicate vertical category list. All opportunities now uses a circular SVG back icon.',
+        'Moved source-library management to Settings > Administration > Research Sources, keeping existing custom sources, enable/disable choices and priorities.',
+        'Added globe artwork to the Parchment toolbar at 75% opacity, with fully opaque text and controls and existing custom-banner overrides preserved.'
+      ]
+    },
+    {
+      version: '1.33.0',
+      date: '2026-12-02',
+      changes: [
+        'Added Duplicate Life Events under GEDCOM Maintenance. Scan the entire tree for same-type, same-date events with conservative fuzzy matching, confidence scores and side-by-side evidence review.',
+        'Choose individual duplicate events or select across all result pages, then confirm the deletion counts before removing anything. Retained events, unselected events, source records and media files are kept; the GEDCOM and derived views refresh afterwards.'
+      ]
+    },
+    {
+      version: '1.32.0',
+      date: '2026-12-02',
+      changes: [
+        'Added Convert Other Life Events under GEDCOM Maintenance: review and bulk-convert event names that match an available type, keeping dates, notes, sources, attachments and other fields. Unmatched or ambiguous names and family events are left for manual review.',
+        'Military and Military Service events are no longer treated as conflicting facts; multiple service events are normal.'
+      ]
+    },
+    {
+      version: '1.31.3',
+      date: '2026-12-02',
+      changes: [
+        'Simplified Conflicting Facts person cards by removing source details and per-card status dropdowns. Conflict tasks now show the conflicting values and Open Relevant Event buttons; saved task details survive reloads. Added a back icon to All opportunities.'
+      ]
+    },
+    {
+      version: '1.31.2',
+      date: '2026-12-02',
+      changes: [
+        'Conflicting Facts and Timeline Gaps now use the same category rows and paged person cards as other Research Opportunities, with Add to backlog and Open in tree actions. Findings are grouped into one card per person; conflict evidence, saved statuses and the gap cutoff remain available.'
+      ]
+    },
+    {
+      version: '1.31.1',
+      date: '2026-12-02',
+      changes: [
+        'Simplified Research Centre: Conflicting Facts and Timeline Gaps now appear only as expandable categories inside Research Opportunities, not as separate Dashboard or Opportunities panels.',
+        'Occupations are never treated as conflicting facts. Timeline Gaps now defaults to 80 years or more, including gaps exactly equal to the selected cutoff; saved custom cutoffs are retained.',
+        'Moved person-specific recommendation reasons and suggested record types onto relevant Workspace Research Task cards, including immigration and migration guidance. Removed the separate Research Recommendations opportunity.'
+      ]
+    },
+    {
       version: '1.31.0',
       date: '2026-12-02',
       changes: [

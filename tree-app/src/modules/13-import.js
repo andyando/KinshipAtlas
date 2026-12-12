@@ -705,16 +705,9 @@ function stripGedcomMediaLines(lines) {
   function existingRelativeCandidates(query) {
     const words = normalizeDirectoryName(query).split(/\s+/).filter(Boolean);
     const matches = (person) => words.every((word) => normalizeDirectoryName(person.name).includes(word));
-    // When adding a parent, the selected person's recorded partners come first:
-    // they are the likely other parent, so they top the suggestion list.
-    const partnerIds = elements.relativeType.value === 'PARENT'
-      ? partnersOf(state.selectedId).map((partner) => partner.id) : [];
-    const partners = [...state.people.values()].filter((person) => partnerIds.includes(person.id)
-      && person.id !== state.selectedId && matches(person));
-    const others = [...state.people.values()].filter((person) => !partnerIds.includes(person.id)
-      && person.id !== state.selectedId && matches(person));
+    const people = [...state.people.values()].filter((person) => person.id !== state.selectedId && matches(person));
     const byName = (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
-    return [...partners.sort(byName), ...others.sort(byName)];
+    return people.sort(byName);
   }
 
   function syncExistingRelativeChoices() {
@@ -729,17 +722,50 @@ function stripGedcomMediaLines(lines) {
     for (const person of people.slice(0, 100)) {
       const option = document.createElement('option');
       option.value = person.id;
-      const isPartner = elements.relativeType.value === 'PARENT'
-        && partnersOf(state.selectedId).some((partner) => partner.id === person.id);
-      option.textContent = isPartner ? `${person.name} · ${lifespan(person)} — spouse of this person` : `${person.name} · ${lifespan(person)}`;
+      option.textContent = `${person.name} · ${lifespan(person)}`;
       select.append(option);
     }
     select.value = [...select.options].some((option) => option.value === selectedId) ? selectedId : '';
     document.querySelector('#relativeSearchCount').textContent = `${Math.min(100, people.length)} of ${people.length} matches. Refine the search if needed.`;
+    syncRelativeSpouseChoices();
+  }
+
+  function syncRelativeSpouseChoices() {
+    const relation = elements.relativeType.value;
+    const visible = relation === 'CHILD'
+      || (relation === 'PARENT' && document.querySelector('#relativeMode').value === 'EXISTING');
+    const personId = relation === 'CHILD' ? state.selectedId
+      : visible ? document.querySelector('#relativeExistingPerson').value : '';
+    const select = document.querySelector('#relativeSpouse');
+    const context = `${relation}:${personId}`;
+    const sameContext = select.dataset.context === context;
+    const selectedId = select.value;
+    document.querySelector('#relativeSpouseField').hidden = !visible;
+    select.disabled = !visible;
+    select.replaceChildren();
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'None - record this parent only';
+    select.append(placeholder);
+    const partnerIds = visible && state.people.has(personId)
+      ? [...new Set(partnersOf(personId).map((partner) => partner.id))]
+        .filter((id) => id !== personId && id !== state.selectedId && state.people.has(id)) : [];
+    for (const id of partnerIds) {
+      const person = state.people.get(id);
+      const option = document.createElement('option');
+      option.value = id;
+      option.textContent = `${person.name} · ${lifespan(person)}`;
+      select.append(option);
+    }
+    select.value = sameContext && partnerIds.includes(selectedId) ? selectedId
+      : !sameContext && relation === 'CHILD' && partnerIds.length === 1 ? partnerIds[0] : '';
+    select.dataset.context = context;
+    select.dataset.selected = String(Boolean(select.value));
   }
 
   function openRelativeEditor(relation = 'PARENT', parentRole = '', parentFamilyId = '') {
     elements.addRelativeForm.reset();
+    delete document.querySelector('#relativeSpouse').dataset.context;
     elements.relativeType.value = relation;
     if (parentRole) elements.relativeParentRole.value = parentRole;
     document.querySelector('#relativeFamily').value = '';
@@ -754,9 +780,6 @@ function stripGedcomMediaLines(lines) {
     document.querySelector('#relativeModeField').hidden = !supportsExisting;
     const existing = supportsExisting && document.querySelector('#relativeMode').value === 'EXISTING';
     document.querySelector('#relativeExistingFields').hidden = !existing;
-    // The other-parent field is shown for PARENT and CHILD; it must stay
-    // enabled in the create-new-person flow too, where `existing` is false.
-    document.querySelector('#relativeSpouse').disabled = !['PARENT', 'CHILD'].includes(elements.relativeType.value);
     for (const id of ['relativeGivenName', 'relativeSurname', 'relativeSex', 'relativeBirthDate',
       'relativeBirthPlace', 'relativeDeathDate', 'relativeDeathPlace']) {
       const field = document.getElementById(id).closest('label');
@@ -768,40 +791,7 @@ function stripGedcomMediaLines(lines) {
     document.querySelector('#relativeDuplicateConfirmationLabel').hidden = true;
     document.querySelector('#relativeError').hidden = true;
     document.querySelector('#relativeFamilyField').hidden = elements.relativeType.value !== 'PARENT';
-    // The other-parent field shows whenever a parent is being added: the
-    // candidates come from the existing parent of the chosen family (its
-    // spouse), falling back to the selected person's own partners.
-    document.querySelector('#relativeSpouseField').hidden = !['PARENT', 'CHILD'].includes(elements.relativeType.value);
-    const spouseSelect = document.querySelector('#relativeSpouse');
-    const selectedSpouseId = spouseSelect.value;
-    spouseSelect.replaceChildren();
-    const spousePlaceholder = document.createElement('option');
-    spousePlaceholder.value = '';
-    spousePlaceholder.textContent = 'None - record this parent only';
-    spouseSelect.append(spousePlaceholder);
-    // Partners of the selected person…
-    const spouseCandidates = new Map(partnersOf(state.selectedId).map((partner) => [partner.id, 'spouse of this person']));
-    // …plus the spouse of the existing parent in each vacant-role family, which
-    // is who the new parent would be joining.
     const role = elements.relativeParentRole.value;
-    for (const family of [...state.families.values()].filter((entry) => entry.childIds.includes(state.selectedId))) {
-      const existingParentId = role === 'HUSB' ? family.wifeId : family.husbandId;
-      if (existingParentId && state.people.has(existingParentId)) {
-        for (const partner of partnersOf(existingParentId)) {
-          if (partner.id !== state.selectedId) spouseCandidates.set(partner.id, `spouse of ${state.people.get(existingParentId)?.name || 'the other parent'}`);
-        }
-      }
-    }
-    for (const [partnerId, relationNote] of spouseCandidates) {
-      const person = state.people.get(partnerId);
-      if (!person) continue;
-      const option = document.createElement('option');
-      option.value = partnerId;
-      option.textContent = `${person.name} · ${lifespan(person)} — ${relationNote}`;
-      spouseSelect.append(option);
-    }
-    spouseSelect.value = [...spouseSelect.options].some((option) => option.value === selectedSpouseId)
-      ? selectedSpouseId : '';
     const familySelect = document.querySelector('#relativeFamily');
     const selectedFamilyId = familySelect.value;
     familySelect.replaceChildren();
@@ -824,6 +814,7 @@ function stripGedcomMediaLines(lines) {
       familySelect.value = '';
     }
     if (existing) syncExistingRelativeChoices();
+    else syncRelativeSpouseChoices();
   }
 
   function linkExistingRelative(personId, relation, parentRole, parentFamilyId, spouseId = '') {
@@ -909,12 +900,7 @@ function stripGedcomMediaLines(lines) {
       && document.querySelector('#relativeMode').value === 'EXISTING') {
       const errorBox = document.querySelector('#relativeError');
       try {
-        // If the user picked someone only in the other-parent dropdown, treat
-        // that person as the one being added (the common "add my father's
-        // wife as my mother" flow).
-        let chosenId = document.querySelector('#relativeExistingPerson').value;
-        const spouseChoice = cleanGedcomValue(document.querySelector('#relativeSpouse').value);
-        if (!chosenId && spouseChoice && state.people.has(spouseChoice)) chosenId = spouseChoice;
+        const chosenId = document.querySelector('#relativeExistingPerson').value;
         const personId = linkExistingRelative(chosenId,
           elements.relativeType.value, elements.relativeParentRole.value, document.querySelector('#relativeFamily').value,
           cleanGedcomValue(document.querySelector('#relativeSpouse').value));
@@ -995,14 +981,6 @@ function stripGedcomMediaLines(lines) {
         addFamilyRecord = false;
       } else {
         familyLines.push(`1 ${parentRole} @${personId}@`, `1 CHIL @${selected.id}@`);
-        // Optional spouse picked as the other parent of this separate family.
-        const spouseId = cleanGedcomValue(document.querySelector('#relativeSpouse').value);
-        if (state.people.has(spouseId) && spouseId !== personId && spouseId !== selected.id) {
-          const spouseRole = parentRole === 'HUSB' ? 'WIFE' : 'HUSB';
-          familyLines.push(`1 ${spouseRole} @${spouseId}@`);
-          const spouseRecord = state.gedcomRecords.find((record) => record.tag === 'INDI' && record.xref === spouseId);
-          if (spouseRecord) spouseRecord.lines.push(`1 FAMS @${familyId}@`);
-        }
         newPersonLines.push(`1 FAMS @${familyId}@`);
         selectedRecord.lines.push(`1 FAMC @${familyId}@`);
       }
@@ -1692,7 +1670,7 @@ function stripGedcomMediaLines(lines) {
         <li>Move the downloaded <code>.ged</code> file to where you want to keep it.</li>
         <li>Next to it, create a folder named the same, with <code>_Media</code> added (for example <code>Family Tree_Media</code>).</li>
         <li>Copy photos and PDFs into that folder yourself.</li>
-        <li>Use <em>Select Media Folder</em> in the top bar to view them. Uploading from the app needs folder access.</li>
+        <li>Use <em>Settings &gt; Administration &gt; Change Media Folder</em> to view them. Uploading from the app needs folder access.</li>
       </ol>`;
     notice.hidden = false;
   }
@@ -1784,6 +1762,7 @@ function stripGedcomMediaLines(lines) {
     elements.mediaLibraryButton.disabled = true;
     const viewSwitch = document.querySelector('#viewSwitch');
     if (viewSwitch) { viewSwitch.disabled = true; viewSwitch.value = 'tree'; }
+    document.querySelector('#viewMenuButton').disabled = true;
     document.querySelector('#mediaLibraryMenuButton').disabled = true;
     document.querySelector('#treeMaintenanceMenuButton').disabled = true;
     releaseMediaUrls(); state.mediaIndex = null; state.mediaFolderPicked = false;
@@ -1836,18 +1815,23 @@ function stripGedcomMediaLines(lines) {
   }
   document.querySelector('#viewSwitch').addEventListener('change', (event) => {
     const mode = event.target.value;
+    if (mode === 'timeline') { setTimelineMode(true); return; }
+    const leavingTimeline = state.timelineMode;
+    if (mode !== 'timeline' && state.timelineMode) setTimelineMode(false);
     setTreeWelcomeMode(false);
     // Leaving the Favourites page is what restores the app shell, so it comes
     // first whatever the chosen view is. The Research Centre owns the shell the
     // same way, so it stands down too.
     if (favouritesModeIsOn()) setFavouritesMode(false);
     if (researchCentreModeIsOn()) setResearchCentreMode(false);
+    if (state.treeMaintenanceMode) setTreeMaintenanceMode(false);
     setAdministrationMode(false);
     if (mode === 'tree') {
       if (state.pedigreeMode) setPedigreeMode(false);
       if (state.mediaLibraryMode) setMediaLibraryMode(false);
       if (state.reportsMode) setReportsMode(false);
       if (state.mapMode) setMapMode(false);
+      if (leavingTimeline) render();
     } else if (mode === 'map') {
       if (state.pedigreeMode) setPedigreeMode(false);
       if (state.mediaLibraryMode) setMediaLibraryMode(false);
@@ -2383,6 +2367,11 @@ function stripGedcomMediaLines(lines) {
       printSection('person');
       return;
     }
+    const biographyButton = event.target.closest('button[data-biography-builder]');
+    if (biographyButton) {
+      openBiographyBuilder(biographyButton.dataset.biographyBuilder);
+      return;
+    }
     if (event.target.closest('button[data-save-gedcom]')) {
       saveGedcomFile({ interactive: true });
       return;
@@ -2484,13 +2473,12 @@ function stripGedcomMediaLines(lines) {
   elements.primaryHomeButton.addEventListener('click', () => {
     showPrimaryPersonRelationshipMap();
   });
-  // The brand mark / heading in the top-left navigates back to the welcome
-  // screen: no person selected, showing the tree welcome (or start screen when
-  // no tree is open).
-  document.querySelector('.brand').addEventListener('click', (event) => {
+  function navigateToWelcome(event) {
     event.preventDefault();
     if (state.fileName) showTreeWelcome();
-  });
+  }
+  document.querySelector('.brand').addEventListener('click', navigateToWelcome);
+  document.querySelector('#welcomeHomeButton').addEventListener('click', navigateToWelcome);
   elements.addGedcomField.addEventListener('click', () => appendGedcomFieldRow());
   elements.personFieldsEditor.addEventListener('click', (event) => {
     const removeButton = event.target.closest('.gedcom-field-remove');
@@ -2779,6 +2767,8 @@ function stripGedcomMediaLines(lines) {
   document.querySelector('#relativeMode').addEventListener('change', syncRelativeEntryMode);
   elements.relativeParentRole.addEventListener('change', syncRelativeEntryMode);
   document.querySelector('#relativeFamily').addEventListener('change', syncRelativeEntryMode);
+  document.querySelector('#relativeExistingPerson').addEventListener('change', syncRelativeSpouseChoices);
+  document.querySelector('#relativeSpouse').addEventListener('change', syncRelativeSpouseChoices);
   document.querySelector('#relativeSearch').addEventListener('input', syncExistingRelativeChoices);
   document.querySelector('#relationshipForm').addEventListener('submit', (event) => {
     event.preventDefault();

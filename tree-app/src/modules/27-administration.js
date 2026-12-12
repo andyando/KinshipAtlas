@@ -3,12 +3,11 @@
 // ---------------------------------------------------------------------------
 // Settings > Administration gathers the configuration tools that are not about
 // the tree's data: the keyword rules behind media classification, the Historic
-// City Names List, and changing the media folder.
+// City Names List, research source settings, and changing the media folder.
 //
 // It replaces the two Settings menu entries those tools used to have
 // (Historic City Names List and Select Media Folder). The menu entries and their
-// click handlers are gone; each tool still opens exactly the dialog it always
-// did, so nothing about the tools themselves changed.
+// click handlers are gone; the city names manager is embedded in this page.
 //
 // Layout follows Tree Maintenance: the page replaces the contents of the main
 // panel, beside the directory and person record, rather than hiding the shell.
@@ -18,6 +17,52 @@ let administrationMode = false;
 let administrationSection = 'keywords';
 // The rule being edited, or null when the form adds a new one.
 let administrationEditingRuleId = '';
+const administrationSortStates = new Map();
+const administrationSortCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+function administrationSorted(key, rows, values) {
+  const sort = administrationSortStates.get(key);
+  if (!sort) return rows.slice();
+  const getValue = values[sort.column];
+  return rows.map((row, index) => ({ row, index, value: getValue(row) }))
+    .sort((a, b) => {
+      const aEmpty = a.value == null || a.value === '';
+      const bEmpty = b.value == null || b.value === '';
+      if (aEmpty !== bEmpty) return aEmpty ? 1 : -1;
+      const order = typeof a.value === 'number' && typeof b.value === 'number'
+        ? a.value - b.value : administrationSortCollator.compare(String(a.value ?? ''), String(b.value ?? ''));
+      return order * sort.direction || a.index - b.index;
+    }).map((item) => item.row);
+}
+
+function administrationSortButton(key, column, label, onSort) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'administration-sort-button';
+  button.dataset.sortColumn = column;
+  button.dataset.sortLabel = label;
+  const update = (item) => {
+    const active = administrationSortStates.get(key);
+    const selected = active?.column === item.dataset.sortColumn;
+    const direction = selected ? active.direction : 0;
+    item.textContent = `${item.dataset.sortLabel} ${direction > 0 ? '↑' : direction < 0 ? '↓' : '↕'}`;
+    item.setAttribute('aria-pressed', String(selected));
+    item.setAttribute('aria-label', `Sort by ${item.dataset.sortLabel} ${direction > 0 ? 'descending' : 'ascending'}`);
+    if (item.parentElement?.tagName === 'TH') {
+      if (selected) item.parentElement.setAttribute('aria-sort', direction > 0 ? 'ascending' : 'descending');
+      else item.parentElement.removeAttribute('aria-sort');
+    }
+  };
+  update(button);
+  button.addEventListener('click', () => {
+    const active = administrationSortStates.get(key);
+    administrationSortStates.set(key, { column, direction: active?.column === column ? -active.direction : 1 });
+    const group = button.closest('[data-administration-sort-group]');
+    if (group) group.querySelectorAll('.administration-sort-button').forEach(update);
+    onSort();
+  });
+  return button;
+}
 
 function administrationElements() {
   return {
@@ -32,6 +77,9 @@ function administrationElements() {
 const administrationSections = [
   { id: 'keywords', label: 'Keyword Classification Rules', icon: 'sliders' },
   { id: 'gazetteer', label: 'Historic City Names List', icon: 'map' },
+  { id: 'research-sources', label: 'Research Sources', icon: 'book' },
+  { id: 'historical-events', label: 'Historical Events', icon: 'book' },
+  { id: 'family-events', label: 'Family Events', icon: 'tree' },
   { id: 'media-folder', label: 'Change Media Folder', icon: 'folder' }
 ];
 
@@ -57,23 +105,35 @@ function renderAdministration() {
   renderAdministrationNav();
   ui.content.replaceChildren();
   if (administrationSection === 'gazetteer') ui.content.append(administrationGazetteerPanel());
+  else if (administrationSection === 'research-sources') renderResearchSources(ui.content);
+  else if (administrationSection === 'historical-events') ui.content.append(historicalEventsPanel());
+  else if (administrationSection === 'family-events') {
+    try { ui.content.append(familyEventsPanel()); }
+    catch (error) { console.error('Family Event administration failed.', error); ui.content.append(familyEventNode('p', 'form-error', error.message)); }
+  }
   else if (administrationSection === 'media-folder') ui.content.append(administrationMediaFolderPanel());
   else ui.content.append(administrationKeywordsPanel());
 }
 
 // ---------- Keyword rules ----------
 
-function administrationKeywordsPanel() {
-  const panel = document.createElement('section');
-  panel.className = 'administration-panel';
+function administrationPanelHeading(title, description, actions = null) {
   const heading = document.createElement('div');
   heading.className = 'administration-panel-head';
   const text = document.createElement('div');
   const h = document.createElement('h2');
-  h.textContent = 'Keyword Classification Rules';
+  h.textContent = title;
   const p = document.createElement('p');
-  p.textContent = 'Each rule maps a keyword or phrase found in a source title or text to a media classification. When several rules match, the highest priority wins.';
+  p.textContent = description;
   text.append(h, p);
+  heading.append(text);
+  if (actions) heading.append(actions);
+  return heading;
+}
+
+function administrationKeywordsPanel() {
+  const panel = document.createElement('section');
+  panel.className = 'administration-panel';
   const actions = document.createElement('div');
   actions.className = 'administration-panel-actions';
   actions.append(
@@ -81,17 +141,27 @@ function administrationKeywordsPanel() {
     administrationButton('Import rules', 'import', { administrationImportRules: 'true' }),
     administrationButton('Export rules', 'save', { administrationExportRules: 'true' })
   );
-  heading.append(text, actions);
-  panel.append(heading);
+  panel.append(administrationPanelHeading('Keyword Classification Rules', 'Each rule maps a keyword or phrase found in a source title or text to a media classification. When several rules match, the highest priority wins.', actions));
 
   const rules = mediaClassificationAllRules();
   const table = document.createElement('div');
   table.className = 'administration-rule-table';
+  table.dataset.administrationSortGroup = 'keywords';
   const head = document.createElement('div');
   head.className = 'administration-rule-row administration-rule-head';
-  for (const label of ['Keyword', 'Classification', 'Priority', 'Enabled', 'Description', '']) {
+  const values = {
+    keyword: (rule) => rule.keyword, classification: (rule) => mediaTypeLabelOf(rule.classification),
+    priority: (rule) => rule.priority, enabled: (rule) => Number(rule.enabled !== false),
+    description: (rule) => rule.description || ''
+  };
+  const rendered = [];
+  const sortRows = () => {
+    for (const item of administrationSorted('keywords', rendered, Object.fromEntries(
+      Object.entries(values).map(([key, get]) => [key, (item) => get(item.rule)])))) table.append(item.row);
+  };
+  for (const [key, label] of [['keyword', 'Keyword'], ['classification', 'Classification'], ['priority', 'Priority'], ['enabled', 'Enabled'], ['description', 'Description'], ['', '']]) {
     const cell = document.createElement('span');
-    cell.textContent = label;
+    if (key) cell.append(administrationSortButton('keywords', key, label, sortRows));
     head.append(cell);
   }
   table.append(head);
@@ -140,7 +210,9 @@ function administrationKeywordsPanel() {
 
     row.append(keyword, classification, priority, enabled, description, actionsCell);
     table.append(row);
+    rendered.push({ rule, row });
   }
+  sortRows();
   panel.append(table);
 
   const editing = administrationEditingRuleId
@@ -273,17 +345,7 @@ async function administrationImportRules(file) {
 // ---------- Historic City Names List ----------
 
 function administrationGazetteerPanel() {
-  const panel = document.createElement('section');
-  panel.className = 'administration-panel';
-  const h = document.createElement('h2');
-  h.textContent = 'Historic City Names List';
-  const p = document.createElement('p');
-  p.textContent = 'Search, add, edit, test-resolve and import or export the historic-to-modern place name translations that every place link in the app uses.';
-  const actions = document.createElement('div');
-  actions.className = 'administration-panel-actions';
-  actions.append(administrationButton('Open the list', 'map', { administrationOpenGazetteer: 'true' }, 'button button-primary'));
-  panel.append(h, p, actions);
-  return panel;
+  return createHistoricalGazetteerPanel();
 }
 
 // ---------- Change Media Folder ----------
@@ -291,19 +353,16 @@ function administrationGazetteerPanel() {
 function administrationMediaFolderPanel() {
   const panel = document.createElement('section');
   panel.className = 'administration-panel';
-  const h = document.createElement('h2');
-  h.textContent = 'Change Media Folder';
-  const p = document.createElement('p');
   const folder = state.mediaDirectoryHandle?.name || state.mediaHelper?.folder || '';
-  p.textContent = folder
+  const description = folder
     ? `This tree's media folder is "${folder}". Choosing a different folder re-matches the files the GEDCOM references.`
     : 'No media folder is linked to this tree yet. Choose the folder that holds its photos and documents.';
   const actions = document.createElement('div');
   actions.className = 'administration-panel-actions';
-  const button = administrationButton(folder ? 'Change media folder' : 'Select media folder', 'folder', { administrationChooseMediaFolder: 'true' }, 'button button-primary');
+  const button = administrationButton(folder ? 'Change media folder' : 'Select media folder', 'folder', { administrationChooseMediaFolder: 'true' });
   button.disabled = Boolean(elements?.mediaButton?.disabled) && !folder;
   actions.append(button);
-  panel.append(h, p, actions);
+  panel.append(administrationPanelHeading('Change Media Folder', description, actions));
   return panel;
 }
 
@@ -312,6 +371,7 @@ function administrationMediaFolderPanel() {
 // and leaves the directory and person record usable beside it.
 
 function setAdministrationMode(on) {
+  if (on && state.timelineMode) setTimelineMode(false);
   if (on && !state.people.size) {
     showToast('Open a GEDCOM first: administration works on the tree that is open.');
     return;
@@ -423,11 +483,6 @@ document.addEventListener('click', (event) => {
     event.preventDefault();
     const input = document.querySelector('#administrationRuleImport');
     if (input) { input.value = ''; input.click(); }
-    return;
-  }
-  if (event.target.closest?.('[data-administration-open-gazetteer]')) {
-    event.preventDefault();
-    window.KinshipHistoricalGazetteer?.openDialog?.();
     return;
   }
   if (event.target.closest?.('[data-administration-choose-media-folder]')) {

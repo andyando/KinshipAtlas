@@ -10,7 +10,7 @@
 // single action button that opens that tool's dialog. Nothing here edits
 // GEDCOM data itself; each dialog owns its own edits and saves.
 
-const treeMaintenanceStats = { orphans: null, duplicates: null, relations: null, countries: null, mediaValidation: null };
+const treeMaintenanceStats = { orphans: null, duplicates: null, relations: null, lifeEvents: null, countries: null, mediaValidation: null };
 // Per-card result line for the media tools, which report folder-level counts.
 const treeMaintenanceMediaNotes = { organise: '', duplicates: '' };
 const treeMaintenanceActionLabels = new Map();
@@ -23,7 +23,8 @@ const treeMaintenanceScans = {
   orphans: { label: 'Orphan records', result: (n) => `${n.toLocaleString()} orphan record${n === 1 ? '' : 's'}`, run: () => findOrphanRecords().length, open: openOrphanRecordsDialog, action: 'Review records' },
   countries: { label: 'Missing birth countries', result: (n) => `${n.toLocaleString()} ${n === 1 ? 'person' : 'people'} missing a country`, run: () => peopleWithoutBirthCountry().length, open: openBirthCountryDialog, action: 'Review people' },
   duplicates: { label: 'Duplicate people', result: (n) => `${n.toLocaleString()} possible duplicate pair${n === 1 ? '' : 's'}`, run: () => findDuplicates(treeMaintenanceDuplicateThreshold()).length, open: openDuplicateFinder, action: 'Review matches' },
-  relations: { label: 'Duplicate relationships', result: (n) => `${n.toLocaleString()} duplicated link${n === 1 ? '' : 's'}`, run: () => findDuplicateRelationships().length, open: openDuplicateRelationFinder, action: 'Review links' }
+  relations: { label: 'Duplicate relationships', result: (n) => `${n.toLocaleString()} duplicated link${n === 1 ? '' : 's'}`, run: () => findDuplicateRelationships().length, open: openDuplicateRelationFinder, action: 'Review links' },
+  lifeEvents: { label: 'Duplicate Life Events', result: (n) => `${n.toLocaleString()} possible duplicate event${n === 1 ? '' : 's'}`, run: () => scanDuplicateLifeEvents(state.gedcomRecords).candidates.length, open: () => openDuplicateLifeEventsDialog(), action: 'Review duplicate events' }
 };
 
 // The threshold the duplicate-people dialog opens with; a scan uses the same
@@ -200,7 +201,14 @@ async function treeMaintenanceRefresh(keys = []) {
   for (const key of keys) {
     const scan = treeMaintenanceScans[key];
     if (!scan) continue;
-    try { treeMaintenanceStats[key] = scan.run(); } catch { treeMaintenanceStats[key] = null; }
+    try { treeMaintenanceStats[key] = scan.run(); } catch (error) {
+      console.error(`Tree Maintenance check failed: ${scan.label}`, error);
+      treeMaintenanceStats[key] = null;
+    }
+  }
+  if (treeMaintenanceSmartState.results.length) {
+    treeMaintenanceSmartState.summary = treeMaintenanceSmartSummary(state.people.size > 0);
+    treeMaintenanceSmartState.results = treeMaintenanceSmartRows();
   }
   if (state.treeMaintenanceMode) renderTreeMaintenance();
 }
@@ -309,6 +317,15 @@ function renderTreeMaintenance() {
       open: (button) => treeMaintenanceOpenTool(button, openDuplicateRelationFinder, ['relations']),
       actionLabel: 'Review links',
       enabled: hasTree
+    }),
+    treeMaintenanceCard({
+      icon: 'duplicateRelation',
+      title: 'Duplicate Life Events',
+      description: 'Find repeated events with the same type and date, plus exact undated Residence duplicates. Review the evidence and confirm before deleting.',
+      status: treeMaintenanceResultText('lifeEvents'),
+      open: (button) => treeMaintenanceOpenTool(button, openDuplicateLifeEventsDialog, ['lifeEvents']),
+      actionLabel: 'Review duplicate events',
+      enabled: hasTree
     })
   );
 
@@ -379,6 +396,37 @@ function renderTreeMaintenance() {
 
   ui.repair.replaceChildren(
     treeMaintenanceCard({
+      icon: 'tree',
+      title: 'Family Event Analysis',
+      description: 'Review shared family events, participant references, categories, decades and missing sources without recalculating descendants.',
+      open: () => familyEventRun(openFamilyEventAnalysis),
+      actionLabel: 'Analyse Family Events',
+      enabled: hasTree
+    }),
+    treeMaintenanceCard({
+      icon: 'sliders',
+      title: 'Historical Event Analysis',
+      description: 'Count historical events and review linked people, approved context coverage and the most referenced events.',
+      open: openHistoricalEventAnalysis,
+      actionLabel: 'Analyse historical events'
+    }),
+    treeMaintenanceCard({
+      icon: 'sliders',
+      title: 'Reclassify Existing Life Events',
+      description: 'Preview known event-name mappings and GEDCOM tag normalisation. Confirm before saving; dates, notes, sources, media and original descriptions are kept.',
+      open: (button) => treeMaintenanceOpenTool(button, openOtherEventMigrationDialog),
+      actionLabel: 'Review event types',
+      enabled: hasTree
+    }),
+    treeMaintenanceCard({
+      icon: 'sliders',
+      title: 'Life Event Type Analysis',
+      description: 'See totals by type, remaining Other event names, people affected and suggested mappings. Analysis never changes your GEDCOM.',
+      open: (button) => treeMaintenanceOpenTool(button, openLifeEventAnalysisDialog),
+      actionLabel: 'Analyse event types',
+      enabled: hasTree
+    }),
+    treeMaintenanceCard({
       icon: 'sliders',
       title: 'Update Defaults',
       description: 'Apply current default settings to existing records: choose the GEDCOM file and media folder that open automatically.',
@@ -400,7 +448,111 @@ function renderTreeMaintenance() {
   renderTreeMaintenanceStatistics(snapshot, mediaLinked);
 }
 
-// Smart Cleanup: one button instead of four, running every check and showing a
+function lifeEventTypeTable(headers, rows) {
+  const table = document.createElement('table');
+  table.className = 'life-event-analysis-table';
+  const head = table.createTHead().insertRow();
+  for (const text of headers) {
+    const cell = document.createElement('th');
+    cell.scope = 'col';
+    cell.textContent = text;
+    head.append(cell);
+  }
+  const body = table.createTBody();
+  for (const values of rows) {
+    const row = body.insertRow();
+    for (const value of values) row.insertCell().textContent = String(value);
+  }
+  return table;
+}
+
+function openLifeEventAnalysisDialog() {
+  const dialog = document.querySelector('#lifeEventAnalysisDialog');
+  const result = analyzeLifeEventTypes(state.gedcomRecords);
+  dialog.querySelector('#lifeEventAnalysisSummary').textContent =
+    `${result.totalEvents.toLocaleString()} total life events (${result.individualEvents.toLocaleString()} individual, ${result.familyEvents.toLocaleString()} shared family events counted once). `
+    + `${result.otherEvents.toLocaleString()} Other events across ${result.otherPeople.toLocaleString()} people; ${result.unknown.length.toLocaleString()} distinct unknown event names.`;
+  const body = dialog.querySelector('#lifeEventAnalysisBody');
+  const types = document.createElement('h3');
+  types.textContent = 'Events by type';
+  const unknown = document.createElement('h3');
+  unknown.textContent = 'Unknown event names';
+  body.replaceChildren(types, lifeEventTypeTable(['Event type', 'Count'], result.eventsByType.map((row) => [row.name, row.count])), unknown,
+    lifeEventTypeTable(['Event name', 'Count', 'People affected', 'Suggested mapping'],
+      result.unknown.map((row) => [row.name, row.count, row.people, row.suggested])));
+  if (!result.unknown.length) {
+    const empty = document.createElement('p');
+    empty.className = 'maintenance-smart-summary';
+    empty.textContent = 'No Other events found.';
+    body.append(empty);
+  }
+  showModalFocused(dialog);
+}
+
+function openOtherEventMigrationDialog() {
+  const dialog = document.querySelector('#otherEventMigrationDialog');
+  const summary = dialog.querySelector('#otherEventMigrationSummary');
+  const list = dialog.querySelector('#otherEventMigrationList');
+  const status = dialog.querySelector('#otherEventMigrationStatus');
+  const apply = dialog.querySelector('#otherEventMigrationApply');
+  const close = dialog.querySelector('[data-close-dialog]');
+  const records = state.gedcomRecords;
+  const plan = planLifeEventReclassification(records);
+  const before = analyzeLifeEventTypes(records);
+  const changes = new Map(plan.changes.map((change) => [change.record, change]));
+  const projected = analyzeLifeEventTypes(records.map((record) => changes.has(record) ? { ...record, lines: changes.get(record).lines } : record));
+  const people = new Set(plan.changes.flatMap((change) => lifeEventRecordPeople(change.record)));
+  summary.textContent = `${plan.matched.toLocaleString()} matching life event${plan.matched === 1 ? '' : 's'} across ${people.size.toLocaleString()} ${people.size === 1 ? 'person' : 'people'}. `
+    + `Left unchanged: ${plan.unmatched.toLocaleString()} unmatched, ${plan.ambiguous.toLocaleString()} ambiguous and ${plan.familyReview.toLocaleString()} requiring family review.`;
+  list.replaceChildren();
+  const groups = new Map();
+  for (const change of plan.changes) {
+    for (const conversion of change.conversions) {
+      const key = JSON.stringify([conversion.from, conversion.to]);
+      if (!groups.has(key)) groups.set(key, { from: conversion.from, to: conversion.to, count: 0, people: new Set() });
+      const group = groups.get(key);
+      group.count += 1;
+      lifeEventRecordPeople(change.record).forEach((id) => group.people.add(id));
+    }
+  }
+  list.append(lifeEventTypeTable(['Current event name / type', 'New type', 'Event count', 'People affected'],
+    [...groups.values()].sort((a, b) => b.count - a.count || a.from.localeCompare(b.from)).map((row) => [row.from, row.to, row.count, row.people.size])),
+    lifeEventTypeTable(['Measure', 'Before', 'After confirmation (projected)'], [
+      ['Total life events', before.totalEvents, projected.totalEvents],
+      ['Other events', before.otherEvents, projected.otherEvents],
+      ['Unknown event names', before.unknown.length, projected.unknown.length]
+    ]));
+  status.textContent = plan.matched ? 'Preview only. Confirm reclassification to apply every listed change and save the GEDCOM.'
+    : 'No matching life events need reclassification.';
+  apply.disabled = !plan.matched;
+  apply.onclick = async () => {
+    apply.disabled = true;
+    close.disabled = true;
+    try {
+      if (state.gedcomRecords !== records) throw new Error('A different GEDCOM is now open. Close this review and scan again.');
+      const count = applyOtherLifeEventMigrations(plan, records);
+      reparseGedcomRecords();
+      markGedcomDirty();
+      render();
+      const saved = await saveGedcomFile({ interactive: true });
+      const after = analyzeLifeEventTypes(state.gedcomRecords);
+      status.textContent = (saved ? `Reclassified ${count.toLocaleString()} events and saved the GEDCOM.`
+        : `Reclassified ${count.toLocaleString()} events in this tab, but the GEDCOM is not saved. Use Save to GEDCOM to keep the changes.`)
+        + ` Other events: ${before.otherEvents.toLocaleString()} before, ${after.otherEvents.toLocaleString()} after. `
+        + `${people.size.toLocaleString()} people affected; ${after.unknown.length.toLocaleString()} unknown event names remain.`;
+      showToast(status.textContent);
+    } catch (error) {
+      console.error('Other life event conversion failed:', error);
+      status.textContent = `Conversion or saving failed: ${error.message || error}. Any unsaved changes remain in this tab; use Save to GEDCOM to keep them.`;
+      showToast(status.textContent);
+    } finally {
+      close.disabled = false;
+    }
+  };
+  showModalFocused(dialog);
+}
+
+// Smart Cleanup runs every check and shows a
 // summary that can be expanded into the individual results. Each result's count
 // is a button that opens the tool which resolves that finding.
 const treeMaintenanceSmartState = { summary: '', results: [], open: false };
@@ -420,7 +572,7 @@ function treeMaintenanceSmartCleanupCard(hasTree) {
   head.append(badge, heading);
   const body = document.createElement('p');
   body.className = 'maintenance-card-description';
-  body.textContent = 'Runs every check in one pass: orphan records, duplicate people, duplicate relationships and missing birth countries. Choose a count to open the tool that fixes those findings.';
+  body.textContent = 'Runs every check in one pass: orphan records, duplicate people, duplicate relationships, Duplicate Life Events and missing birth countries. Choose a result to open the tool that fixes those findings. Nothing is deleted automatically.';
   const actions = document.createElement('div');
   actions.className = 'maintenance-card-actions';
   const run = document.createElement('button');
@@ -448,7 +600,10 @@ function treeMaintenanceSmartCleanupCard(hasTree) {
     // Paint the running state before the synchronous scans begin.
     await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
     for (const [key, scan] of Object.entries(treeMaintenanceScans)) {
-      try { treeMaintenanceStats[key] = scan.run(); } catch { treeMaintenanceStats[key] = null; }
+      try { treeMaintenanceStats[key] = scan.run(); } catch (error) {
+        console.error(`Smart Cleanup check failed: ${scan.label}`, error);
+        treeMaintenanceStats[key] = null;
+      }
     }
     treeMaintenanceScanRunning = false;
     treeMaintenanceSmartState.summary = treeMaintenanceSmartSummary(hasTree);

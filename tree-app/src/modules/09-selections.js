@@ -10,8 +10,14 @@
         if (raw !== null) {
           const local = JSON.parse(raw);
           if (local === null || (typeof local === 'object' && !Array.isArray(local))) {
-            helperSelections[key] = local === null || key.startsWith('kinship-atlas:primary-person:v1:')
-              ? local : { ...helperSelections[key], ...local };
+            const mirrored = helperSelections[key];
+            if (['kinship-atlas:historical-links:v1', 'kinship-atlas:family-events:v1', 'kinship-atlas:event-favourites:v1'].includes(key) && local && mirrored
+                && (Number(mirrored.updatedAt) || 0) > (Number(local.updatedAt) || 0)) {
+              helperSelections[key] = mirrored;
+            } else {
+              helperSelections[key] = local === null || key.startsWith('kinship-atlas:primary-person:v1:')
+                ? local : { ...mirrored, ...local };
+            }
           }
         }
       } catch {
@@ -75,10 +81,12 @@
       showToast('kinship-selections.json could not be read. Its contents will not be overwritten. Check the file before changing media preferences.');
       return;
     }
-    helperSelections = Object.fromEntries(Object.entries(saved).filter(([key, value]) =>
-      selectionKeyPrefixes.some((prefix) => key.startsWith(prefix)) && (value === null || (typeof value === 'object' && !Array.isArray(value)))));
+    // Keep selections we do not currently use so the next save cannot erase them.
+    helperSelections = Object.fromEntries(Object.entries(saved));
     // Read browser entries only for trees that are opened, not every historical GEDCOM revision.
     loadedSelectionKeys.clear();
+    historicalLinksCache = null;
+    if (typeof historicalResearchChanged === 'function') historicalResearchChanged();
   }
 
   function moveMediaSelections(newKey) {
@@ -363,7 +371,6 @@
         gedcomPath: typeof info.gedcomPath === 'string' ? info.gedcomPath : '',
         saveGedcom: info.saveGedcom === true, gedcomName: typeof info.gedcom === 'string' ? info.gedcom : ''
       } : null;
-      if (state.mediaHelper) syncMediaFolderLink();
     } catch {
       state.mediaHelper = null;
     }
@@ -433,40 +440,6 @@
     state.mediaLibraryCache = null;
   }
 
-  // Shows "Media Folder" beside the page source in the top bar whenever the
-  // media folder's real location is known. Clicking it opens File Explorer there.
-  function syncMediaFolderLink() {
-    const link = elements.mediaFolderLink;
-    if (!link) return;
-    const location = state.mediaHelper?.mediaPath || '';
-    link.hidden = !location;
-    link.disabled = !location;
-    if (location) link.title = `Open this tree's media folder in File Explorer: ${location}`;
-    else link.removeAttribute('title');
-  }
-
-  // Opens File Explorer at the media folder itself (not a person's folder
-  // inside it). A picked folder cannot be revealed from the page, so the local
-  // helper does it whenever it serves the tree.
-  async function openMediaFolderInExplorer() {
-    if (state.mediaHelper?.reveal) {
-      try {
-        const response = await fetch('/api/reveal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: '' }) });
-        if (!response.ok) throw new Error('not found');
-      } catch {
-        showToast('File Explorer could not be opened. Kinship Atlas.exe starts it, so it needs to be running.');
-      }
-      return;
-    }
-    if (state.mediaDirectoryHandle) {
-      openMediaFolderInTab('');
-      return;
-    }
-    showToast('Choose the media folder in this menu first to open it.');
-  }
-
-  if (elements.mediaFolderLink) elements.mediaFolderLink.addEventListener('click', openMediaFolderInExplorer);
-
   function mediaSaveMode() {
     if (state.mediaDirectoryHandle) return 'folder';
     if (state.mediaHelper) return 'helper';
@@ -478,18 +451,17 @@
     return Boolean(file) && (isSupportedAttachment(file.name) || attachmentKind(file.type) !== '');
   }
 
-  // Writes one file into the person's own folder in the selected media folder (or
-  // through the local helper) and returns the path to reference. The file lives in
-  // that folder only once, so the reference is "<person folder>/<file>".
+  // Personal uploads use the person's folder; shared event uploads use the selected
+  // media root. Both return a reference without attaching the file to a person.
   async function storeMediaFile(file, mode, directoryHandle, personId) {
     if (mode === 'folder') {
-      const personDirectory = await mediaPersonDirectory(directoryHandle, personId);
+      const personDirectory = personId ? await mediaPersonDirectory(directoryHandle, personId) : directoryHandle;
       const fileName = await uniqueMediaFileName(personDirectory, file.name);
       const fileHandle = await personDirectory.getFileHandle(fileName, { create: true });
       const writable = await fileHandle.createWritable();
       await writable.write(file);
       await writable.close();
-      const reference = `${personDirectory.name}/${fileName}`;
+      const reference = personId ? `${personDirectory.name}/${fileName}` : fileName;
       addFileToMediaIndex(await fileHandle.getFile(), reference);
       return reference;
     }

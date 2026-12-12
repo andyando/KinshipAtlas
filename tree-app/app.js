@@ -177,7 +177,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   ].sort((a, b) => b[0].length - a[0].length);
   const state = {
     mapMode: false, mapStats: null, directoryMatches: [], reportsMode: false, mediaLibraryMode: false, pedigreeMode: false, pedigreeZoom: 1,
-    treeMaintenanceMode: false, welcomeMode: false,
+    treeMaintenanceMode: false, welcomeMode: false, timelineMode: false,
     people: new Map(), families: new Map(), sources: new Map(), selectedId: null,
     fileName: '', searchText: '', history: [], historyIndex: -1, zoom: 1, showSiblings: false,
     mediaIndex: null, mediaUrls: new Map(), mediaRelativePaths: new WeakMap(), folderMediaFiles: new Map(), mediaDirectoryHandle: null,
@@ -251,7 +251,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     mediaLibraryContent: document.querySelector('#mediaLibraryContent'),
     mediaLibraryCardsButton: document.querySelector('#mediaLibraryCardsButton'), mediaLibraryTableButton: document.querySelector('#mediaLibraryTableButton'),
     reportsContent: document.querySelector('#reportsContent'), appShell: document.querySelector('.app-shell'),
-    treeLabel: document.querySelector('#treeLabel'), mediaFolderLink: document.querySelector('#mediaFolderLink'), peopleCount: document.querySelector('#peopleCount'),
+    treeLabel: document.querySelector('#treeLabel'), peopleCount: document.querySelector('#peopleCount'),
     visibleCount: document.querySelector('#visibleCount'), clearSurnameFilter: document.querySelector('#clearSurnameFilter'),
     search: document.querySelector('#peopleSearch'), peopleList: document.querySelector('#peopleList'),
     birthCountryFilter: document.querySelector('#birthCountryFilter'),
@@ -1424,10 +1424,6 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   // Card image, extra media and primary person choices live in localStorage, which is tied to the exact
   // origin (http://127.0.0.1:<port>) and browser. The local helper mirrors them to kinship-selections.json
   // beside the app so they survive moving or copying the app folder and switching browsers.
-  const selectionKeyPrefixes = [
-    'kinship-atlas:primary-media:v1:', 'kinship-atlas:primary-person:v1:',
-    'kinship-atlas:media-types:v1:', 'kinship-atlas:hero-frame:'
-  ];
   let helperSelections = null;
   const loadedSelectionKeys = new Set();
   let selectionSyncQueue = Promise.resolve(true);
@@ -1444,8 +1440,14 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         if (raw !== null) {
           const local = JSON.parse(raw);
           if (local === null || (typeof local === 'object' && !Array.isArray(local))) {
-            helperSelections[key] = local === null || key.startsWith('kinship-atlas:primary-person:v1:')
-              ? local : { ...helperSelections[key], ...local };
+            const mirrored = helperSelections[key];
+            if (['kinship-atlas:historical-links:v1', 'kinship-atlas:family-events:v1', 'kinship-atlas:event-favourites:v1'].includes(key) && local && mirrored
+                && (Number(mirrored.updatedAt) || 0) > (Number(local.updatedAt) || 0)) {
+              helperSelections[key] = mirrored;
+            } else {
+              helperSelections[key] = local === null || key.startsWith('kinship-atlas:primary-person:v1:')
+                ? local : { ...mirrored, ...local };
+            }
           }
         }
       } catch {
@@ -1509,10 +1511,12 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       showToast('kinship-selections.json could not be read. Its contents will not be overwritten. Check the file before changing media preferences.');
       return;
     }
-    helperSelections = Object.fromEntries(Object.entries(saved).filter(([key, value]) =>
-      selectionKeyPrefixes.some((prefix) => key.startsWith(prefix)) && (value === null || (typeof value === 'object' && !Array.isArray(value)))));
+    // Keep selections we do not currently use so the next save cannot erase them.
+    helperSelections = Object.fromEntries(Object.entries(saved));
     // Read browser entries only for trees that are opened, not every historical GEDCOM revision.
     loadedSelectionKeys.clear();
+    historicalLinksCache = null;
+    if (typeof historicalResearchChanged === 'function') historicalResearchChanged();
   }
 
   function moveMediaSelections(newKey) {
@@ -1797,7 +1801,6 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         gedcomPath: typeof info.gedcomPath === 'string' ? info.gedcomPath : '',
         saveGedcom: info.saveGedcom === true, gedcomName: typeof info.gedcom === 'string' ? info.gedcom : ''
       } : null;
-      if (state.mediaHelper) syncMediaFolderLink();
     } catch {
       state.mediaHelper = null;
     }
@@ -1867,40 +1870,6 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     state.mediaLibraryCache = null;
   }
 
-  // Shows "Media Folder" beside the page source in the top bar whenever the
-  // media folder's real location is known. Clicking it opens File Explorer there.
-  function syncMediaFolderLink() {
-    const link = elements.mediaFolderLink;
-    if (!link) return;
-    const location = state.mediaHelper?.mediaPath || '';
-    link.hidden = !location;
-    link.disabled = !location;
-    if (location) link.title = `Open this tree's media folder in File Explorer: ${location}`;
-    else link.removeAttribute('title');
-  }
-
-  // Opens File Explorer at the media folder itself (not a person's folder
-  // inside it). A picked folder cannot be revealed from the page, so the local
-  // helper does it whenever it serves the tree.
-  async function openMediaFolderInExplorer() {
-    if (state.mediaHelper?.reveal) {
-      try {
-        const response = await fetch('/api/reveal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: '' }) });
-        if (!response.ok) throw new Error('not found');
-      } catch {
-        showToast('File Explorer could not be opened. Kinship Atlas.exe starts it, so it needs to be running.');
-      }
-      return;
-    }
-    if (state.mediaDirectoryHandle) {
-      openMediaFolderInTab('');
-      return;
-    }
-    showToast('Choose the media folder in this menu first to open it.');
-  }
-
-  if (elements.mediaFolderLink) elements.mediaFolderLink.addEventListener('click', openMediaFolderInExplorer);
-
   function mediaSaveMode() {
     if (state.mediaDirectoryHandle) return 'folder';
     if (state.mediaHelper) return 'helper';
@@ -1912,18 +1881,17 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     return Boolean(file) && (isSupportedAttachment(file.name) || attachmentKind(file.type) !== '');
   }
 
-  // Writes one file into the person's own folder in the selected media folder (or
-  // through the local helper) and returns the path to reference. The file lives in
-  // that folder only once, so the reference is "<person folder>/<file>".
+  // Personal uploads use the person's folder; shared event uploads use the selected
+  // media root. Both return a reference without attaching the file to a person.
   async function storeMediaFile(file, mode, directoryHandle, personId) {
     if (mode === 'folder') {
-      const personDirectory = await mediaPersonDirectory(directoryHandle, personId);
+      const personDirectory = personId ? await mediaPersonDirectory(directoryHandle, personId) : directoryHandle;
       const fileName = await uniqueMediaFileName(personDirectory, file.name);
       const fileHandle = await personDirectory.getFileHandle(fileName, { create: true });
       const writable = await fileHandle.createWritable();
       await writable.write(file);
       await writable.close();
-      const reference = `${personDirectory.name}/${fileName}`;
+      const reference = personId ? `${personDirectory.name}/${fileName}` : fileName;
       addFileToMediaIndex(await fileHandle.getFile(), reference);
       return reference;
     }
@@ -2378,6 +2346,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     elements.reportsButton.disabled = false;
     elements.mediaLibraryButton.disabled = false;
     document.querySelector('#viewSwitch').disabled = false;
+    document.querySelector('#viewMenuButton').disabled = false;
     document.querySelector('#mediaLibraryMenuButton').disabled = false;
     document.querySelector('#treeMaintenanceMenuButton').disabled = false;
     // A different tree may have different favourites, so the page and its count
@@ -3094,7 +3063,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         // View All: opens the screen that owns this kind of item.
         const viewAll = document.createElement('button');
         viewAll.type = 'button';
-        viewAll.className = 'dashboard-viewall';
+        viewAll.className = 'button button-secondary dashboard-viewall';
         viewAll.textContent = 'View All';
         viewAll.addEventListener('click', () => dashboardViewAll(group.view));
         block.append(viewAll);
@@ -3175,6 +3144,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   }
 
   function showTreeWelcome() {
+    if (state.timelineMode) setTimelineMode(false);
     if (state.reportsMode) setReportsMode(false);
     if (state.mediaLibraryMode) setMediaLibraryMode(false);
     if (state.pedigreeMode) setPedigreeMode(false);
@@ -3184,11 +3154,13 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     if (favouritesModeIsOn()) setFavouritesMode(false);
     if (researchCentreModeIsOn()) setResearchCentreMode(false);
     setTreeWelcomeMode(true);
+    document.querySelector('#viewSwitch').value = '';
     renderRoster();
     renderTreeWelcome();
   }
 
   function renderGraph() {
+    if (state.timelineMode) { renderTimelineView(); return; }
     const selected = state.people.get(state.selectedId);
     elements.canvas.replaceChildren();
     if (!selected) {
@@ -3767,7 +3739,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     return result;
   }
 
-  function renderEventMedia(lifeEvent) {
+  function renderEventMedia(lifeEvent, { imageGallery = false } = {}) {
     const paths = lifeEvent.mediaPaths || [];
     if (!paths.length) return null;
     const visibleLimit = 4;
@@ -3783,6 +3755,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     strip.className = 'event-media-strip';
     const items = [];
     let missing = 0;
+    const gallery = imageGallery ? paths.map((path) => ({ path, file: resolveMediaFile(path) }))
+      .filter(({ file }) => file && isImageFile(file) && isRenderableImage(file.name)) : [];
     for (const path of paths) {
       const file = resolveMediaFile(path);
       if (!file) { missing += 1; continue; }
@@ -3798,6 +3772,11 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         image.alt = file.name;
         image.loading = 'lazy';
         link.append(image);
+        const index = gallery.findIndex((entry) => entry.path === path);
+        if (index >= 0) link.addEventListener('click', (event) => {
+          event.preventDefault();
+          openAttachmentPreview({ ...gallery[index], gallery, galleryIndex: index });
+        });
       } else {
         link.className = 'event-media-file';
         link.textContent = file.name;
@@ -3921,13 +3900,68 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     return button;
   }
 
+  let showHistoricalLifeEvents = true;
+  let showRelationshipLifeEvents = true;
+  let showFamilyLifeEvents = true;
+
   function renderEvents(person) {
-    const events = [...person.events, ...marriageEventsFor(person)].sort((a, b) => {
-      const aYear = Number(yearFrom(a.date)) || 9999;
-      const bYear = Number(yearFrom(b.date)) || 9999;
-      return aYear - bYear;
+    const events = [...person.events, ...marriageEventsFor(person)].map((event) => {
+      const range = analyticsDateRange(event.date);
+      const year = Number(yearFrom(event.date));
+      return { event, sortDate: range && Number.isFinite(range.from) ? range.from : year ? Date.UTC(year, 0, 1) : Infinity };
     });
     const eventSection = section('Life events');
+    const toggles = document.createElement('div');
+    toggles.className = 'life-event-toggles';
+    const addToggle = (text, className, checked, update) => {
+      const label = document.createElement('label');
+      label.className = `siblings-toggle ${className}`;
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.setAttribute('role', 'switch');
+      input.checked = checked;
+      input.addEventListener('change', () => {
+        update(input.checked);
+        renderDetails();
+        document.querySelector(`.${className} input`)?.focus();
+      });
+      const caption = document.createElement('span');
+      caption.textContent = text;
+      const status = document.createElement('span');
+      status.className = 'siblings-toggle-state';
+      status.setAttribute('aria-hidden', 'true');
+      label.append(input, caption, status);
+      toggles.append(label);
+    };
+    addToggle('Historical Events', 'historical-events-toggle', showHistoricalLifeEvents, (checked) => { showHistoricalLifeEvents = checked; });
+    addToggle('Relationship Events', 'relationship-events-toggle', showRelationshipLifeEvents, (checked) => { showRelationshipLifeEvents = checked; });
+    addToggle('Family Events', 'family-events-toggle', showFamilyLifeEvents, (checked) => { showFamilyLifeEvents = checked; });
+    eventSection.body.append(toggles);
+    if (showRelationshipLifeEvents) {
+      for (const relationship of timelineRelationshipEvents(person)) events.push({ relationship, sortDate: relationship.sortDate });
+    }
+    if (showFamilyLifeEvents && typeof familyEventsFor === 'function') {
+      try {
+        const shared = familyEventsFor(person.id);
+        for (const entry of shared.slice(0, 100)) events.push({ sharedFamily: entry, sortDate: timelineDate(entry.event.startDate, true).range?.from ?? Infinity });
+        if (shared.length > 100) eventSection.body.append(familyEventButton(`View all ${shared.length} Family Events`, () => openFamilyEventReport(person.id, 'Timeline')));
+      } catch (error) {
+        console.error('Family life events could not be read.', error);
+        eventSection.body.append(familyEventNode('p', 'form-error', error.message));
+      }
+    }
+    if (showHistoricalLifeEvents) {
+      try {
+        for (const historical of historicalRelevantTimeline(person)) events.push({ historical, sortDate: Date.parse(historical.date) });
+      } catch (error) {
+        console.error('Historical life events could not be read.', error);
+        const message = document.createElement('p');
+        message.className = 'form-error';
+        message.textContent = 'Historical events could not be read.';
+        eventSection.body.append(message);
+      }
+    }
+    events.sort((a, b) => a.sortDate - b.sortDate);
     if (!events.length) {
       const empty = document.createElement('div');
       empty.className = 'event-detail';
@@ -3936,7 +3970,80 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     } else {
       const list = document.createElement('div');
       list.className = 'event-list';
-      for (const event of events) {
+      for (const row of events) {
+        if (row.relationship) {
+          const item = document.createElement('div');
+          item.className = 'event-item relationship-life-event';
+          const icon = document.createElement('span');
+          icon.className = 'event-icon';
+          icon.append(createButtonIcon(row.relationship.event.type === 'BIRT' ? 'birth' : 'death'));
+          const marker = document.createElement('span');
+          marker.className = 'event-marker other';
+          const body = document.createElement('span');
+          const label = document.createElement('span');
+          label.className = 'event-label';
+          label.textContent = row.relationship.title;
+          const detail = document.createElement('span');
+          detail.className = 'event-detail';
+          detail.textContent = [row.relationship.event.date, row.relationship.event.place].filter(Boolean).join(' — ');
+          body.append(label, detail);
+          item.append(icon, marker, body);
+          list.append(item);
+          continue;
+        }
+        if (row.sharedFamily) {
+          list.append(familyEventCard(row.sharedFamily.event));
+          continue;
+        }
+        if (row.historical) {
+          const historical = row.historical;
+          const item = document.createElement('button');
+          item.type = 'button';
+          item.className = 'event-item historical-life-event';
+          item.title = 'View historical event details';
+          item.addEventListener('click', () => openHistoricalEventDetails(historical.event.id));
+          const icon = document.createElement('span');
+          icon.className = 'event-icon';
+          icon.append(createButtonIcon('book'));
+          const marker = document.createElement('span');
+          marker.className = 'event-marker other';
+          const body = document.createElement('span');
+          const label = document.createElement('span');
+          label.className = 'event-label';
+          label.textContent = `${historical.event.title} — ${historical.boundary}`;
+          const detail = document.createElement('span');
+          detail.className = 'event-detail';
+          detail.textContent = historical.date;
+          body.append(label, detail);
+          if (historical.event.primaryImage) {
+            const file = resolveMediaFile(historical.event.primaryImage);
+            if (file && isImageFile(file)) {
+              const thumbnail = document.createElement('span');
+              thumbnail.className = 'event-media-thumb';
+              const image = document.createElement('img');
+              image.src = mediaUrl(file);
+              image.alt = `Primary card image: ${file.name}`;
+              image.loading = 'lazy';
+              image.addEventListener('error', () => {
+                const missing = document.createElement('span');
+                missing.className = 'event-media-missing';
+                missing.textContent = 'Primary card image could not be loaded.';
+                thumbnail.replaceWith(missing);
+              });
+              thumbnail.append(image);
+              body.append(thumbnail);
+            } else {
+              const missing = document.createElement('span');
+              missing.className = 'event-media-missing';
+              missing.textContent = 'Primary card image unavailable in the selected media folder.';
+              body.append(missing);
+            }
+          }
+          item.append(icon, marker, body);
+          list.append(item);
+          continue;
+        }
+        const event = row.event;
         const item = document.createElement('div');
         item.className = 'event-item';
         if (event.ordinal >= 0 || event.familyId) {
@@ -3980,6 +4087,12 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
           MARR: 'marriage',
           DIV: 'targetClear',
           OCCU: 'occupation',
+          EMPLOYMENT: 'occupation',
+          MEMBERSHIP: 'membership',
+          PROPERTY: 'residence',
+          POLICE: 'document',
+          NAME: 'nameEvent',
+          OBIT: 'dove',
           EDUC: 'education',
           MILT: 'military',
           AWARD: 'award',
@@ -4003,7 +4116,10 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         label.textContent = eventTitle(event);
         const detail = document.createElement('div');
         detail.className = 'event-detail';
-        const nonPlaceParts = [event.date, event.religion, event.value, ...event.notes].map(cleanEventDisplayText).filter(Boolean);
+        const noteText = event.notes.map(cleanEventDisplayText).filter(Boolean).join(' · ');
+        const noteCharacters = Array.from(noteText);
+        const notePreview = noteCharacters.length > 60 ? `${noteCharacters.slice(0, 60).join('')}…` : noteText;
+        const nonPlaceParts = [event.date, event.religion, evenConfig?.titled ? event.title : '', event.value, notePreview].map(cleanEventDisplayText).filter(Boolean);
         const places = (evenConfig?.key === 'TRAVEL'
           ? [['Departure', event.departure], ['Arrival', event.place]]
           : [['', event.place]])
@@ -4050,16 +4166,6 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
           detail.append(rest);
         }
         body.append(label, detail);
-        const sourceIds = [...new Set(event.sources)];
-        if (sourceIds.length) {
-          const source = document.createElement('span');
-          source.className = 'event-source';
-          source.textContent = sourceIds.map((id) => {
-            const title = cleanEventDisplayText(state.sources.get(id)?.title);
-            return title ? `${id}: ${title}` : id;
-          }).join(' · ');
-          body.append(source);
-        }
         const eventMedia = renderEventMedia(event);
         if (eventMedia) body.append(eventMedia);
         item.append(icon, marker, body);
@@ -4641,6 +4747,11 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const addRelativeButton = iconButton('userPlus', 'Add relative');
     addRelativeButton.dataset.addRelative = person.id;
     personActions.append(summaryEditButton, addEventButton, addRelativeButton);
+    if (typeof openFamilyEventEditor === 'function') {
+      const addFamilyEvent = iconButton('calendarPlus', 'Add Family Event');
+      addFamilyEvent.addEventListener('click', () => familyEventRun(() => openFamilyEventEditor(person.id)));
+      personActions.append(addFamilyEvent);
+    }
     const isPrimaryPerson = state.primaryPersonId === person.id;
     const primaryPersonButton = iconButton(isPrimaryPerson ? 'targetClear' : 'target', isPrimaryPerson ? 'Clear primary person' : 'Set as primary person', `research-button primary-person-toggle${isPrimaryPerson ? ' is-primary' : ''}`);
     primaryPersonButton.dataset.primaryPerson = person.id;
@@ -4677,6 +4788,10 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     researchBacklogLabel.textContent = inResearchBacklog ? 'Remove From Research Backlog' : 'Add To Research Backlog';
     researchBacklogButton.append(researchBacklogLabel);
     personActions.append(researchBacklogButton);
+    const biographyButton = iconButton('book', 'Biography Builder');
+    biographyButton.dataset.biographyBuilder = person.id;
+    biographyButton.title = 'Generate a narrative biography from the recorded facts (nothing is written to the GEDCOM)';
+    personActions.append(biographyButton);
     const printButton = iconButton('print', 'Print record');
     printButton.dataset.printPerson = person.id;
     printButton.title = 'Print this person record on A4 (attached media is left out)';
@@ -4716,6 +4831,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const scroll = document.createElement('div');
     scroll.className = 'details-scroll';
     while (elements.details.childNodes.length > 1) scroll.append(elements.details.childNodes[1]);
+    scroll.setAttribute('aria-label', 'Person Record');
     elements.details.append(scroll);
   }
 
@@ -4861,6 +4977,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       }
       row.append(tags);
     }
+    const historicalLinks = historicalResearchLinksNode(personId, 'journal', entry.id);
+    if (historicalLinks) row.append(historicalLinks);
     return row;
   }
 
@@ -4903,6 +5021,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       text.textContent = hypothesis.description;
       row.append(text);
     }
+    const historicalLinks = historicalResearchLinksNode(personId, 'hypothesis', hypothesis.id);
+    if (historicalLinks) row.append(historicalLinks);
     return row;
   }
 
@@ -6301,6 +6421,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     if (state.reportsMode) renderReports();
     const person = state.people.get(state.selectedId);
     if (!person) {
+      if (state.timelineMode) { renderTimelineView(); return; }
       logoPersonId = null;
       if (state.people.size && !state.mapMode) renderTreeWelcome();
       return;
@@ -6314,7 +6435,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     if (death) summary.push(`Died ${[death.date, death.place].filter(Boolean).join(' · ') || 'date/place not recorded'}`);
     elements.subtitle.textContent = summary.join('   /   ') || 'Birth and death details not recorded';
     renderRoster();
-    if (state.mapMode) updateMapLabels(); else renderGraph();
+    if (state.timelineMode) renderTimelineView();
+    else if (state.mapMode) updateMapLabels(); else renderGraph();
     renderDetails();
   }
 
@@ -6406,6 +6528,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
 
   // Inline SVG icons use currentColor, so they render the same in every browser (no emoji or icon fonts).
   const buttonIcons = {
+    backCircle: '<circle cx="12" cy="12" r="10" fill="currentColor" stroke="none"/><path d="m14.5 7.5-6 4.5 6 4.5z" fill="var(--paper)" stroke="none"/>',
     map: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.6 2.4 4 5.6 4 9s-1.4 6.6-4 9c-2.6-2.4-4-5.6-4-9s1.4-6.6 4-9z"/>',
     tree: '<rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/>',
     parentLeft: '<circle cx="6" cy="5" r="3"/><circle cx="12" cy="19" r="3"/><path d="M6 8v4h6v4M12 12h6V8"/><path d="M16 5h4"/>',
@@ -6457,6 +6580,9 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     emigration: '<path d="M2 22h20"/><path d="M6.36 17.4 4 17l-2-4 1.1-.55a2 2 0 0 1 1.8 0l.17.1a2 2 0 0 0 1.8 0L8 12 5 6l.9-.45a2 2 0 0 1 2.09.2l4.02 3a2 2 0 0 0 2.1.2l4.19-2.06a2.41 2.41 0 0 1 1.73-.17L21 7a1.4 1.4 0 0 1 .87 1.99l-.38.76c-.23.46-.6.84-1.07 1.08L7.58 17.2a2 2 0 0 1-1.22.18Z"/>',
     burial: '<path d="M8 5h8l2 4v9l-2 1H8l-2-1V9z"/><path d="M10 5v14"/>',
     occupation: '<rect x="3" y="7" width="18" height="12" rx="2"/><path d="M9 7V5h6v2"/><path d="M3 12h18"/>',
+    membership: '<rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="7.5" cy="10" r="1.8"/><path d="M4.5 16v-.5a3 3 0 0 1 6 0v.5M14 9h5m-5 3h5m-5 3h3"/>',
+    dove: '<path d="M3 19c4 0 6-1 8-4C6 15 3 12 3 7c3 0 5 1 7 3C9 7 10 4 12 2c2 2 3 5 2 8l2-2a3 3 0 0 1 5 2l2 1-3 1c-1 5-6 8-12 8H3l2-3"/><circle cx="18" cy="9.5" r=".5" fill="currentColor" stroke="none"/><path d="m20 13 1 4m0-2 2-1m-2 3-2-1"/>',
+    nameEvent: '<rect x="2" y="7" width="20" height="12" rx="2.5"/><circle cx="6.5" cy="13" r="2"/><path d="M8.5 11v4m3-6v6"/><circle cx="13.5" cy="13" r="2"/><path d="M16.5 2.5c1 0 1.5 .7 1.5 1.5 0-.8 .5-1.5 1.5-1.5M18 4v16m-1.5 1.5c1 0 1.5-.7 1.5-1.5 0 .8 .5 1.5 1.5 1.5"/>',
     military: '<path d="M5 3h14v5H5zM8 3v5m4-5v5m4-5v5M9 8l3 3 3-3"/><path d="m12 11 1.5 3 3.3.5-2.4 2.3.6 3.2-3-1.5L9 20l.6-3.2-2.4-2.3 3.3-.5Z"/>',
     award: '<path d="M7 3h10v5a5 5 0 0 1-10 0ZM7 5H3v2a4 4 0 0 0 4 4m10-6h4v2a4 4 0 0 1-4 4M12 13v5M8 21h8M9 18h6v3H9Z"/>',
     travel: '<path d="M3 14h18l-3 5H7ZM6 14V8h11v6M9 8V5h5v3M10 5V3M9 11h1m3 0h1M2 21c2 1.5 3 1.5 5 0 2 1.5 3 1.5 5 0 2 1.5 3 1.5 5 0 2 1.5 3 1.5 5 0"/>',
@@ -6507,6 +6633,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   }
 
   function setMapMode(on) {
+    if (on && state.timelineMode) setTimelineMode(false);
     const map = on ? getMapInstance() : mapInstance;
     if (on && !map) { showToast('The map component could not be loaded.'); return; }
     if (on) {
@@ -6540,6 +6667,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   }
 
   function setReportsMode(on) {
+    if (on && state.timelineMode) setTimelineMode(false);
     if (on && !state.people.size) return;
     if (on) setTreeWelcomeMode(false);
     if (on) setTreeMaintenanceMode(false);
@@ -6564,6 +6692,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   }
 
   function setMediaLibraryMode(on) {
+    if (on && state.timelineMode) setTimelineMode(false);
     if (on && !state.people.size && !(state.folderMediaFiles && state.folderMediaFiles.size)) return;
     if (on) setTreeWelcomeMode(false);
     if (on) setTreeMaintenanceMode(false);
@@ -6603,6 +6732,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   // views are closed first, which restores the shell, and the shell is also
   // forced visible here so a stale hidden flag can never blank the page again.
   function setTreeMaintenanceMode(on) {
+    if (on && state.timelineMode) setTimelineMode(false);
     if (on && !state.people.size) {
       showToast('Open a GEDCOM first: tree maintenance works on the tree that is open.');
       return;
@@ -6884,6 +7014,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   }
 
   function setPedigreeMode(on) {
+    if (on && state.timelineMode) setTimelineMode(false);
     if (on && !state.people.size) return;
     if (on) setTreeWelcomeMode(false);
     state.pedigreeMode = on;
@@ -6939,7 +7070,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     if (!select) return;
     if (favouritesModeIsOn()) { select.value = 'favourites'; return; }
     if (researchCentreModeIsOn()) { select.value = 'research'; return; }
-    select.value = state.mediaLibraryMode ? 'media' : state.reportsMode ? 'reports' : state.pedigreeMode ? 'pedigree' : state.mapMode ? 'map' : 'tree';
+    select.value = state.timelineMode ? 'timeline' : state.mediaLibraryMode ? 'media' : state.reportsMode ? 'reports' : state.pedigreeMode ? 'pedigree' : state.mapMode ? 'map' : 'tree';
   }
 
   const reportMonthNames = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
@@ -7424,7 +7555,55 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       occupationPanel.append(reportElement('p', 'report-empty', 'No occupations are recorded in this tree.'));
     }
 
-    charts.append(sexPanel, mediaPanel, birthCountryPanel, deathCountryPanel, earliestPanel, birthsPanel, countryPanel, surnamePanel, occupationPanel);
+    const historicalPanel = reportPanel('Historical context (approved links)');
+    try {
+      const trees = historicalLinksRead().trees;
+      const tree = researchJournalTreeKey();
+      const links = Object.prototype.hasOwnProperty.call(trees, tree) ? trees[tree] : {};
+      const events = historicalEventsList();
+      const analysis = historicalEventAnalysis(events, links, state.people);
+      historicalPanel.append(reportElement('p', 'report-note', `${analysis.approvedPeople.toLocaleString()} ${analysis.approvedPeople === 1 ? 'person has' : 'people have'} approved context. Shared links do not establish shared experience or personal impact.`));
+      const citationText = (event) => event.citations.map((citation) => `${citation.sourceId} [checked: ${citation.fields.join(', ') || 'not specified'}]${
+        citation.notes ? `: ${citation.notes}` : ''}${citation.conflicts.length ? `; conflicting evidence: ${citation.conflicts.map((item) =>
+          `${item.field}: ${item.value}${item.notes ? ` (${item.notes})` : ''}`).join(', ')}` : ''}`).join('; ') || 'No citations recorded';
+      const list = reportElement('ul', 'report-runners');
+      for (const { event, count } of analysis.approvedEvents.slice(0, 10)) {
+        list.append(reportElement('li', '', `${event.title}: ${count.toLocaleString()} linked ${count === 1 ? 'person' : 'people'}. Sources: ${citationText(event)}.`));
+      }
+      if (list.children.length) historicalPanel.append(list);
+      else historicalPanel.append(reportElement('p', 'report-empty', 'No approved historical context is linked.'));
+      const familyButton = makeButton('Show shared family context', 'button button-secondary');
+      const familyResults = reportElement('div', 'report-note');
+      familyButton.addEventListener('click', () => {
+        try {
+          const shared = historicalSharedFamilyContext(state.families, links, state.people, events);
+          familyResults.replaceChildren();
+          for (const item of shared.results) {
+            familyResults.append(reportElement('p', '', `Family record ${item.familyId}: ${item.count} people have approved links to ${item.event.title}. Sources: ${citationText(item.event)}.${item.commentary.length ? ` Research commentary: ${item.commentary.join(' ')}` : ''}`));
+          }
+          if (!shared.results.length) familyResults.append(reportElement('p', '', 'No family records have two people with approved links to the same event.'));
+          if (shared.truncated) familyResults.append(reportElement('p', '', 'Showing the first 50 shared family links.'));
+          familyButton.disabled = true;
+        } catch (error) {
+          console.error('Shared family context could not be read.', error);
+          familyResults.replaceChildren(reportElement('p', 'form-error', 'Shared family context could not be read.'));
+        }
+      });
+      historicalPanel.append(familyButton, familyResults);
+    } catch (error) {
+      console.error('Historical report could not be read.', error);
+      historicalPanel.append(reportElement('p', 'form-error', 'Historical context could not be read.'));
+    }
+
+    charts.append(sexPanel, mediaPanel, birthCountryPanel, deathCountryPanel, earliestPanel, birthsPanel, countryPanel, surnamePanel, occupationPanel, historicalPanel);
+    if (typeof familyEventsPanel === 'function') {
+      try {
+        const shared = reportPanel('Family Events');
+        shared.append(familyEventsPanel(true));
+        shared.append(familyEventButton('Open focused Family / Timeline / Research / Ancestor report', () => openFamilyEventReport(state.selectedId)));
+        charts.append(shared);
+      } catch (error) { console.error('Family Event report failed.', error); charts.append(reportElement('p', 'form-error', error.message)); }
+    }
     elements.reportsContent.replaceChildren(cards, charts);
   }
 
@@ -7603,23 +7782,28 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   // Marriage is a family event: it is saved as MARR inside the FAM record that links HUSB and WIFE.
   // Military has no individual-level GEDCOM tag, so it is stored as EVEN with a TYPE.
   const lifeEventTypes = [
-    { key: 'RESI', label: 'Residence', tag: 'RESI', descLabel: 'Address / notes', mode: 'note' },
-    { key: 'MARR', label: 'Marriage', tag: 'MARR', family: true, descLabel: '', mode: 'family' },
+    { key: 'RESI', label: 'Residence', tag: 'RESI', aliases: ['Address'], descLabel: 'Address / notes', mode: 'note' },
+    { key: 'MARR', label: 'Marriage', tag: 'MARR', aliases: ['Marrage'], family: true, descLabel: '', mode: 'family' },
     { key: 'DIV', label: 'Divorce', tag: 'DIV', family: true, descLabel: '', mode: 'family' },
-    { key: 'NATU', label: 'Naturalization', tag: 'NATU', descLabel: 'Notes', mode: 'note' },
+    { key: 'NATU', label: 'Naturalization', tag: 'NATU', aliases: ['NaturalizationCertificate', 'NaturalizationDeclaration', 'NaturalizationPetition'], descLabel: 'Notes', mode: 'note' },
     { key: 'BAPM', label: 'Baptism', tag: 'BAPM', descLabel: 'Church / notes', mode: 'note' },
     { key: 'EDUC', label: 'Education', tag: 'EDUC', descLabel: 'School or qualification', mode: 'value' },
     { key: 'OCCU', label: 'Occupation', tag: 'OCCU', descLabel: 'Occupation', mode: 'value' },
-    { key: 'MILT', label: 'Military', tag: 'EVEN', type: 'Military Service', descLabel: 'Unit / rank / notes', mode: 'value' },
+    { key: 'EMPLOYMENT', label: 'Employment', tag: 'EVEN', type: 'Employment', descLabel: 'Employer / role / details', mode: 'value' },
+    { key: 'NAME', label: 'Name', tag: 'EVEN', type: 'Name', aliases: ['Name Change'], descLabel: 'Name / change details', mode: 'value' },
+    { key: 'MILT', label: 'Military', tag: 'EVEN', type: 'Military Service', aliases: ['MilitaryId', 'Enlistment', 'Internment'], descLabel: 'Unit / rank / notes', mode: 'value' },
     { key: 'MEMBERSHIP', label: 'Membership', tag: 'EVEN', type: 'Membership', descLabel: 'Organisation / membership details', mode: 'value' },
+    { key: 'PROPERTY', label: 'Property', tag: 'EVEN', type: 'Property', aliases: ['Property Audit'], descLabel: 'Property / details', mode: 'value' },
+    { key: 'POLICE', label: 'Police Record/Court Papers', tag: 'EVEN', type: 'Police Record/Court Papers', aliases: ['Police Record'], descLabel: 'Record / court details', mode: 'value' },
     { key: 'RELI', label: 'Religious', tag: 'EVEN', type: 'Religious', descLabel: 'Description / notes', mode: 'value' },
     { key: 'EMIG', label: 'Departure', tag: 'EMIG', type: 'Departure', descLabel: 'Notes', mode: 'note' },
     { key: 'IMMI', label: 'Arrival', tag: 'IMMI', type: 'Arrival', descLabel: 'Notes', mode: 'note' },
-    { key: 'TRAVEL', label: 'Travel', tag: 'EVEN', type: 'Travel', descLabel: 'Details', mode: 'value' },
+    { key: 'TRAVEL', label: 'Travel', tag: 'EVEN', type: 'Travel', aliases: ['Destination', 'Origin'], descLabel: 'Details', mode: 'value' },
+    { key: 'OBIT', label: 'Obituary', tag: 'EVEN', type: 'Obituary', aliases: ['Obituary - The Chemist and Druggist', 'Newspaper Report of death - The Advocate'], titled: true, notes: true, descLabel: 'Description', mode: 'value' },
     { key: 'BURI', label: 'Burial', tag: 'BURI', descLabel: 'Cemetery / notes', mode: 'note' },
     { key: 'CREM', label: 'Cremation', tag: 'CREM', descLabel: 'Cemetery / notes', mode: 'note' },
     { key: 'BIRT', label: 'Birth', tag: 'BIRT', descLabel: 'Notes', mode: 'note' },
-    { key: 'DEAT', label: 'Death', tag: 'DEAT', descLabel: 'Notes', mode: 'note' },
+    { key: 'DEAT', label: 'Death', tag: 'DEAT', aliases: ['CauseOfDeath'], descLabel: 'Notes', mode: 'note' },
     { key: 'ADOP', label: 'Adoption', tag: 'ADOP', descLabel: 'Family / notes', mode: 'note' },
     { key: 'BARM', label: 'Bar Mitzvah', tag: 'BARM', descLabel: 'Synagogue / notes', mode: 'note' },
     { key: 'BASM', label: 'Bas Mitzvah', tag: 'BASM', descLabel: 'Synagogue / notes', mode: 'note' },
@@ -7640,7 +7824,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     // biographyEventLines). The editor shows a multi-line text area for it.
     { key: 'BIO', label: 'Biography', tag: 'EVEN', type: 'Biography', descLabel: 'Biography', mode: 'longtext' },
     // Honours and awards have no standard GEDCOM tag, so they are typed EVENs.
-    { key: 'AWARD', label: 'Award/Certificate/Honour/Medal', tag: 'EVEN', type: 'Award/Certificate/Honour/Medal', descLabel: 'Description', mode: 'value' },
+    { key: 'AWARD', label: 'Award/Certificate/Honour/Medal', tag: 'EVEN', type: 'Award/Certificate/Honour/Medal', aliases: ['Medal', 'Honour'], descLabel: 'Description', mode: 'value' },
     { key: 'OTHER', label: 'Other', tag: 'EVEN', custom: true, descLabel: 'Description / notes', mode: 'value' }
   ];
 
@@ -8082,6 +8266,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'life-event-media-remove';
+      if (dataKey === 'deleteEventMedia') button.classList.add('delete-action');
       button.dataset[dataKey] = String(index);
       button.textContent = icon;
       button.title = label;
@@ -8177,12 +8362,14 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const config = pending.ordinal === null
       ? lifeEventTypes.find((entry) => entry.key === fields.type.value) || lifeEventTypes[0]
       : pending.config;
-    if (config.family) {
-      if (pending.familyId) return '';
+    if (config.family || (pending.individualMarriage && fields.type.value === 'MARR' && fields.spouse.value)) {
       const spouseId = fields.spouse.value;
-      if (!spouseId && !clean(fields.newGiven.value).replaceAll('/', ' ').trim()) return 'Choose a spouse from the list, or enter the new spouse\'s given name.';
+      if (spouseId === '__new__' && !clean(fields.newGiven.value).replaceAll('/', ' ').trim()) return 'Enter the new spouse\'s given name.';
+      if (!spouseId && config.tag !== 'MARR' && !pending.familyId) return 'Choose a spouse from the list, or enter a new spouse.';
+      if (pending.familyId && (config.tag !== 'MARR' || spouseId === pending.originalSpouseId)) return '';
+      if (spouseId && spouseId !== '__new__' && !state.people.has(spouseId)) return 'The selected spouse could not be found.';
       const familyKey = config.tag === 'DIV' ? 'divorce' : 'marriage';
-      const existingFamily = spouseId && [...state.families.values()].find((family) =>
+      const existingFamily = spouseId && spouseId !== '__new__' && [...state.families.values()].find((family) =>
         (family.husbandId === pending.personId && family.wifeId === spouseId) ||
         (family.wifeId === pending.personId && family.husbandId === spouseId));
       if (existingFamily?.[familyKey]) return `A ${config.label.toLocaleLowerCase()} with this person is already recorded. Click it in the Life events list to edit it.`;
@@ -8190,6 +8377,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     }
     if (config.custom && !clean(fields.custom.value)) return 'Enter a name for this event, such as Census or Probate.';
     if (pending.ordinal === null && !clean(fields.date.value) && !clean(fields.place.value) && !clean(fields.desc.value)
+      && !((config.mode === 'longtext' || config.notes) && String(fields.longText?.value || '').trim())
+      && !((config.mode === 'longtext' || config.titled) && clean(fields.titleText?.value || ''))
       && !(config.key === 'TRAVEL' && clean(fields.departure.value))) {
       return config.key === 'TRAVEL' ? 'Enter a date, departure, arrival or details for this event.'
         : 'Enter a date, place or description for this event.';
@@ -8324,7 +8513,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
 
   function syncNewSpouseFields() {
     const fields = lifeEventFields();
-    const isNew = !fields.spouseField.hidden && !fields.spouse.disabled && fields.spouse.value === '';
+    const isNew = !fields.spouseField.hidden && !fields.spouse.disabled && fields.spouse.value === '__new__';
     fields.newGivenField.hidden = !isNew;
     fields.newSurnameField.hidden = !isNew;
   }
@@ -8442,7 +8631,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     // Biography, Award…), or the old custom name when the target is "Other".
     const typeLine = toConfig.custom ? clean(kept.TYPE) : (toConfig.tag === 'EVEN' ? toConfig.type : '');
     if (typeLine) out.push(`2 TYPE ${typeLine}`);
-    if (toConfig.mode === 'longtext' && kept.TITL) out.push(`2 TITL ${kept.TITL}`);
+    if ((toConfig.mode === 'longtext' || toConfig.titled) && kept.TITL) out.push(`2 TITL ${kept.TITL}`);
     if (kept.DATE) out.push(`2 DATE ${kept.DATE}`);
     if (kept.PLAC) out.push(`2 PLAC ${kept.PLAC}`);
     if (toConfig.mode === 'note' && originalDesc) out.push(`2 NOTE ${originalDesc}`);
@@ -8462,6 +8651,177 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     return out;
   }
 
+  function normalizeLifeEventName(value) {
+    return String(value || '').trim().replace(/\s+/g, ' ').replace(/[\u2010-\u2015]/g, '-').toLocaleLowerCase();
+  }
+
+  function planOtherLifeEventMigrations(records, configs = lifeEventTypes, options = {}) {
+    const normalize = normalizeLifeEventName;
+    const targets = new Map();
+    for (const config of configs.filter((entry) => !entry.custom)) {
+      for (const name of [config.label, config.type, config.key, ...(config.aliases || [])].filter(Boolean)) {
+        const key = normalize(name);
+        if (!targets.has(key)) targets.set(key, new Set());
+        targets.get(key).add(config);
+      }
+    }
+    const plan = { changes: [], matched: 0, unmatched: 0, ambiguous: 0, familyReview: 0 };
+    for (const record of records) {
+      if (record.tag !== 'INDI' && !(options.reclassify && record.tag === 'FAM')) continue;
+      const lines = [...record.lines];
+      const conversions = [];
+      for (let start = 1; start < lines.length; start += 1) {
+        const first = parseGedcomField(lines[start]);
+        if (first?.level !== 1 || first.tag !== 'EVEN') continue;
+        const end = lifeEventBlockEnd(lines, start);
+        const typeIndexes = [];
+        for (let index = start + 1; index < end; index += 1) {
+          const field = parseGedcomField(lines[index]);
+          if (field?.level === 2 && field.tag === 'TYPE') typeIndexes.push(index);
+        }
+        if (typeIndexes.length !== 1) {
+          if (typeIndexes.length > 1) plan.ambiguous += 1;
+          else plan.unmatched += 1;
+          start = end - 1;
+          continue;
+        }
+        const typeIndex = typeIndexes[0];
+        const name = parseGedcomField(lines[typeIndex]).value;
+        const current = lifeEventConfigFor({ type: 'EVEN', detail: name });
+        const webAddress = options.reclassify && ['webaddress', 'web address'].includes(normalize(name)) && name !== 'Web Address';
+        if (current?.key !== 'OTHER' && !(options.reclassify && current?.tag !== 'EVEN')) {
+          start = end - 1;
+          continue;
+        }
+        const matches = webAddress ? [lifeEventTypes.find((entry) => entry.custom)] : [...(targets.get(normalize(name)) || [])];
+        const typeContinued = (parseGedcomField(lines[typeIndex + 1] || '')?.level ?? 0) > 2;
+        if (matches.length !== 1 || typeContinued) {
+          if (matches.length > 1 || typeContinued) plan.ambiguous += 1;
+          else plan.unmatched += 1;
+          start = end - 1;
+          continue;
+        }
+        const config = matches[0];
+        const individualMarriageTypo = options.reclassify && config.key === 'MARR' && normalize(name) === 'marrage' && record.tag === 'INDI';
+        const familyMarriage = options.reclassify && record.tag === 'FAM' && config.family
+          && !lines.some((line) => { const field = parseGedcomField(line); return field?.level === 1 && field.tag === config.tag; });
+        if ((config.family && !individualMarriageTypo && !familyMarriage) || (record.tag === 'FAM' && !familyMarriage)) {
+          plan.familyReview += 1;
+          start = end - 1;
+          continue;
+        }
+        const originalBlock = lines.slice(start, end);
+        const block = [...originalBlock];
+        const carryValue = first.value && config.mode !== 'value';
+        if (carryValue && block.slice(1).some((line) => {
+          const field = parseGedcomField(line);
+          return field?.level === 2 && ['CONC', 'CONT'].includes(field.tag);
+        })) {
+          plan.ambiguous += 1;
+          start = end - 1;
+          continue;
+        }
+        if (config.tag === 'EVEN') block[typeIndex - start] = `2 TYPE ${webAddress ? 'Web Address' : config.type}`;
+        else block.splice(typeIndex - start, 1);
+        block[0] = `1 ${config.tag}${!carryValue && first.value ? ` ${first.value}` : ''}`;
+        if (carryValue) block.push(`2 NOTE ${first.value}`);
+        if (options.reclassify && !webAddress && normalize(name) !== normalize(config.type || config.label)) {
+          if (config.titled && !block.some((line) => { const field = parseGedcomField(line); return field?.level === 2 && field.tag === 'TITL'; })) {
+            block.push(`2 TITL ${name}`);
+          } else block.push(`2 NOTE Original event name: ${name}`);
+        }
+        if (options.reclassify && config.key === 'TRAVEL' && normalize(name) === 'origin'
+            && !block.some((line) => parseGedcomField(line)?.tag === '_DEPARTURE')) {
+          const placeIndex = block.findIndex((line) => { const field = parseGedcomField(line); return field?.level === 2 && field.tag === 'PLAC'; });
+          if (placeIndex >= 0) block[placeIndex] = block[placeIndex].replace(/^2\s+PLAC\b/, '2 _DEPARTURE');
+        }
+        lines.splice(start, end - start, ...block);
+        conversions.push({ from: name, to: webAddress ? 'Other: Web Address' : config.label, key: config.key, start, before: originalBlock, after: [...block] });
+        plan.matched += 1;
+        start += block.length - 1;
+      }
+      if (conversions.length) plan.changes.push({
+        record, original: [...record.lines], lines, conversions
+      });
+    }
+    return plan;
+  }
+
+  function applyOtherLifeEventMigrations(plan, records) {
+    const current = new Set(records);
+    for (const change of plan.changes) {
+      if (!current.has(change.record) || change.record.lines.length !== change.original.length
+          || change.record.lines.some((line, index) => line !== change.original[index])) {
+        throw new Error('The GEDCOM changed after the scan. Close this review and scan again.');
+      }
+    }
+    for (const change of plan.changes) change.record.lines = [...change.lines];
+    return plan.matched;
+  }
+
+  function planLifeEventReclassification(records) {
+    return planOtherLifeEventMigrations(records, lifeEventTypes, { reclassify: true });
+  }
+
+  function lifeEventRecordPeople(record) {
+    if (record.tag === 'INDI') return [record.xref];
+    return [...new Set(record.lines.map(parseGedcomField)
+      .filter((field) => field?.level === 1 && ['HUSB', 'WIFE'].includes(field.tag))
+      .map((field) => gedcomPointer(field.value)).filter(Boolean))];
+  }
+
+  function analyzeLifeEventTypes(records, configs = lifeEventTypes) {
+    const nativeTags = new Set(Object.keys(eventNames));
+    const types = new Map();
+    const unknown = new Map();
+    const people = new Set();
+    const result = { totalEvents: 0, individualEvents: 0, familyEvents: 0, otherEvents: 0 };
+    const resolve = (tag, detail) => tag === 'EVEN'
+      ? configs.find((config) => config.type && normalizeLifeEventName(config.type) === normalizeLifeEventName(detail)) || configs.find((config) => config.custom)
+      : configs.find((config) => config.tag === tag && tag !== 'EVEN') || { key: tag, label: eventNames[tag] || tag };
+    const suggestions = new Map();
+    for (const config of configs.filter((entry) => !entry.custom)) {
+      for (const label of [config.label, config.key, config.type, ...(config.aliases || [])].filter(Boolean)) {
+        const key = normalizeLifeEventName(label);
+        if (!suggestions.has(key)) suggestions.set(key, new Set());
+        suggestions.get(key).add(config.label);
+      }
+    }
+    for (const record of records) {
+      if (!['INDI', 'FAM'].includes(record.tag)) continue;
+      const owners = lifeEventRecordPeople(record);
+      for (let start = 1; start < record.lines.length; start += 1) {
+        const first = parseGedcomField(record.lines[start]);
+        if (first?.level !== 1 || !nativeTags.has(first.tag)) continue;
+        const end = lifeEventBlockEnd(record.lines, start);
+        const fields = record.lines.slice(start + 1, end).map(parseGedcomField).filter((field) => field?.level === 2 && field.tag === 'TYPE');
+        const detail = fields.length === 1 ? fields[0].value : '';
+        const config = resolve(first.tag, detail);
+        result.totalEvents += 1;
+        result[record.tag === 'INDI' ? 'individualEvents' : 'familyEvents'] += 1;
+        types.set(config.label, (types.get(config.label) || 0) + 1);
+        if (config.custom) {
+          result.otherEvents += 1;
+          owners.forEach((id) => people.add(id));
+          const name = fields.length > 1 ? '(multiple TYPE fields)' : detail || '(no TYPE given)';
+          if (!unknown.has(name)) unknown.set(name, { name, count: 0, people: new Set() });
+          const group = unknown.get(name);
+          group.count += 1;
+          owners.forEach((id) => group.people.add(id));
+        }
+        start = end - 1;
+      }
+    }
+    return { ...result, otherPeople: people.size,
+      eventsByType: [...types].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+      unknown: [...unknown.values()].map((group) => {
+        const matches = [...(suggestions.get(normalizeLifeEventName(group.name)) || [])];
+        return { name: group.name, count: group.count, people: group.people.size,
+          suggested: ['webaddress', 'web address'].includes(normalizeLifeEventName(group.name)) ? 'Other: Web Address'
+            : matches.length === 1 ? matches[0] : 'Keep as Other / manual review' };
+      }).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)) };
+  }
+
   function applyLifeEventConfig(config) {
     const fields = lifeEventFields();
     const longText = config.mode === 'longtext';
@@ -8469,10 +8829,12 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     // A long-text event (Biography) uses a multi-line area and an optional title,
     // and keeps place/date available for the dates a life story spans.
     fields.descField.hidden = Boolean(config.family) || longText;
-    if (fields.longTextField) fields.longTextField.hidden = !longText;
-    if (fields.titleField) fields.titleField.hidden = !longText;
+    if (fields.longTextField) fields.longTextField.hidden = !(longText || config.notes);
+    if (fields.longTextLabel) fields.longTextLabel.textContent = config.notes ? 'Notes' : 'Biography';
+    if (fields.titleField) fields.titleField.hidden = !(longText || config.titled);
+    if (fields.titleLabel) fields.titleLabel.textContent = config.titled ? 'Event name (optional)' : 'Title';
     fields.customField.hidden = !config.custom;
-    fields.spouseField.hidden = !config.family;
+    fields.spouseField.hidden = !config.family && !(state.pendingLifeEvent?.individualMarriage && config.tag === 'MARR');
     fields.marriageTypeField.hidden = config.tag !== 'MARR';
     fields.religionField.hidden = config.key !== 'RELI';
     fields.departureField.hidden = config.key !== 'TRAVEL';
@@ -8484,13 +8846,17 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
   // Spouse list for a new family event. People the person is already married to
   // (an existing spouse family) are listed first so their marriage can be dated
   // on the family that already links them, instead of creating a second family.
-  function populateSpouseOptions(person) {
+  function populateSpouseOptions(person, allowNew = true) {
     const fields = lifeEventFields();
     fields.spouse.replaceChildren();
+    const unknown = document.createElement('option');
+    unknown.value = '';
+    unknown.textContent = 'Unknown / not recorded';
+    fields.spouse.append(unknown);
     const create = document.createElement('option');
-    create.value = '';
+    create.value = '__new__';
     create.textContent = '＋ New person…';
-    fields.spouse.append(create);
+    if (allowNew) fields.spouse.append(create);
     const existingSpouses = existingSpousesOf(person.id);
     const existingIds = new Set(existingSpouses.map((entry) => entry.id));
     if (existingSpouses.length) {
@@ -8552,6 +8918,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       personId: person.id, ordinal: editing ? event.ordinal : null, familyId: event?.familyId || null, original: null,
       existingMedia: editing ? [...(event.mediaPaths || [])] : [], newMedia: [], linkedMedia: [], typeChangeConfirmed: false,
       notable: Boolean(editing && event.notable),
+      individualMarriage: Boolean(editing && !event.familyId && event.type === 'MARR'),
       // The type the event had when the editor opened. It must be kept separately
       // from `config`, which the selector overwrites on every change: the type
       // change is detected by comparing the selection with this original.
@@ -8606,8 +8973,8 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         date: event.date, place: event.place, departure: event.departure || '',
         desc: config.mode === 'value' ? event.value : event.notes.join(' '),
         // A long-text event keeps its story separately from the one-line note.
-        longText: longText ? event.notes.join('\n') : '',
-        title: longText ? event.title || '' : '',
+        longText: longText || config.notes ? event.notes.join('\n') : '',
+        title: longText || config.titled ? event.title || '' : '',
         custom: config.custom ? event.detail : '',
         marriageType: config.tag === 'MARR' ? event.detail : '',
         religion: event.religion || '',
@@ -8617,19 +8984,23 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       fields.date.value = original.date;
       fields.place.value = original.place;
       fields.desc.value = longText ? '' : original.desc;
-      if (longText) {
+      if (longText || config.notes || config.titled) {
         if (fields.longText) fields.longText.value = original.longText;
         if (fields.titleText) fields.titleText.value = original.title;
       }
       fields.custom.value = original.custom;
       fields.marriageType.value = original.marriageType;
       if (config.family) {
-        fields.spouse.replaceChildren();
-        const spouseOption = document.createElement('option');
-        spouseOption.value = event.spouseId || '';
-        spouseOption.textContent = event.spouseId ? personName(event.spouseId) : 'Spouse not identified';
-        fields.spouse.append(spouseOption);
-        fields.spouse.disabled = true;
+        populateSpouseOptions(person, false);
+        if (event.spouseId && !state.people.has(event.spouseId)) {
+          fields.spouse.add(new Option('Recorded spouse unavailable', event.spouseId));
+        }
+        fields.spouse.value = event.spouseId || '';
+        state.pendingLifeEvent.originalSpouseId = event.spouseId || '';
+        fields.spouse.disabled = config.tag !== 'MARR';
+      } else if (state.pendingLifeEvent.individualMarriage) {
+        populateSpouseOptions(person, false);
+        state.pendingLifeEvent.originalSpouseId = '';
       }
       applyLifeEventConfig(config);
     } else {
@@ -8679,11 +9050,42 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       return [...lines, ...citations.lines, ...eventMediaLines(mediaNames)];
     };
 
-    if (pending.familyId) {
-      const familyRecord = findRecord('FAM', pending.familyId);
+    if (pending.familyId || pending.individualMarriage) {
+      const familyRecord = pending.familyId ? findRecord('FAM', pending.familyId) : findRecord('INDI', pending.personId);
       const lines = familyRecord ? [...familyRecord.lines] : [];
-      const start = gedcomLineIndexOf(lines, tag);
+      const start = pending.familyId ? gedcomLineIndexOf(lines, tag) : findLifeEventStart(lines, pending.ordinal);
       if (start < 0) return showError(`This ${noun} could not be found in the GEDCOM.`);
+      const spouseId = fields.spouse.value;
+      const moving = !deleteEvent && tag === 'MARR' && spouseId !== pending.originalSpouseId;
+      let destination = null;
+      let selectedRecord = null;
+      let spouseRecord = null;
+      let familyId = '';
+      let selectedRole = '';
+      if (moving) {
+        const selected = state.people.get(pending.personId);
+        selectedRecord = findRecord('INDI', pending.personId);
+        if (!selected || !selectedRecord) return showError('This person record could not be found in the current GEDCOM.');
+        if (spouseId) {
+          const spouse = state.people.get(spouseId);
+          spouseRecord = findRecord('INDI', spouseId);
+          if (!spouse || !spouseRecord || spouseId === selected.id) return showError('The selected spouse record could not be found.');
+          const family = [...state.families.values()].find((item) =>
+            (item.husbandId === selected.id && item.wifeId === spouseId) ||
+            (item.wifeId === selected.id && item.husbandId === spouseId));
+          if (family?.marriage) return showError('A marriage with this person is already recorded. Click it in the Life events list to edit it.');
+          if (family) {
+            destination = findRecord('FAM', family.id);
+            if (!destination) return showError('The existing family record could not be found.');
+            familyId = family.id;
+          }
+        }
+        if (!destination) {
+          familyId = nextGedcomXref('F', 'FAM');
+          const spouseSex = spouseId ? state.people.get(spouseId).sex : '';
+          selectedRole = selected.sex === 'F' ? 'WIFE' : selected.sex === 'M' ? 'HUSB' : spouseSex === 'M' ? 'WIFE' : 'HUSB';
+        }
+      }
       if (deleteEvent) {
         lines.splice(start, lifeEventBlockEnd(lines, start) - start);
       } else {
@@ -8692,9 +9094,33 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         if (place !== original.place) setLifeEventSubfield(lines, start, 'PLAC', place);
         if (citations.changed) replaceEventCitations(lines, start, citations.lines);
         if (marriageType !== original.marriageType) setLifeEventSubfield(lines, start, 'TYPE', marriageType);
+        if (pending.individualMarriage) {
+          const description = clean(fields.desc.value);
+          if (description !== original.desc) setLifeEventNote(lines, start, description);
+          const notable = lifeEventNotableOn();
+          if (notable !== Boolean(original.notable)) setLifeEventSubfield(lines, start, '_NOTABLE', notable ? 'Y' : '');
+        }
         lines.splice(lifeEventBlockEnd(lines, start), 0, ...eventMediaLines(mediaNames));
       }
-      familyRecord.lines = lines;
+      if (moving) {
+        const block = lines.splice(start, lifeEventBlockEnd(lines, start) - start);
+        if (destination) {
+          destination.lines = [...destination.lines, ...block];
+        } else {
+          addRecordBeforeTrailer({ xref: familyId, tag: 'FAM',
+            lines: [`0 @${familyId}@ FAM`, `1 ${selectedRole} @${pending.personId}@`,
+              ...(spouseId ? [`1 ${selectedRole === 'HUSB' ? 'WIFE' : 'HUSB'} @${spouseId}@`] : []), ...block] });
+        }
+        familyRecord.lines = lines;
+        for (const record of [selectedRecord, spouseRecord].filter(Boolean)) {
+          const linked = record.lines.some((line) => {
+            const entry = parseGedcomField(line);
+            return entry?.level === 1 && entry.tag === 'FAMS' && splitXref(entry.value) === familyId;
+          });
+          if (!linked) record.lines = [...record.lines, `1 FAMS @${familyId}@`];
+        }
+      }
+      if (!moving) familyRecord.lines = lines;
     } else {
       const selected = state.people.get(pending.personId);
       const selectedRecord = findRecord('INDI', pending.personId);
@@ -8702,7 +9128,11 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       let spouseId = fields.spouse.value;
       const newGiven = clean(fields.newGiven.value).replaceAll('/', ' ').trim();
       const newSurname = clean(fields.newSurname.value).replaceAll('/', ' ').trim();
-      if (!spouseId && !newGiven) return showError('Choose a spouse from the list, or enter the new spouse\'s given name.');
+      const creatingSpouse = spouseId === '__new__';
+      if (creatingSpouse && !newGiven) return showError('Enter the new spouse\'s given name.');
+      if (!spouseId && tag !== 'MARR') return showError('Choose a spouse from the list, or enter a new spouse.');
+      if (creatingSpouse) spouseId = '';
+      if (spouseId && !state.people.has(spouseId)) return showError('The selected spouse could not be found.');
       const spouseSex = spouseId ? state.people.get(spouseId)?.sex : '';
       const selectedRole = selected.sex === 'F' ? 'WIFE' : selected.sex === 'M' ? 'HUSB' : spouseSex === 'M' ? 'WIFE' : 'HUSB';
 
@@ -8731,7 +9161,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
           showToast(`${config.label} recorded on the family that already links ${selected.name} and ${personName(spouseId)}.${mediaLinkedText(mediaNames)}${sourcesChangedText(citations)}`);
           return true;
         }
-      } else {
+      } else if (creatingSpouse) {
         spouseId = nextGedcomXref('I', 'INDI');
         addRecordBeforeTrailer({
           xref: spouseId, tag: 'INDI',
@@ -8740,15 +9170,16 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         // New people get their media subfolder immediately as well.
         await ensurePersonMediaFolders();
       }
-      const spouseRecord = findRecord('INDI', spouseId);
-      if (!spouseRecord) return showError('The spouse record could not be found.');
+      const spouseRecord = spouseId ? findRecord('INDI', spouseId) : null;
+      if (spouseId && !spouseRecord) return showError('The spouse record could not be found.');
       const familyId = nextGedcomXref('F', 'FAM');
       addRecordBeforeTrailer({
         xref: familyId, tag: 'FAM',
-        lines: [`0 @${familyId}@ FAM`, `1 HUSB @${selectedRole === 'HUSB' ? pending.personId : spouseId}@`, `1 WIFE @${selectedRole === 'WIFE' ? pending.personId : spouseId}@`, ...marriageLines()]
+        lines: [`0 @${familyId}@ FAM`, `1 ${selectedRole} @${pending.personId}@`,
+          ...(spouseId ? [`1 ${selectedRole === 'HUSB' ? 'WIFE' : 'HUSB'} @${spouseId}@`] : []), ...marriageLines()]
       });
       selectedRecord.lines = [...selectedRecord.lines, `1 FAMS @${familyId}@`];
-      spouseRecord.lines = [...spouseRecord.lines, `1 FAMS @${familyId}@`];
+      if (spouseRecord) spouseRecord.lines = [...spouseRecord.lines, `1 FAMS @${familyId}@`];
     }
     commitNewSources(citations.newSources);
     refreshAfterGedcomMutation(pending.personId);
@@ -8889,12 +9320,15 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
     const citations = deleteEvent ? { lines: [], newSources: [], changed: false } : collectLifeEventCitations();
     if (citations.error) return showError(citations.error);
     if (config.family && !typeChange) return await saveMarriage(deleteEvent, config, mediaNames, citations);
+    if (!deleteEvent && !typeChange && pending.individualMarriage && config.tag === 'MARR' && fields.spouse.value) {
+      return await saveMarriage(false, config, mediaNames, citations);
+    }
     const date = clean(fields.date.value);
     const place = clean(fields.place.value);
     const longText = config.mode === 'longtext';
     // A biography keeps its line breaks; everything else is folded to one line.
-    const longValue = longText ? String(fields.longText?.value || '').replace(/\r\n?/g, '\n').trim() : '';
-    const titleValue = longText ? clean(fields.titleText?.value || '') : '';
+    const longValue = longText || config.notes ? String(fields.longText?.value || '').replace(/\r\n?/g, '\n').trim() : '';
+    const titleValue = longText || config.titled ? clean(fields.titleText?.value || '') : '';
     const description = longText ? '' : clean(fields.desc.value);
     const customType = clean(fields.custom.value);
     const religion = config.key === 'RELI' ? clean(fields.religion.value) : '';
@@ -8908,7 +9342,7 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       lines.splice(start, lifeEventBlockEnd(lines, start) - start);
     } else if (pending.ordinal === null) {
       if (config.custom && !customType) return showError('Enter a name for this event, such as Census or Probate.');
-      if (!date && !place && !description && !longValue && !religion && !departure) {
+      if (!date && !place && !description && !longValue && !titleValue && !religion && !departure) {
         return showError(config.key === 'RELI' ? 'Select a religion or enter a date, place or description for this event.'
           : config.key === 'TRAVEL' ? 'Enter a date, departure, arrival or details for this event.'
           : 'Enter a date, place or description for this event.');
@@ -8918,13 +9352,13 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       const typeText = config.custom ? customType : config.tag === 'EVEN' ? config.type : '';
       if (typeText) eventLines.push(`2 TYPE ${typeText}`);
       if (religion) eventLines.push(`2 RELI ${religion}`);
-      if (longText && titleValue) eventLines.push(`2 TITL ${titleValue}`);
+      if (titleValue) eventLines.push(`2 TITL ${titleValue}`);
       if (date) eventLines.push(`2 DATE ${date}`);
       if (place) eventLines.push(`2 PLAC ${place}`);
       if (departure) eventLines.push(`2 _DEPARTURE ${departure}`);
       if (notable) eventLines.push('2 _NOTABLE Y');
       if (config.mode === 'note' && description) eventLines.push(`2 NOTE ${description}`);
-      if (longText && longValue) eventLines.push(...longTextNoteLines(longValue));
+      if ((longText || config.notes) && longValue) eventLines.push(...longTextNoteLines(longValue));
       lines.push(...eventLines, ...citations.lines, ...eventMediaLines(mediaNames));
     } else {
       if (config.custom && !customType && config.key !== 'OTHER') return showError('Enter a name for this event, such as Census or Probate.');
@@ -8957,8 +9391,10 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
         if (newType.mode === 'value' && description !== original.desc) {
           lines[newStart] = `1 ${parseGedcomField(lines[newStart]).tag}${description ? ` ${description}` : ''}`;
         }
-        if (longText) {
+        if (longText || config.titled) {
           if (titleValue !== original.title) setLifeEventSubfield(lines, newStart, 'TITL', titleValue);
+        }
+        if (longText || config.notes) {
           if (longValue !== original.longText) setLifeEventLongNote(lines, newStart, longValue);
         }
         personRecord.lines = lines;
@@ -8982,8 +9418,10 @@ window.KINSHIP_ATTACHMENT_TYPES = KINSHIP_ATTACHMENT_TYPES;
       if (config.key === 'TRAVEL' && departure !== original.departure) setLifeEventSubfield(lines, start, '_DEPARTURE', departure);
     if (notable !== Boolean(original.notable)) setLifeEventSubfield(lines, start, '_NOTABLE', notable ? 'Y' : '');
       if (config.mode === 'note' && description !== original.desc) setLifeEventNote(lines, start, description);
-      if (longText) {
+      if (longText || config.titled) {
         if (titleValue !== original.title) setLifeEventSubfield(lines, start, 'TITL', titleValue);
+      }
+      if (longText || config.notes) {
         if (longValue !== original.longText) setLifeEventLongNote(lines, start, longValue);
       }
       lines.splice(lifeEventBlockEnd(lines, start), 0, ...eventMediaLines(mediaNames));
@@ -10840,16 +11278,9 @@ function stripGedcomMediaLines(lines) {
   function existingRelativeCandidates(query) {
     const words = normalizeDirectoryName(query).split(/\s+/).filter(Boolean);
     const matches = (person) => words.every((word) => normalizeDirectoryName(person.name).includes(word));
-    // When adding a parent, the selected person's recorded partners come first:
-    // they are the likely other parent, so they top the suggestion list.
-    const partnerIds = elements.relativeType.value === 'PARENT'
-      ? partnersOf(state.selectedId).map((partner) => partner.id) : [];
-    const partners = [...state.people.values()].filter((person) => partnerIds.includes(person.id)
-      && person.id !== state.selectedId && matches(person));
-    const others = [...state.people.values()].filter((person) => !partnerIds.includes(person.id)
-      && person.id !== state.selectedId && matches(person));
+    const people = [...state.people.values()].filter((person) => person.id !== state.selectedId && matches(person));
     const byName = (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
-    return [...partners.sort(byName), ...others.sort(byName)];
+    return people.sort(byName);
   }
 
   function syncExistingRelativeChoices() {
@@ -10864,17 +11295,50 @@ function stripGedcomMediaLines(lines) {
     for (const person of people.slice(0, 100)) {
       const option = document.createElement('option');
       option.value = person.id;
-      const isPartner = elements.relativeType.value === 'PARENT'
-        && partnersOf(state.selectedId).some((partner) => partner.id === person.id);
-      option.textContent = isPartner ? `${person.name} · ${lifespan(person)} — spouse of this person` : `${person.name} · ${lifespan(person)}`;
+      option.textContent = `${person.name} · ${lifespan(person)}`;
       select.append(option);
     }
     select.value = [...select.options].some((option) => option.value === selectedId) ? selectedId : '';
     document.querySelector('#relativeSearchCount').textContent = `${Math.min(100, people.length)} of ${people.length} matches. Refine the search if needed.`;
+    syncRelativeSpouseChoices();
+  }
+
+  function syncRelativeSpouseChoices() {
+    const relation = elements.relativeType.value;
+    const visible = relation === 'CHILD'
+      || (relation === 'PARENT' && document.querySelector('#relativeMode').value === 'EXISTING');
+    const personId = relation === 'CHILD' ? state.selectedId
+      : visible ? document.querySelector('#relativeExistingPerson').value : '';
+    const select = document.querySelector('#relativeSpouse');
+    const context = `${relation}:${personId}`;
+    const sameContext = select.dataset.context === context;
+    const selectedId = select.value;
+    document.querySelector('#relativeSpouseField').hidden = !visible;
+    select.disabled = !visible;
+    select.replaceChildren();
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'None - record this parent only';
+    select.append(placeholder);
+    const partnerIds = visible && state.people.has(personId)
+      ? [...new Set(partnersOf(personId).map((partner) => partner.id))]
+        .filter((id) => id !== personId && id !== state.selectedId && state.people.has(id)) : [];
+    for (const id of partnerIds) {
+      const person = state.people.get(id);
+      const option = document.createElement('option');
+      option.value = id;
+      option.textContent = `${person.name} · ${lifespan(person)}`;
+      select.append(option);
+    }
+    select.value = sameContext && partnerIds.includes(selectedId) ? selectedId
+      : !sameContext && relation === 'CHILD' && partnerIds.length === 1 ? partnerIds[0] : '';
+    select.dataset.context = context;
+    select.dataset.selected = String(Boolean(select.value));
   }
 
   function openRelativeEditor(relation = 'PARENT', parentRole = '', parentFamilyId = '') {
     elements.addRelativeForm.reset();
+    delete document.querySelector('#relativeSpouse').dataset.context;
     elements.relativeType.value = relation;
     if (parentRole) elements.relativeParentRole.value = parentRole;
     document.querySelector('#relativeFamily').value = '';
@@ -10889,9 +11353,6 @@ function stripGedcomMediaLines(lines) {
     document.querySelector('#relativeModeField').hidden = !supportsExisting;
     const existing = supportsExisting && document.querySelector('#relativeMode').value === 'EXISTING';
     document.querySelector('#relativeExistingFields').hidden = !existing;
-    // The other-parent field is shown for PARENT and CHILD; it must stay
-    // enabled in the create-new-person flow too, where `existing` is false.
-    document.querySelector('#relativeSpouse').disabled = !['PARENT', 'CHILD'].includes(elements.relativeType.value);
     for (const id of ['relativeGivenName', 'relativeSurname', 'relativeSex', 'relativeBirthDate',
       'relativeBirthPlace', 'relativeDeathDate', 'relativeDeathPlace']) {
       const field = document.getElementById(id).closest('label');
@@ -10903,40 +11364,7 @@ function stripGedcomMediaLines(lines) {
     document.querySelector('#relativeDuplicateConfirmationLabel').hidden = true;
     document.querySelector('#relativeError').hidden = true;
     document.querySelector('#relativeFamilyField').hidden = elements.relativeType.value !== 'PARENT';
-    // The other-parent field shows whenever a parent is being added: the
-    // candidates come from the existing parent of the chosen family (its
-    // spouse), falling back to the selected person's own partners.
-    document.querySelector('#relativeSpouseField').hidden = !['PARENT', 'CHILD'].includes(elements.relativeType.value);
-    const spouseSelect = document.querySelector('#relativeSpouse');
-    const selectedSpouseId = spouseSelect.value;
-    spouseSelect.replaceChildren();
-    const spousePlaceholder = document.createElement('option');
-    spousePlaceholder.value = '';
-    spousePlaceholder.textContent = 'None - record this parent only';
-    spouseSelect.append(spousePlaceholder);
-    // Partners of the selected person…
-    const spouseCandidates = new Map(partnersOf(state.selectedId).map((partner) => [partner.id, 'spouse of this person']));
-    // …plus the spouse of the existing parent in each vacant-role family, which
-    // is who the new parent would be joining.
     const role = elements.relativeParentRole.value;
-    for (const family of [...state.families.values()].filter((entry) => entry.childIds.includes(state.selectedId))) {
-      const existingParentId = role === 'HUSB' ? family.wifeId : family.husbandId;
-      if (existingParentId && state.people.has(existingParentId)) {
-        for (const partner of partnersOf(existingParentId)) {
-          if (partner.id !== state.selectedId) spouseCandidates.set(partner.id, `spouse of ${state.people.get(existingParentId)?.name || 'the other parent'}`);
-        }
-      }
-    }
-    for (const [partnerId, relationNote] of spouseCandidates) {
-      const person = state.people.get(partnerId);
-      if (!person) continue;
-      const option = document.createElement('option');
-      option.value = partnerId;
-      option.textContent = `${person.name} · ${lifespan(person)} — ${relationNote}`;
-      spouseSelect.append(option);
-    }
-    spouseSelect.value = [...spouseSelect.options].some((option) => option.value === selectedSpouseId)
-      ? selectedSpouseId : '';
     const familySelect = document.querySelector('#relativeFamily');
     const selectedFamilyId = familySelect.value;
     familySelect.replaceChildren();
@@ -10959,6 +11387,7 @@ function stripGedcomMediaLines(lines) {
       familySelect.value = '';
     }
     if (existing) syncExistingRelativeChoices();
+    else syncRelativeSpouseChoices();
   }
 
   function linkExistingRelative(personId, relation, parentRole, parentFamilyId, spouseId = '') {
@@ -11044,12 +11473,7 @@ function stripGedcomMediaLines(lines) {
       && document.querySelector('#relativeMode').value === 'EXISTING') {
       const errorBox = document.querySelector('#relativeError');
       try {
-        // If the user picked someone only in the other-parent dropdown, treat
-        // that person as the one being added (the common "add my father's
-        // wife as my mother" flow).
-        let chosenId = document.querySelector('#relativeExistingPerson').value;
-        const spouseChoice = cleanGedcomValue(document.querySelector('#relativeSpouse').value);
-        if (!chosenId && spouseChoice && state.people.has(spouseChoice)) chosenId = spouseChoice;
+        const chosenId = document.querySelector('#relativeExistingPerson').value;
         const personId = linkExistingRelative(chosenId,
           elements.relativeType.value, elements.relativeParentRole.value, document.querySelector('#relativeFamily').value,
           cleanGedcomValue(document.querySelector('#relativeSpouse').value));
@@ -11130,14 +11554,6 @@ function stripGedcomMediaLines(lines) {
         addFamilyRecord = false;
       } else {
         familyLines.push(`1 ${parentRole} @${personId}@`, `1 CHIL @${selected.id}@`);
-        // Optional spouse picked as the other parent of this separate family.
-        const spouseId = cleanGedcomValue(document.querySelector('#relativeSpouse').value);
-        if (state.people.has(spouseId) && spouseId !== personId && spouseId !== selected.id) {
-          const spouseRole = parentRole === 'HUSB' ? 'WIFE' : 'HUSB';
-          familyLines.push(`1 ${spouseRole} @${spouseId}@`);
-          const spouseRecord = state.gedcomRecords.find((record) => record.tag === 'INDI' && record.xref === spouseId);
-          if (spouseRecord) spouseRecord.lines.push(`1 FAMS @${familyId}@`);
-        }
         newPersonLines.push(`1 FAMS @${familyId}@`);
         selectedRecord.lines.push(`1 FAMC @${familyId}@`);
       }
@@ -11827,7 +12243,7 @@ function stripGedcomMediaLines(lines) {
         <li>Move the downloaded <code>.ged</code> file to where you want to keep it.</li>
         <li>Next to it, create a folder named the same, with <code>_Media</code> added (for example <code>Family Tree_Media</code>).</li>
         <li>Copy photos and PDFs into that folder yourself.</li>
-        <li>Use <em>Select Media Folder</em> in the top bar to view them. Uploading from the app needs folder access.</li>
+        <li>Use <em>Settings &gt; Administration &gt; Change Media Folder</em> to view them. Uploading from the app needs folder access.</li>
       </ol>`;
     notice.hidden = false;
   }
@@ -11919,6 +12335,7 @@ function stripGedcomMediaLines(lines) {
     elements.mediaLibraryButton.disabled = true;
     const viewSwitch = document.querySelector('#viewSwitch');
     if (viewSwitch) { viewSwitch.disabled = true; viewSwitch.value = 'tree'; }
+    document.querySelector('#viewMenuButton').disabled = true;
     document.querySelector('#mediaLibraryMenuButton').disabled = true;
     document.querySelector('#treeMaintenanceMenuButton').disabled = true;
     releaseMediaUrls(); state.mediaIndex = null; state.mediaFolderPicked = false;
@@ -11971,18 +12388,23 @@ function stripGedcomMediaLines(lines) {
   }
   document.querySelector('#viewSwitch').addEventListener('change', (event) => {
     const mode = event.target.value;
+    if (mode === 'timeline') { setTimelineMode(true); return; }
+    const leavingTimeline = state.timelineMode;
+    if (mode !== 'timeline' && state.timelineMode) setTimelineMode(false);
     setTreeWelcomeMode(false);
     // Leaving the Favourites page is what restores the app shell, so it comes
     // first whatever the chosen view is. The Research Centre owns the shell the
     // same way, so it stands down too.
     if (favouritesModeIsOn()) setFavouritesMode(false);
     if (researchCentreModeIsOn()) setResearchCentreMode(false);
+    if (state.treeMaintenanceMode) setTreeMaintenanceMode(false);
     setAdministrationMode(false);
     if (mode === 'tree') {
       if (state.pedigreeMode) setPedigreeMode(false);
       if (state.mediaLibraryMode) setMediaLibraryMode(false);
       if (state.reportsMode) setReportsMode(false);
       if (state.mapMode) setMapMode(false);
+      if (leavingTimeline) render();
     } else if (mode === 'map') {
       if (state.pedigreeMode) setPedigreeMode(false);
       if (state.mediaLibraryMode) setMediaLibraryMode(false);
@@ -12518,6 +12940,11 @@ function stripGedcomMediaLines(lines) {
       printSection('person');
       return;
     }
+    const biographyButton = event.target.closest('button[data-biography-builder]');
+    if (biographyButton) {
+      openBiographyBuilder(biographyButton.dataset.biographyBuilder);
+      return;
+    }
     if (event.target.closest('button[data-save-gedcom]')) {
       saveGedcomFile({ interactive: true });
       return;
@@ -12619,13 +13046,12 @@ function stripGedcomMediaLines(lines) {
   elements.primaryHomeButton.addEventListener('click', () => {
     showPrimaryPersonRelationshipMap();
   });
-  // The brand mark / heading in the top-left navigates back to the welcome
-  // screen: no person selected, showing the tree welcome (or start screen when
-  // no tree is open).
-  document.querySelector('.brand').addEventListener('click', (event) => {
+  function navigateToWelcome(event) {
     event.preventDefault();
     if (state.fileName) showTreeWelcome();
-  });
+  }
+  document.querySelector('.brand').addEventListener('click', navigateToWelcome);
+  document.querySelector('#welcomeHomeButton').addEventListener('click', navigateToWelcome);
   elements.addGedcomField.addEventListener('click', () => appendGedcomFieldRow());
   elements.personFieldsEditor.addEventListener('click', (event) => {
     const removeButton = event.target.closest('.gedcom-field-remove');
@@ -12914,6 +13340,8 @@ function stripGedcomMediaLines(lines) {
   document.querySelector('#relativeMode').addEventListener('change', syncRelativeEntryMode);
   elements.relativeParentRole.addEventListener('change', syncRelativeEntryMode);
   document.querySelector('#relativeFamily').addEventListener('change', syncRelativeEntryMode);
+  document.querySelector('#relativeExistingPerson').addEventListener('change', syncRelativeSpouseChoices);
+  document.querySelector('#relativeSpouse').addEventListener('change', syncRelativeSpouseChoices);
   document.querySelector('#relativeSearch').addEventListener('input', syncExistingRelativeChoices);
   document.querySelector('#relationshipForm').addEventListener('submit', (event) => {
     event.preventDefault();
@@ -13424,7 +13852,8 @@ function stripGedcomMediaLines(lines) {
 
   const topMenus = [
     { menu: document.querySelector('#settingsMenu'), panel: document.querySelector('#settingsPanel'), button: document.querySelector('#settingsButton') },
-    { menu: document.querySelector('#helpMenu'), panel: document.querySelector('#helpPanel'), button: document.querySelector('#helpButton') }
+    { menu: document.querySelector('#helpMenu'), panel: document.querySelector('#helpPanel'), button: document.querySelector('#helpButton') },
+    { menu: document.querySelector('#viewMenu'), panel: document.querySelector('#viewPanel'), button: document.querySelector('#viewMenuButton') }
   ];
   function setMenuOpen(target, open) {
     for (const item of topMenus) {
@@ -13516,12 +13945,25 @@ function stripGedcomMediaLines(lines) {
     window.setTimeout(showExitScreen, 250);
   }
   for (const item of topMenus) {
-    item.button.addEventListener('click', () => setMenuOpen(item, item.panel.hidden));
+    item.button.addEventListener('click', () => {
+      const opening = item.panel.hidden;
+      setMenuOpen(item, opening);
+      if (opening && item.menu.id === 'viewMenu') item.panel.querySelector('[data-view]').focus();
+    });
     // Any click inside the panel closes it, except interactions with the
     // submenus (their toggles and items), which manage their own opening state,
     // and with a select control such as Select Map Provider: opening a dropdown
     // is not a command, and closing the menu would take the dropdown with it.
     item.panel.addEventListener('click', (event) => {
+      const view = event.target.closest('[data-view]');
+      if (view && item.menu.id === 'viewMenu') {
+        const select = document.querySelector('#viewSwitch');
+        select.value = view.dataset.view;
+        setMenuOpen(item, false);
+        item.button.focus();
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return;
+      }
       if (event.target.closest('#themeSubmenu')) return;
       if (event.target.closest('select, .menu-select-item')) return;
       window.setTimeout(() => setMenuOpen(item, false), 0);
@@ -13533,6 +13975,21 @@ function stripGedcomMediaLines(lines) {
   document.addEventListener('keydown', (event) => {
     const open = topMenus.find((item) => !item.panel.hidden);
     if (event.key === 'Escape' && open) { setMenuOpen(open, false); open.button.focus(); }
+  });
+  const viewMenu = topMenus[2];
+  viewMenu.menu.addEventListener('keydown', (event) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    if (viewMenu.panel.hidden) setMenuOpen(viewMenu, true);
+    const choices = [...viewMenu.panel.querySelectorAll('[data-view]')];
+    const current = choices.indexOf(document.activeElement);
+    const index = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1
+      : event.key === 'ArrowDown' ? (current + 1) % choices.length
+      : (current <= 0 ? choices.length - 1 : current - 1);
+    choices[index].focus();
+  });
+  document.addEventListener('focusin', (event) => {
+    if (!viewMenu.panel.hidden && !viewMenu.menu.contains(event.target)) setMenuOpen(viewMenu, false);
   });
   document.querySelector('#aboutMenuButton').addEventListener('click', openAboutDialog);
   // The Help menu shows the running version at its foot, under the divider.
@@ -14033,7 +14490,6 @@ function stripGedcomMediaLines(lines) {
     .then(() => probeMediaHelper())
     .then(() => syncSelectionsToHelper())
     .then(() => loadHelperMedia())
-    .then(() => syncMediaFolderLink())
     // Files the user dropped by hand into person folders while this tab was
     // closed become that person's media, so nothing waits for a manual check.
     .then(() => adoptMediaInPersonFolders());
@@ -15601,7 +16057,7 @@ if (orphanDialog) {
 // single action button that opens that tool's dialog. Nothing here edits
 // GEDCOM data itself; each dialog owns its own edits and saves.
 
-const treeMaintenanceStats = { orphans: null, duplicates: null, relations: null, countries: null, mediaValidation: null };
+const treeMaintenanceStats = { orphans: null, duplicates: null, relations: null, lifeEvents: null, countries: null, mediaValidation: null };
 // Per-card result line for the media tools, which report folder-level counts.
 const treeMaintenanceMediaNotes = { organise: '', duplicates: '' };
 const treeMaintenanceActionLabels = new Map();
@@ -15614,7 +16070,8 @@ const treeMaintenanceScans = {
   orphans: { label: 'Orphan records', result: (n) => `${n.toLocaleString()} orphan record${n === 1 ? '' : 's'}`, run: () => findOrphanRecords().length, open: openOrphanRecordsDialog, action: 'Review records' },
   countries: { label: 'Missing birth countries', result: (n) => `${n.toLocaleString()} ${n === 1 ? 'person' : 'people'} missing a country`, run: () => peopleWithoutBirthCountry().length, open: openBirthCountryDialog, action: 'Review people' },
   duplicates: { label: 'Duplicate people', result: (n) => `${n.toLocaleString()} possible duplicate pair${n === 1 ? '' : 's'}`, run: () => findDuplicates(treeMaintenanceDuplicateThreshold()).length, open: openDuplicateFinder, action: 'Review matches' },
-  relations: { label: 'Duplicate relationships', result: (n) => `${n.toLocaleString()} duplicated link${n === 1 ? '' : 's'}`, run: () => findDuplicateRelationships().length, open: openDuplicateRelationFinder, action: 'Review links' }
+  relations: { label: 'Duplicate relationships', result: (n) => `${n.toLocaleString()} duplicated link${n === 1 ? '' : 's'}`, run: () => findDuplicateRelationships().length, open: openDuplicateRelationFinder, action: 'Review links' },
+  lifeEvents: { label: 'Duplicate Life Events', result: (n) => `${n.toLocaleString()} possible duplicate event${n === 1 ? '' : 's'}`, run: () => scanDuplicateLifeEvents(state.gedcomRecords).candidates.length, open: () => openDuplicateLifeEventsDialog(), action: 'Review duplicate events' }
 };
 
 // The threshold the duplicate-people dialog opens with; a scan uses the same
@@ -15791,7 +16248,14 @@ async function treeMaintenanceRefresh(keys = []) {
   for (const key of keys) {
     const scan = treeMaintenanceScans[key];
     if (!scan) continue;
-    try { treeMaintenanceStats[key] = scan.run(); } catch { treeMaintenanceStats[key] = null; }
+    try { treeMaintenanceStats[key] = scan.run(); } catch (error) {
+      console.error(`Tree Maintenance check failed: ${scan.label}`, error);
+      treeMaintenanceStats[key] = null;
+    }
+  }
+  if (treeMaintenanceSmartState.results.length) {
+    treeMaintenanceSmartState.summary = treeMaintenanceSmartSummary(state.people.size > 0);
+    treeMaintenanceSmartState.results = treeMaintenanceSmartRows();
   }
   if (state.treeMaintenanceMode) renderTreeMaintenance();
 }
@@ -15900,6 +16364,15 @@ function renderTreeMaintenance() {
       open: (button) => treeMaintenanceOpenTool(button, openDuplicateRelationFinder, ['relations']),
       actionLabel: 'Review links',
       enabled: hasTree
+    }),
+    treeMaintenanceCard({
+      icon: 'duplicateRelation',
+      title: 'Duplicate Life Events',
+      description: 'Find repeated events with the same type and date, plus exact undated Residence duplicates. Review the evidence and confirm before deleting.',
+      status: treeMaintenanceResultText('lifeEvents'),
+      open: (button) => treeMaintenanceOpenTool(button, openDuplicateLifeEventsDialog, ['lifeEvents']),
+      actionLabel: 'Review duplicate events',
+      enabled: hasTree
     })
   );
 
@@ -15970,6 +16443,37 @@ function renderTreeMaintenance() {
 
   ui.repair.replaceChildren(
     treeMaintenanceCard({
+      icon: 'tree',
+      title: 'Family Event Analysis',
+      description: 'Review shared family events, participant references, categories, decades and missing sources without recalculating descendants.',
+      open: () => familyEventRun(openFamilyEventAnalysis),
+      actionLabel: 'Analyse Family Events',
+      enabled: hasTree
+    }),
+    treeMaintenanceCard({
+      icon: 'sliders',
+      title: 'Historical Event Analysis',
+      description: 'Count historical events and review linked people, approved context coverage and the most referenced events.',
+      open: openHistoricalEventAnalysis,
+      actionLabel: 'Analyse historical events'
+    }),
+    treeMaintenanceCard({
+      icon: 'sliders',
+      title: 'Reclassify Existing Life Events',
+      description: 'Preview known event-name mappings and GEDCOM tag normalisation. Confirm before saving; dates, notes, sources, media and original descriptions are kept.',
+      open: (button) => treeMaintenanceOpenTool(button, openOtherEventMigrationDialog),
+      actionLabel: 'Review event types',
+      enabled: hasTree
+    }),
+    treeMaintenanceCard({
+      icon: 'sliders',
+      title: 'Life Event Type Analysis',
+      description: 'See totals by type, remaining Other event names, people affected and suggested mappings. Analysis never changes your GEDCOM.',
+      open: (button) => treeMaintenanceOpenTool(button, openLifeEventAnalysisDialog),
+      actionLabel: 'Analyse event types',
+      enabled: hasTree
+    }),
+    treeMaintenanceCard({
       icon: 'sliders',
       title: 'Update Defaults',
       description: 'Apply current default settings to existing records: choose the GEDCOM file and media folder that open automatically.',
@@ -15991,7 +16495,111 @@ function renderTreeMaintenance() {
   renderTreeMaintenanceStatistics(snapshot, mediaLinked);
 }
 
-// Smart Cleanup: one button instead of four, running every check and showing a
+function lifeEventTypeTable(headers, rows) {
+  const table = document.createElement('table');
+  table.className = 'life-event-analysis-table';
+  const head = table.createTHead().insertRow();
+  for (const text of headers) {
+    const cell = document.createElement('th');
+    cell.scope = 'col';
+    cell.textContent = text;
+    head.append(cell);
+  }
+  const body = table.createTBody();
+  for (const values of rows) {
+    const row = body.insertRow();
+    for (const value of values) row.insertCell().textContent = String(value);
+  }
+  return table;
+}
+
+function openLifeEventAnalysisDialog() {
+  const dialog = document.querySelector('#lifeEventAnalysisDialog');
+  const result = analyzeLifeEventTypes(state.gedcomRecords);
+  dialog.querySelector('#lifeEventAnalysisSummary').textContent =
+    `${result.totalEvents.toLocaleString()} total life events (${result.individualEvents.toLocaleString()} individual, ${result.familyEvents.toLocaleString()} shared family events counted once). `
+    + `${result.otherEvents.toLocaleString()} Other events across ${result.otherPeople.toLocaleString()} people; ${result.unknown.length.toLocaleString()} distinct unknown event names.`;
+  const body = dialog.querySelector('#lifeEventAnalysisBody');
+  const types = document.createElement('h3');
+  types.textContent = 'Events by type';
+  const unknown = document.createElement('h3');
+  unknown.textContent = 'Unknown event names';
+  body.replaceChildren(types, lifeEventTypeTable(['Event type', 'Count'], result.eventsByType.map((row) => [row.name, row.count])), unknown,
+    lifeEventTypeTable(['Event name', 'Count', 'People affected', 'Suggested mapping'],
+      result.unknown.map((row) => [row.name, row.count, row.people, row.suggested])));
+  if (!result.unknown.length) {
+    const empty = document.createElement('p');
+    empty.className = 'maintenance-smart-summary';
+    empty.textContent = 'No Other events found.';
+    body.append(empty);
+  }
+  showModalFocused(dialog);
+}
+
+function openOtherEventMigrationDialog() {
+  const dialog = document.querySelector('#otherEventMigrationDialog');
+  const summary = dialog.querySelector('#otherEventMigrationSummary');
+  const list = dialog.querySelector('#otherEventMigrationList');
+  const status = dialog.querySelector('#otherEventMigrationStatus');
+  const apply = dialog.querySelector('#otherEventMigrationApply');
+  const close = dialog.querySelector('[data-close-dialog]');
+  const records = state.gedcomRecords;
+  const plan = planLifeEventReclassification(records);
+  const before = analyzeLifeEventTypes(records);
+  const changes = new Map(plan.changes.map((change) => [change.record, change]));
+  const projected = analyzeLifeEventTypes(records.map((record) => changes.has(record) ? { ...record, lines: changes.get(record).lines } : record));
+  const people = new Set(plan.changes.flatMap((change) => lifeEventRecordPeople(change.record)));
+  summary.textContent = `${plan.matched.toLocaleString()} matching life event${plan.matched === 1 ? '' : 's'} across ${people.size.toLocaleString()} ${people.size === 1 ? 'person' : 'people'}. `
+    + `Left unchanged: ${plan.unmatched.toLocaleString()} unmatched, ${plan.ambiguous.toLocaleString()} ambiguous and ${plan.familyReview.toLocaleString()} requiring family review.`;
+  list.replaceChildren();
+  const groups = new Map();
+  for (const change of plan.changes) {
+    for (const conversion of change.conversions) {
+      const key = JSON.stringify([conversion.from, conversion.to]);
+      if (!groups.has(key)) groups.set(key, { from: conversion.from, to: conversion.to, count: 0, people: new Set() });
+      const group = groups.get(key);
+      group.count += 1;
+      lifeEventRecordPeople(change.record).forEach((id) => group.people.add(id));
+    }
+  }
+  list.append(lifeEventTypeTable(['Current event name / type', 'New type', 'Event count', 'People affected'],
+    [...groups.values()].sort((a, b) => b.count - a.count || a.from.localeCompare(b.from)).map((row) => [row.from, row.to, row.count, row.people.size])),
+    lifeEventTypeTable(['Measure', 'Before', 'After confirmation (projected)'], [
+      ['Total life events', before.totalEvents, projected.totalEvents],
+      ['Other events', before.otherEvents, projected.otherEvents],
+      ['Unknown event names', before.unknown.length, projected.unknown.length]
+    ]));
+  status.textContent = plan.matched ? 'Preview only. Confirm reclassification to apply every listed change and save the GEDCOM.'
+    : 'No matching life events need reclassification.';
+  apply.disabled = !plan.matched;
+  apply.onclick = async () => {
+    apply.disabled = true;
+    close.disabled = true;
+    try {
+      if (state.gedcomRecords !== records) throw new Error('A different GEDCOM is now open. Close this review and scan again.');
+      const count = applyOtherLifeEventMigrations(plan, records);
+      reparseGedcomRecords();
+      markGedcomDirty();
+      render();
+      const saved = await saveGedcomFile({ interactive: true });
+      const after = analyzeLifeEventTypes(state.gedcomRecords);
+      status.textContent = (saved ? `Reclassified ${count.toLocaleString()} events and saved the GEDCOM.`
+        : `Reclassified ${count.toLocaleString()} events in this tab, but the GEDCOM is not saved. Use Save to GEDCOM to keep the changes.`)
+        + ` Other events: ${before.otherEvents.toLocaleString()} before, ${after.otherEvents.toLocaleString()} after. `
+        + `${people.size.toLocaleString()} people affected; ${after.unknown.length.toLocaleString()} unknown event names remain.`;
+      showToast(status.textContent);
+    } catch (error) {
+      console.error('Other life event conversion failed:', error);
+      status.textContent = `Conversion or saving failed: ${error.message || error}. Any unsaved changes remain in this tab; use Save to GEDCOM to keep them.`;
+      showToast(status.textContent);
+    } finally {
+      close.disabled = false;
+    }
+  };
+  showModalFocused(dialog);
+}
+
+// Smart Cleanup runs every check and shows a
 // summary that can be expanded into the individual results. Each result's count
 // is a button that opens the tool which resolves that finding.
 const treeMaintenanceSmartState = { summary: '', results: [], open: false };
@@ -16011,7 +16619,7 @@ function treeMaintenanceSmartCleanupCard(hasTree) {
   head.append(badge, heading);
   const body = document.createElement('p');
   body.className = 'maintenance-card-description';
-  body.textContent = 'Runs every check in one pass: orphan records, duplicate people, duplicate relationships and missing birth countries. Choose a count to open the tool that fixes those findings.';
+  body.textContent = 'Runs every check in one pass: orphan records, duplicate people, duplicate relationships, Duplicate Life Events and missing birth countries. Choose a result to open the tool that fixes those findings. Nothing is deleted automatically.';
   const actions = document.createElement('div');
   actions.className = 'maintenance-card-actions';
   const run = document.createElement('button');
@@ -16039,7 +16647,10 @@ function treeMaintenanceSmartCleanupCard(hasTree) {
     // Paint the running state before the synchronous scans begin.
     await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
     for (const [key, scan] of Object.entries(treeMaintenanceScans)) {
-      try { treeMaintenanceStats[key] = scan.run(); } catch { treeMaintenanceStats[key] = null; }
+      try { treeMaintenanceStats[key] = scan.run(); } catch (error) {
+        console.error(`Smart Cleanup check failed: ${scan.label}`, error);
+        treeMaintenanceStats[key] = null;
+      }
     }
     treeMaintenanceScanRunning = false;
     treeMaintenanceSmartState.summary = treeMaintenanceSmartSummary(hasTree);
@@ -16200,6 +16811,420 @@ if (mediaOrganiseToolDialog) {
     if (status) treeMaintenanceMediaNotes.organise = status;
     if (state.treeMaintenanceMode) renderTreeMaintenance();
   });
+}
+// Duplicate life events: same owner, type and date, followed by conservative text matching.
+const duplicateLifeEventThreshold = 80;
+const duplicateLifeEventHighThreshold = 95;
+
+function duplicateLifeEventText(value, place = false) {
+  const words = String(value || '').normalize('NFKD').replace(/\p{M}/gu, '')
+    .toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/);
+  const aliases = place ? { vic: 'victoria', nsw: 'new south wales', qld: 'queensland', tas: 'tasmania' }
+    : { cert: 'certificate', univ: 'university', dept: 'department', regt: 'regiment' };
+  return words.map((word) => Object.hasOwn(aliases, word) ? aliases[word] : word).join(' ');
+}
+
+function duplicateLifeEventDate(value) {
+  let date = String(value || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!/\d/.test(date)) return '';
+  const iso = date.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) {
+    const month = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'][Number(iso[2]) - 1];
+    if (month && Number(iso[3]) >= 1 && Number(iso[3]) <= 31) date = `${Number(iso[3])} ${month} ${iso[1]}`;
+  }
+  return date.replace(/^0(\d) ([A-Z]{3} \d{4})$/, '$1 $2');
+}
+
+function duplicateLifeEventSimilarity(left, right) {
+  if (left === right) return 1;
+  if (!left || !right) return 0;
+  if (JSON.stringify(left.match(/\d+/g)) !== JSON.stringify(right.match(/\d+/g))) return 0;
+  const dice = (a, b) => {
+    let common = 0;
+    for (const token of a) if (b.has(token)) common += 1;
+    return 2 * common / (a.size + b.size || 1);
+  };
+  const pairs = (text) => new Set(Array.from({ length: Math.max(0, text.length - 1) }, (_, index) => text.slice(index, index + 2)));
+  return Math.max(dice(new Set(left.split(' ')), new Set(right.split(' '))), dice(pairs(left), pairs(right)));
+}
+
+function duplicateLifeEventRead(record, start, end, typedConfigs) {
+  const lines = record.lines.slice(start, end);
+  const first = parseGedcomField(lines[0]);
+  const fields = new Map();
+  const extras = [];
+  const identity = [lines[0]];
+  for (let index = 1; index < lines.length; index += 1) {
+    const field = parseGedcomField(lines[index]);
+    if (field?.level !== 2) { identity.push(lines[index]); continue; }
+    let stop = index + 1;
+    while (stop < lines.length && (parseGedcomField(lines[stop])?.level ?? 3) > 2) stop += 1;
+    let text = field.value;
+    for (const line of lines.slice(index + 1, stop)) {
+      const continuation = parseGedcomField(line);
+      if (continuation?.level === 3 && ['CONC', 'CONT'].includes(continuation.tag)) {
+        text += `${continuation.tag === 'CONT' ? '\n' : ''}${continuation.value}`;
+      }
+    }
+    if (!fields.has(field.tag)) fields.set(field.tag, []);
+    fields.get(field.tag).push(text);
+    if (!['SOUR', 'OBJE'].includes(field.tag)) identity.push(...lines.slice(index, stop));
+    if (!['DATE', 'TYPE', 'PLAC', 'TITL', 'NOTE', 'SOUR', 'OBJE', '_NOTABLE'].includes(field.tag)) {
+      extras.push(...lines.slice(index, stop));
+    }
+    index = stop - 1;
+  }
+  const one = (tag) => (fields.get(tag) || []).join('\n');
+  const date = one('DATE');
+  const dateKey = fields.get('DATE')?.length === 1 ? duplicateLifeEventDate(date) : '';
+  const detail = one('TYPE');
+  const config = first.tag === 'EVEN' ? typedConfigs.get(duplicateLifeEventText(detail)) : null;
+  const typeKey = first.tag === 'EVEN' ? config?.key || 'OTHER' : first.tag;
+  const name = [first.tag !== 'EVEN' || !config ? detail : '', one('TITL')].filter(Boolean).join(' / ');
+  const description = /^[YN]$/i.test(first.value.trim()) ? '' : first.value;
+  const values = { place: one('PLAC'), name, description, notes: one('NOTE') };
+  const normalized = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, duplicateLifeEventText(value, key === 'place')]));
+  return {
+    record, start, end, lines, identity, typeKey, date, dateKey, values, normalized,
+    label: config?.label || (first.tag === 'EVEN' ? 'Other' : eventNames[first.tag] || first.tag),
+    extras: duplicateLifeEventText(extras.join('\n')),
+    ambiguous: (fields.get('TYPE')?.length || 0) > 1
+  };
+}
+
+function duplicateLifeEventScore(left, right) {
+  if (left.typeKey === 'RESI' && right.typeKey === 'RESI' && !left.date && !right.date
+      && !left.ambiguous && !right.ambiguous && left.identity.length === right.identity.length
+      && left.identity.every((line, index) => line === right.identity[index])) {
+    return { confidence: 100, similarities: {}, exactUndated: true };
+  }
+  if (left.typeKey === 'RESI' && right.typeKey === 'RESI' && left.dateKey && left.dateKey === right.dateKey
+      && !left.ambiguous && !right.ambiguous && left.extras === right.extras
+      && left.normalized.place === right.normalized.place && left.normalized.name === right.normalized.name
+      && ((left.normalized.description && !left.normalized.notes && !right.normalized.description
+        && left.normalized.description === right.normalized.notes)
+        || (right.normalized.description && !right.normalized.notes && !left.normalized.description
+          && right.normalized.description === left.normalized.notes))) {
+    return { confidence: 95, similarities: { place: 100, description: 100, notes: 100 },
+      reviewNote: 'Identical Residence text is stored as a description on one event and a note on the other. Review the full records before deleting.' };
+  }
+  if (left.typeKey !== right.typeKey || !left.dateKey || left.dateKey !== right.dateKey
+      || left.ambiguous || right.ambiguous || left.extras !== right.extras) return null;
+  if (left.typeKey === 'MILT') {
+    const branches = (event) => [...new Set(Object.values(event.normalized).join(' ')
+      .match(/\b(?:army|navy|airforce|raf|raaf|ran|usaf|usn|usmc|infantry|artillery|cavalry)\b/g) || [])].sort().join(' ');
+    if (branches(left) !== branches(right)) return null;
+  }
+  const weights = { place: 30, name: 25, description: 30, notes: 15 };
+  const minimum = { place: 0.75, name: 0.8, description: 0.8, notes: 0.65 };
+  const similarities = {};
+  let total = 0;
+  let weight = 0;
+  for (const [field, importance] of Object.entries(weights)) {
+    const a = left.normalized[field];
+    const b = right.normalized[field];
+    if (!a && !b) continue;
+    const similarity = duplicateLifeEventSimilarity(a, b);
+    if (a && b && similarity < minimum[field]) return null;
+    similarities[field] = Math.round(similarity * 100);
+    total += similarity * importance;
+    weight += importance;
+  }
+  if (!weight && !['BIRT', 'DEAT', 'BURI', 'CREM'].includes(left.typeKey)) return null;
+  const rawScore = weight ? 100 * total / weight : 100;
+  if (rawScore < duplicateLifeEventThreshold) return null;
+  return { confidence: Math.round(rawScore), similarities };
+}
+
+function scanDuplicateLifeEvents(records) {
+  const result = { sourceRecords: records, snapshots: new Map(), candidates: [], events: 0, undated: 0, comparisons: 0, limitedBuckets: 0 };
+  const typedConfigs = new Map();
+  for (const config of lifeEventTypes.filter((entry) => entry.type)) {
+    for (const alias of [config.type, config.label, config.key]) typedConfigs.set(duplicateLifeEventText(alias), config);
+  }
+  for (const record of records) {
+    if (!['INDI', 'FAM'].includes(record.tag)) continue;
+    const personIds = record.tag === 'INDI' ? [record.xref] : [...new Set(record.lines.map(parseGedcomField)
+      .filter((field) => field?.level === 1 && ['HUSB', 'WIFE'].includes(field.tag)).map((field) => splitXref(field.value)).filter(Boolean))];
+    if (!personIds.length) continue;
+    const buckets = new Map();
+    for (let start = 1; start < record.lines.length; start += 1) {
+      const field = parseGedcomField(record.lines[start]);
+      if (field?.level !== 1 || !eventTags.has(field.tag)) continue;
+      const end = lifeEventBlockEnd(record.lines, start);
+      const event = duplicateLifeEventRead(record, start, end, typedConfigs);
+      result.events += 1;
+      start = end - 1;
+      if (!event.dateKey && (event.typeKey !== 'RESI' || event.date)) { result.undated += 1; continue; }
+      const key = JSON.stringify([event.typeKey, event.dateKey]);
+      if (!buckets.has(key)) buckets.set(key, { anchors: [], exact: new Map(), comparisons: 0, limited: false });
+      const bucket = buckets.get(key);
+      const fingerprint = JSON.stringify(event.dateKey ? [event.normalized, event.extras, event.ambiguous] : event.identity);
+      let keeper = bucket.exact.get(fingerprint);
+      let score = keeper ? duplicateLifeEventScore(keeper, event) : null;
+      if (!score) {
+        keeper = null;
+        for (const anchor of event.dateKey ? bucket.anchors : []) {
+          // Exact hashing continues after the fuzzy budget, without quadratic dense-group scans.
+          if (bucket.comparisons >= 10000) {
+            if (!bucket.limited) { bucket.limited = true; result.limitedBuckets += 1; }
+            break;
+          }
+          bucket.comparisons += 1;
+          result.comparisons += 1;
+          const match = duplicateLifeEventScore(anchor, event);
+          if (match && (!score || match.confidence > score.confidence)) { keeper = anchor; score = match; }
+        }
+      }
+      if (score) {
+        if (!result.snapshots.has(record)) result.snapshots.set(record, [...record.lines]);
+        result.candidates.push({ id: `duplicate-event-${result.candidates.length}`, keeper, event, personIds, ...score });
+      } else {
+        bucket.anchors.push(event);
+        bucket.exact.set(fingerprint, event);
+      }
+    }
+  }
+  result.candidates.sort((a, b) => b.confidence - a.confidence || a.event.start - b.event.start);
+  return result;
+}
+
+function deleteSelectedDuplicateLifeEvents(scan, selectedIds, records) {
+  if (scan.sourceRecords !== records) throw new Error('The tree changed. Scan again before deleting.');
+  const ids = new Set(selectedIds);
+  const candidates = new Map(scan.candidates.map((candidate) => [candidate.id, candidate]));
+  const selected = [...ids].map((id) => {
+    const candidate = candidates.get(id);
+    if (!candidate || candidate.confidence < duplicateLifeEventThreshold
+        || !duplicateLifeEventScore(candidate.keeper, candidate.event)) throw new Error('A selection is not a detected high-confidence duplicate. Scan again.');
+    return candidate;
+  });
+  const affected = new Map();
+  const current = new Set(records);
+  const retained = new Map();
+  for (const candidate of selected) {
+    if (!retained.has(candidate.keeper.record)) retained.set(candidate.keeper.record, new Set());
+    retained.get(candidate.keeper.record).add(candidate.keeper.start);
+  }
+  for (const candidate of selected) {
+    const record = candidate.event.record;
+    if (retained.get(record)?.has(candidate.event.start)) {
+      throw new Error('A retained event cannot also be selected for deletion.');
+    }
+    if (!affected.has(record)) {
+      const original = scan.snapshots.get(record);
+      if (!current.has(record) || !original || original.length !== record.lines.length
+          || record.lines.some((line, index) => line !== original[index])) throw new Error('An affected record changed after scanning. Scan again before deleting.');
+      affected.set(record, []);
+    }
+    affected.get(record).push(candidate.event);
+  }
+  for (const [record, events] of affected) {
+    const lines = [...record.lines];
+    for (const event of events.sort((a, b) => b.start - a.start)) lines.splice(event.start, event.end - event.start);
+    record.lines = lines;
+  }
+  return { removed: selected.length, personIds: [...new Set(selected.flatMap((candidate) => candidate.personIds))] };
+}
+
+let duplicateLifeEventReview = null;
+
+function duplicateLifeEventSelectionSummary(review) {
+  const candidates = review.scan.candidates.filter((candidate) => review.selected.has(candidate.id));
+  const people = new Set(candidates.flatMap((candidate) => candidate.personIds));
+  return `Duplicates selected: ${candidates.length.toLocaleString()}. Events to be removed: ${candidates.length.toLocaleString()}. People affected: ${people.size.toLocaleString()}.`;
+}
+
+function renderDuplicateLifeEventReview() {
+  const review = duplicateLifeEventReview;
+  const dialog = document.querySelector('#duplicateLifeEventsDialog');
+  const scan = review.scan;
+  const list = dialog.querySelector('#duplicateLifeEventsList');
+  if (review.error) {
+    dialog.querySelector('#duplicateLifeEventsSummary').textContent = 'Scan failed. Results are unavailable; scan again before selecting any deletions.';
+    dialog.querySelector('#duplicateLifeEventsSummary').classList.remove('maintenance-result-success');
+    list.replaceChildren();
+    dialog.querySelector('#duplicateLifeEventsSelected').textContent = '';
+    dialog.querySelector('#duplicateLifeEventsScanNotes').textContent = '';
+    dialog.querySelector('#duplicateLifeEventsPage').textContent = '';
+    for (const id of ['Delete', 'SelectAll', 'Clear', 'Previous', 'Next']) dialog.querySelector(`#duplicateLifeEvents${id}`).disabled = true;
+    return;
+  }
+  const people = new Set(scan.candidates.flatMap((candidate) => candidate.personIds));
+  const high = scan.candidates.filter((candidate) => candidate.confidence >= duplicateLifeEventHighThreshold).length;
+  dialog.querySelector('#duplicateLifeEventsSummary').textContent = `Duplicate candidates found: ${scan.candidates.length.toLocaleString()}. People affected: ${people.size.toLocaleString()}. High confidence (95%+): ${high.toLocaleString()}.`;
+  dialog.querySelector('#duplicateLifeEventsSummary').classList.toggle('maintenance-result-success', !scan.candidates.length);
+  const groups = new Map();
+  for (const candidate of scan.candidates) {
+    const personId = candidate.personIds[0];
+    if (!groups.has(personId)) groups.set(personId, []);
+    groups.get(personId).push(candidate);
+  }
+  const ordered = [...groups.values()].flat();
+  const pages = Math.max(1, Math.ceil(ordered.length / 40));
+  review.page = Math.min(review.page, pages - 1);
+  list.replaceChildren();
+  let personId = null;
+  for (const candidate of ordered.slice(review.page * 40, (review.page + 1) * 40)) {
+    if (personId !== candidate.personIds[0]) {
+      personId = candidate.personIds[0];
+      const heading = document.createElement('h3');
+      heading.textContent = state.people.get(personId)?.name || personId;
+      list.append(heading);
+    }
+    const card = document.createElement('article');
+    card.className = 'duplicate-life-event-card';
+    const label = document.createElement('label');
+    label.className = 'duplicate-life-event-selection';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = review.selected.has(candidate.id);
+    checkbox.dataset.duplicateEventId = candidate.id;
+    checkbox.setAttribute('aria-label', `Delete Event B: ${candidate.event.label}, ${candidate.event.date}, ${state.people.get(personId)?.name || personId}`);
+    checkbox.onchange = () => {
+      if (checkbox.checked) review.selected.add(candidate.id); else review.selected.delete(candidate.id);
+      updateDuplicateLifeEventSelections();
+    };
+    const confidence = document.createElement('strong');
+    confidence.textContent = `Confidence: ${candidate.confidence}% - ${candidate.confidence >= duplicateLifeEventHighThreshold ? 'High' : 'Medium-high'}`;
+    label.append(checkbox, confidence);
+    const explanation = document.createElement('p');
+    explanation.className = 'duplicate-life-event-explanation';
+    explanation.textContent = [candidate.exactUndated ? 'Exact undated Residence match (event fields identical; review sources and attachments)' : 'Same event type',
+      ...(candidate.exactUndated ? [] : ['Same date']), ...Object.entries(candidate.similarities)
+      .map(([field, similarity]) => `${({ name: 'Event name', place: 'Place', description: 'Description', notes: 'Notes' })[field]} similarity ${similarity}%`),
+      ...(candidate.reviewNote ? [candidate.reviewNote] : [])].join(' | ');
+    card.append(label, explanation);
+    if (candidate.event.record.tag === 'FAM') {
+      const shared = document.createElement('p');
+      shared.textContent = `Shared family event: affects ${candidate.personIds.map((id) => state.people.get(id)?.name || id).join(' and ')}.`;
+      card.append(shared);
+    }
+    const comparison = document.createElement('div');
+    comparison.className = 'duplicate-life-event-comparison';
+    for (const [event, title] of [[candidate.keeper, 'Retain Event A'], [candidate.event, 'Delete Event B only if checked']]) {
+      const panel = document.createElement('section');
+      const heading = document.createElement('h4');
+      heading.textContent = title;
+      const text = document.createElement('p');
+      text.className = 'duplicate-life-event-text';
+      text.textContent = [`${event.label} | ${event.date}`, ...Object.entries(event.values)
+        .filter(([, value]) => value).map(([field, value]) => `${({ name: 'Event name', place: 'Place', description: 'Description', notes: 'Notes' })[field]}: ${value}`)].join('\n');
+      const raw = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = 'All event fields (GEDCOM, citations and attachments)';
+      const pre = document.createElement('pre');
+      pre.textContent = event.lines.join('\n');
+      raw.append(summary, pre);
+      panel.append(heading, text, raw);
+      comparison.append(panel);
+    }
+    card.append(comparison);
+    list.append(card);
+  }
+  dialog.querySelector('#duplicateLifeEventsPage').textContent = `Page ${review.page + 1} of ${pages}`;
+  dialog.querySelector('#duplicateLifeEventsPrevious').disabled = review.page === 0;
+  dialog.querySelector('#duplicateLifeEventsNext').disabled = review.page + 1 >= pages;
+  dialog.querySelector('#duplicateLifeEventsScanNotes').textContent = `${scan.events.toLocaleString()} events checked; ${scan.undated.toLocaleString()} without a usable date skipped. Undated Residence events require identical event fields; sources and attachments remain available for review. `
+    + (scan.limitedBuckets ? `${scan.limitedBuckets.toLocaleString()} very large type/date groups reached the fuzzy comparison limit; remaining events in those groups were checked for exact matches only. Review these groups manually.` : 'Only candidates scoring 80% or higher are shown. No events have been automatically deleted.');
+  updateDuplicateLifeEventSelections();
+}
+
+function updateDuplicateLifeEventSelections() {
+  const review = duplicateLifeEventReview;
+  const dialog = document.querySelector('#duplicateLifeEventsDialog');
+  dialog.querySelector('#duplicateLifeEventsSelected').textContent = duplicateLifeEventSelectionSummary(review);
+  dialog.querySelector('#duplicateLifeEventsDelete').disabled = review.busy || !review.selected.size;
+  dialog.querySelector('#duplicateLifeEventsSelectAll').disabled = review.busy || !review.scan.candidates.length;
+  dialog.querySelector('#duplicateLifeEventsClear').disabled = review.busy || !review.selected.size;
+}
+
+async function runDuplicateLifeEventScan() {
+  const review = duplicateLifeEventReview;
+  const dialog = document.querySelector('#duplicateLifeEventsDialog');
+  review.busy = true;
+  review.error = '';
+  dialog.querySelector('#duplicateLifeEventsStatus').textContent = 'Scanning life events...';
+  dialog.querySelectorAll('button, input').forEach((element) => { element.disabled = true; });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    review.scan = scanDuplicateLifeEvents(state.gedcomRecords);
+    review.selected.clear();
+    review.page = 0;
+    dialog.querySelector('#duplicateLifeEventsStatus').textContent = review.scan.candidates.length
+      ? 'Review both events and their citations before selecting any deletions.' : 'No likely duplicate life events found.';
+  } catch (error) {
+    console.error('Duplicate life event scan failed:', error);
+    review.error = String(error.message || error);
+    review.selected.clear();
+    dialog.querySelector('#duplicateLifeEventsStatus').textContent = `Scan failed: ${error.message || error}`;
+  } finally {
+    review.busy = false;
+    dialog.querySelectorAll('button, input').forEach((element) => { element.disabled = false; });
+    renderDuplicateLifeEventReview();
+  }
+}
+
+function openDuplicateLifeEventsDialog() {
+  const dialog = document.querySelector('#duplicateLifeEventsDialog');
+  duplicateLifeEventReview = {
+    scan: { candidates: [], events: 0, undated: 0, limitedBuckets: 0 }, selected: new Set(), page: 0, busy: false, error: ''
+  };
+  dialog.oncancel = (event) => { if (duplicateLifeEventReview.busy) event.preventDefault(); };
+  dialog.querySelector('#duplicateLifeEventsScan').onclick = runDuplicateLifeEventScan;
+  dialog.querySelector('#duplicateLifeEventsSelectAll').onclick = () => {
+    duplicateLifeEventReview.selected = new Set(duplicateLifeEventReview.scan.candidates.map((candidate) => candidate.id));
+    renderDuplicateLifeEventReview();
+  };
+  dialog.querySelector('#duplicateLifeEventsClear').onclick = () => { duplicateLifeEventReview.selected.clear(); renderDuplicateLifeEventReview(); };
+  for (const [id, delta] of [['Previous', -1], ['Next', 1]]) {
+    dialog.querySelector(`#duplicateLifeEvents${id}`).onclick = () => { duplicateLifeEventReview.page += delta; renderDuplicateLifeEventReview(); };
+  }
+  dialog.querySelector('#duplicateLifeEventsDelete').onclick = () => {
+    const confirm = document.querySelector('#duplicateLifeEventsConfirmDialog');
+    confirm.querySelector('#duplicateLifeEventsConfirmSummary').textContent = duplicateLifeEventSelectionSummary(duplicateLifeEventReview);
+    confirm.querySelector('#duplicateLifeEventsConfirmDelete').onclick = deleteReviewedDuplicateLifeEvents;
+    showModalFocused(confirm);
+  };
+  renderDuplicateLifeEventReview();
+  showModalFocused(dialog);
+  runDuplicateLifeEventScan();
+}
+
+async function deleteReviewedDuplicateLifeEvents() {
+  const review = duplicateLifeEventReview;
+  if (review.busy || !review.selected.size) return;
+  const dialog = document.querySelector('#duplicateLifeEventsDialog');
+  document.querySelector('#duplicateLifeEventsConfirmDialog').close();
+  review.busy = true;
+  dialog.querySelectorAll('button, input').forEach((element) => { element.disabled = true; });
+  try {
+    const result = deleteSelectedDuplicateLifeEvents(review.scan, review.selected, state.gedcomRecords);
+    reparseGedcomRecords();
+    state.history = [];
+    state.historyIndex = -1;
+    analyticsInvalidate();
+    markGedcomDirty();
+    render();
+    if (researchMode) renderResearchCentre();
+    if (state.treeMaintenanceMode) renderTreeMaintenance();
+    const saved = await saveGedcomFile({ interactive: true });
+    review.scan = scanDuplicateLifeEvents(state.gedcomRecords);
+    review.selected.clear();
+    review.page = 0;
+    dialog.querySelector('#duplicateLifeEventsStatus').textContent = saved
+      ? `Deleted ${result.removed.toLocaleString()} selected duplicate event${result.removed === 1 ? '' : 's'} and saved the GEDCOM. Retained events and files on disk were kept.`
+      : `Deleted ${result.removed.toLocaleString()} selected duplicate event${result.removed === 1 ? '' : 's'} in this tab, but the GEDCOM is not saved. Use Save to GEDCOM to keep these changes.`;
+    showToast(dialog.querySelector('#duplicateLifeEventsStatus').textContent);
+  } catch (error) {
+    console.error('Duplicate life event deletion failed:', error);
+    dialog.querySelector('#duplicateLifeEventsStatus').textContent = `Deletion or saving failed: ${error.message || error}. Any unsaved changes remain in this tab.`;
+    showToast(dialog.querySelector('#duplicateLifeEventsStatus').textContent);
+  } finally {
+    review.busy = false;
+    dialog.querySelectorAll('button, input').forEach((element) => { element.disabled = false; });
+    renderDuplicateLifeEventReview();
+  }
 }
 // ---------------------------------------------------------------------------
 // 20. Media validation (missing files, invalid paths, broken links)
@@ -16783,9 +17808,10 @@ async function attachmentPreviewText(file) {
 
 // Shows one attachment. `file` may be null for a recorded path whose file is
 // missing, which still gets a card explaining the situation.
-async function openAttachmentPreview({ file, path, name, people = [], event = '' }) {
+async function openAttachmentPreview({ file, path, name, people = [], event = '', gallery = [], galleryIndex = 0 }) {
   const ui = attachmentPreviewElements();
   if (!ui) return;
+  ui.dialog.classList.toggle('is-event-image-gallery', gallery.length > 0);
   const current = { file, path, name };
   attachmentPreviewCurrent = current;
   const displayName = name || file?.name || String(path || '').split(/[\\/]/).pop() || 'Attachment';
@@ -16801,6 +17827,19 @@ async function openAttachmentPreview({ file, path, name, people = [], event = ''
   ui.locate.hidden = !path;
   ui.locate.dataset.attachmentPath = path || '';
   ui.external.hidden = !file;
+  const previous = ui.dialog.querySelector('#attachmentPreviewPrevious');
+  const next = ui.dialog.querySelector('#attachmentPreviewNext');
+  const position = ui.dialog.querySelector('#attachmentPreviewPosition');
+  if (previous && next && position) {
+    const showGallery = gallery.length > 1;
+    previous.hidden = next.hidden = position.hidden = !showGallery;
+    previous.disabled = galleryIndex <= 0;
+    next.disabled = galleryIndex >= gallery.length - 1;
+    position.textContent = showGallery ? `${galleryIndex + 1} of ${gallery.length}` : '';
+    const navigate = (index) => openAttachmentPreview({ ...gallery[index], gallery, galleryIndex: index });
+    previous.onclick = () => navigate(galleryIndex - 1);
+    next.onclick = () => navigate(galleryIndex + 1);
+  }
   ui.external.dataset.attachmentExternal = '';
   ui.external.onclick = () => {
     if (!file) return;
@@ -17081,6 +18120,65 @@ let favouriteEntries = new Map();
 let favouritesSort = favouritesDefaultSort;
 let favouritesMode = false;
 let favouritesLoaded = false;
+let favouritesTab = 'people';
+
+const eventFavouritesStorageKey = 'kinship-atlas:event-favourites:v1';
+
+function eventFavouritesRead() {
+  const saved = readSelection(eventFavouritesStorageKey);
+  if (saved == null) return { version: 1, updatedAt: 0, trees: {} };
+  if (saved.version !== 1 || (saved.updatedAt !== undefined && !Number.isFinite(saved.updatedAt))
+      || !saved.trees || typeof saved.trees !== 'object' || Array.isArray(saved.trees)) {
+    throw new Error('Saved event favourites are invalid; nothing was overwritten.');
+  }
+  for (const tree of Object.values(saved.trees)) {
+    if (!tree || typeof tree !== 'object' || Array.isArray(tree)
+        || !['historical', 'family'].every((type) => Array.isArray(tree[type]) && tree[type].every((id) => typeof id === 'string' && id))) {
+      throw new Error('Saved event favourites are invalid; nothing was overwritten.');
+    }
+  }
+  return saved;
+}
+
+function eventFavouritesForTree(saved = eventFavouritesRead()) {
+  return Object.hasOwn(saved.trees, state.fileName) ? saved.trees[state.fileName] : { historical: [], family: [] };
+}
+
+function isEventFavourite(type, id) {
+  return eventFavouritesForTree()[type].includes(id);
+}
+
+function toggleEventFavourite(type, id) {
+  if (!state.fileName || !['historical', 'family'].includes(type) || typeof id !== 'string' || !id) {
+    throw new Error('An open tree and valid event are required to save a favourite.');
+  }
+  const saved = eventFavouritesRead();
+  const tree = eventFavouritesForTree(saved);
+  const removing = tree[type].includes(id);
+  const updated = { ...tree, [type]: removing ? tree[type].filter((value) => value !== id) : [...tree[type], id] };
+  const next = { ...saved, updatedAt: Math.max(Date.now(), (saved.updatedAt || 0) + 1), trees: { ...saved.trees, [state.fileName]: updated } };
+  if (!storeSelection(eventFavouritesStorageKey, next)) throw new Error('Event favourite could not be saved.');
+  if (favouritesMode) renderFavourites();
+  showToast(removing ? 'Event removed from favourites.' : 'Event added to favourites.');
+  return !removing;
+}
+
+function eventFavouriteButton(type, id) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'dialog-button event-favourite-button';
+  const sync = () => {
+    const selected = isEventFavourite(type, id);
+    button.textContent = selected ? 'Remove Favourite' : 'Add to Favourites';
+    button.setAttribute('aria-pressed', String(selected));
+  };
+  sync();
+  button.addEventListener('click', () => {
+    try { toggleEventFavourite(type, id); sync(); }
+    catch (error) { console.error('Event favourite could not be changed.', error); showToast(error.message); }
+  });
+  return button;
+}
 
 // Accepts every shape a favourites record has ever had and returns
 // [{ personId, addedDate }]. Unknown or malformed entries are skipped, never
@@ -17193,9 +18291,13 @@ function syncFavouritesControls() {
     if (label) label.textContent = on ? 'Remove Favourite' : 'Add to Favourites';
   }
   const count = document.querySelector('#favouritesCount');
-  if (count) count.textContent = favouritesCountText(favouritePeople().length);
+  if (count && favouritesTab === 'people') count.textContent = favouritesCountText(favouritePeople().length);
   const viewOption = document.querySelector('#viewSwitch option[value="favourites"]');
-  if (viewOption) viewOption.textContent = favouriteCount() ? `Favourites (${favouriteCount().toLocaleString()})` : 'Favourites';
+  if (viewOption) {
+    viewOption.textContent = favouriteCount() ? `Favourites (${favouriteCount().toLocaleString()})` : 'Favourites';
+    const label = document.querySelector('#viewPanel [data-view="favourites"] span');
+    if (label) label.textContent = viewOption.textContent;
+  }
   if (selected && !document.querySelector('[data-favourite-toggle]')) renderDetails();
 }
 
@@ -17268,11 +18370,30 @@ function favouritesElements() {
 function renderFavourites() {
   const ui = favouritesElements();
   if (!ui.view || !ui.content) return;
+  for (const tab of ui.view.querySelectorAll('[data-favourites-tab]')) {
+    const active = tab.dataset.favouritesTab === favouritesTab;
+    tab.setAttribute('aria-pressed', String(active));
+    tab.classList.toggle('is-current', active);
+  }
+  const searchLabel = ui.search?.closest('label');
+  const sortLabel = ui.sort?.closest('label');
+  if (searchLabel) searchLabel.hidden = favouritesTab !== 'people';
+  if (sortLabel) sortLabel.hidden = favouritesTab !== 'people';
   if (ui.sort && ui.sort.value !== favouritesSort) ui.sort.value = favouritesSort;
   if (ui.fileName) ui.fileName.textContent = state.fileName || '';
   if (!state.people.size) {
     if (ui.count) ui.count.textContent = favouritesCountText(0);
     ui.content.replaceChildren(favouritesEmptyState('Open a GEDCOM first: favourites are saved per tree.'));
+    return;
+  }
+  if (favouritesTab !== 'people') {
+    try { renderFavouriteEvents(ui); }
+    catch (error) {
+      console.error('Favourite events could not be loaded.', error);
+      ui.content.replaceChildren(favouritesEmptyState(error.message));
+      if (ui.count) ui.count.textContent = 'Unable to load events';
+      showToast(error.message);
+    }
     return;
   }
   const all = favouritePeople()
@@ -17300,6 +18421,63 @@ function renderFavourites() {
   grid.className = 'favourites-grid';
   for (const entry of shown) grid.append(favouritesCard(entry));
   ui.content.append(grid);
+}
+
+function renderFavouriteEvents(ui) {
+  let rows;
+  if (favouritesTab === 'notable') {
+    rows = notableEventsAll().map((row) => ({
+      title: row.typeLabel, detail: [row.person.name, row.date, row.description].filter(Boolean).join(' · '),
+      open: () => { setFavouritesMode(false); researchOpenEvent(row.person.id, row.event.type, { ordinal: row.event.ordinal }); }
+    }));
+  } else {
+    const type = favouritesTab;
+    const ids = eventFavouritesForTree()[type];
+    const events = type === 'historical' ? historicalEventsList() : familyEventsTree().events;
+    const byId = new Map(events.map((event) => [event.id, event]));
+    rows = ids.map((id) => {
+      const event = byId.get(id);
+      return {
+        title: event?.title || 'Unavailable event',
+        detail: event ? [event.startDate, event.location || event.country].filter(Boolean).join(' · ') : `Event ${id} is no longer available.`,
+        open: event ? () => type === 'historical' ? openHistoricalEventDetails(id) : familyEventRun(() => openFamilyEventDetails(id)) : null,
+        remove: () => { try { toggleEventFavourite(type, id); } catch (error) { console.error('Event favourite could not be removed.', error); showToast(error.message); } }
+      };
+    });
+  }
+  if (ui.count) ui.count.textContent = `${rows.length.toLocaleString()} ${rows.length === 1 ? 'event' : 'events'}`;
+  ui.content.replaceChildren();
+  if (!rows.length) {
+    const note = favouritesTab === 'notable' ? 'Mark a life event as notable in its editor to see it here.'
+      : 'Use Add to Favourites in an event’s details to save it here.';
+    ui.content.append(favouritesEmptyState(note));
+    return;
+  }
+  const list = document.createElement('div');
+  list.className = 'favourites-event-list';
+  for (const row of rows) {
+    const card = document.createElement('article');
+    card.className = 'favourites-event-card';
+    const text = document.createElement('div');
+    const title = document.createElement('h2');
+    title.textContent = row.title;
+    const detail = document.createElement('p');
+    detail.textContent = row.detail;
+    text.append(title, detail);
+    card.append(text);
+    if (row.open) {
+      const open = document.createElement('button');
+      open.type = 'button'; open.className = 'button button-secondary'; open.textContent = 'Open Event';
+      open.addEventListener('click', row.open); card.append(open);
+    }
+    if (row.remove) {
+      const remove = document.createElement('button');
+      remove.type = 'button'; remove.className = 'button button-secondary'; remove.textContent = 'Remove Favourite';
+      remove.addEventListener('click', row.remove); card.append(remove);
+    }
+    list.append(card);
+  }
+  ui.content.append(list);
 }
 
 function favouritesEmptyState(noteText = 'Add people using the Add to Favourites button on any person record.') {
@@ -17426,6 +18604,7 @@ function openFavouritePerson(personId) {
 // ---------- Page mode ----------
 
 function setFavouritesMode(on) {
+  if (on && state.timelineMode) setTimelineMode(false);
   const ui = favouritesElements();
   if (!ui.view) return;
   if (on && !state.people.size) {
@@ -17471,6 +18650,13 @@ window.KinshipFavourites = {
 
 const favouritesViewElement = document.querySelector('#favouritesView');
 if (favouritesViewElement) {
+  favouritesViewElement.querySelectorAll('[data-favourites-tab]').forEach((tab) => {
+    setButtonContent(tab, tab.dataset.favouritesIcon, tab.textContent.trim());
+    tab.addEventListener('click', () => {
+      favouritesTab = tab.dataset.favouritesTab;
+      renderFavourites();
+    });
+  });
   favouritesViewElement.querySelector('#favouritesBackButton')?.addEventListener('click', () => setFavouritesMode(false));
   favouritesViewElement.querySelector('#favouritesSearch')?.addEventListener('input', renderFavourites);
   favouritesViewElement.querySelector('#favouritesSort')?.addEventListener('change', (event) => {
@@ -17804,7 +18990,6 @@ const researchOpportunityTypes = [
   { id: 'missing-census', label: 'Missing Census Records', short: 'Census', group: 'Records', sourceEvent: 'census', task: 'Find a census entry' },
   { id: 'conflicting-facts', label: 'Conflicting Facts', short: 'Conflicts', group: 'Intelligence', sourceEvent: '', task: 'Resolve conflicting facts' },
   { id: 'timeline-gaps', label: 'Timeline Gaps', short: 'Gaps', group: 'Intelligence', sourceEvent: '', task: 'Fill the gap in the timeline' },
-  { id: 'research-recommendations', label: 'Research Recommendations', short: 'Recommendations', group: 'Intelligence', sourceEvent: '', task: 'Follow the suggested research' },
   { id: 'missing-military', label: 'Missing Military Service', short: 'Military', group: 'Records', sourceEvent: 'military', task: 'Check for military service' },
   { id: 'missing-probate', label: 'Missing Probate Records', short: 'Probate', group: 'Records', sourceEvent: 'probate', task: 'Look for a will or probate' },
   { id: 'missing-obituary', label: 'Missing Obituaries', short: 'Obituaries', group: 'Records', sourceEvent: 'obituary', task: 'Search newspapers for an obituary' }
@@ -18102,7 +19287,8 @@ function researchQueueScoreFor(facts, options = {}) {
     (priority === 'critical' || priority === 'high' ? q.highPriority : 0) +
     (options.recentActivity ? q.recentActivity : 0) +
     (status === 'backlog' || status === 'in-progress' || status === 'waiting' ? q.backlogStatus : 0) +
-    (Number(config.queueBoost[priority]) || 0);
+    (Number(config.queueBoost[priority]) || 0) +
+    Math.min(5, Math.max(0, Number(options.historicalBoost) || 0));
   return researchClamp(Math.round(raw));
 }
 
@@ -18717,6 +19903,8 @@ function analyticsFingerprint(person, events) {
 }
 
 function analyticsInvalidate(personId) {
+  if (typeof familyEventGraph !== 'undefined') familyEventGraph = null;
+  if (typeof timelineInvalidate === 'function') timelineInvalidate();
   if (typeof researchSummaryInvalidate === 'function') researchSummaryInvalidate(personId ? `person:${personId}` : 'tree-change', personId);
   if (personId) {
     analyticsCache.delete(personId);
@@ -18913,7 +20101,7 @@ const conflictStatuses = ['open', 'investigating', 'resolved', 'ignored'];
 const conflictStorageKey = 'kinship-atlas:conflict-status:v2';
 
 // A gap shorter than this is normal life, not a research gap.
-const defaultGapThresholdYears = 15;
+const defaultGapThresholdYears = 80;
 const gapThresholdStorageKey = 'kinship-atlas:timeline-gap-threshold:v1';
 let gapThresholdTree = '';
 let gapThresholdValue = defaultGapThresholdYears;
@@ -18926,7 +20114,7 @@ function researchGapThreshold() {
     gapThresholdValue = defaultGapThresholdYears;
     if (value !== undefined) {
       if (Number.isInteger(value) && value >= 1 && value <= 200) gapThresholdValue = value;
-      else showToast('The saved timeline gap threshold is invalid; using 15 years.');
+      else showToast('The saved timeline gap threshold is invalid; using 80 years.');
     }
     gapThresholdTree = tree;
   }
@@ -19038,9 +20226,7 @@ const conflictRules = [
   { key: 'death', label: 'Death place', field: 'place', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
   { key: 'marriage', label: 'Marriage date', field: 'date', normalize: (value) => analyticsYear(value) },
   { key: 'marriage', label: 'Marriage place', field: 'place', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
-  { key: 'occupation', label: 'Occupation', field: 'value', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
   { key: 'education', label: 'Education', field: 'value', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
-  { key: 'military', label: 'Military service', field: 'value', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() },
   { key: 'custom', label: 'Custom event', field: 'value', normalize: (value) => String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() }
 ];
 
@@ -19061,10 +20247,10 @@ function buildConflictCandidates(analysis) {
     const contexts = new Map();
     for (const fact of facts) {
       const context = rule.key === 'marriage' ? fact.familyId || fact.spouseId || fact.year || 'undated'
-        : ['occupation', 'education', 'military', 'custom'].includes(rule.key)
+        : ['education', 'custom'].includes(rule.key)
           ? `${rule.key === 'custom' ? normalizeConflictText(fact.detail) : ''}:${normalizeConflictText(fact.date)}:${normalizeConflictText(fact.place)}`
           : '';
-      if (['occupation', 'education', 'military', 'custom'].includes(rule.key) && !fact.year) continue;
+      if (['education', 'custom'].includes(rule.key) && !fact.year) continue;
       if (!contexts.has(context)) contexts.set(context, new Map());
       const groups = contexts.get(context);
       const raw = fact[rule.field] || '';
@@ -19141,7 +20327,7 @@ function buildGapCandidates(analysis, threshold) {
     const fromYear = new Date(previous.dateRange.to).getUTCFullYear();
     const toYear = new Date(current.dateRange.from).getUTCFullYear();
     const length = toYear - fromYear;
-    if (length <= threshold) {
+    if (length < threshold) {
       if (current.dateRange.to >= previous.dateRange.to) previous = current;
       continue;
     }
@@ -19234,6 +20420,7 @@ let recommendationCatalogue = null;
 let recommendationSourceList = [];
 let recommendationSourcesDirty = true;
 let recommendationSourceRevision = 0;
+let recommendationHistoricalRevision = 0;
 let recommendationSourceSignature = '';
 const recommendationSourceQueries = new Map();
 
@@ -19249,6 +20436,14 @@ function researchIntelligenceSourcesChanged(signature) {
 function researchIntelligenceResearchChanged(personId) {
   recommendationRevisions.set(personId, (recommendationRevisions.get(personId) || 0) + 1);
   researchSummaryInvalidate('journal-or-hypothesis', personId);
+}
+
+function researchIntelligenceHistoricalChanged(personId) {
+  if (personId) researchIntelligenceResearchChanged(personId);
+  else {
+    recommendationHistoricalRevision += 1;
+    researchSummaryInvalidate('historical-events');
+  }
 }
 
 function recommendationSources(country, eventType) {
@@ -19347,7 +20542,7 @@ function buildRecommendations(analysis, inputs) {
   });
   if (inputs.gaps.length) push({
     id: `${analysis.personId}:timeline-records`, title: 'Fill timeline gaps',
-    reason: `${inputs.gaps.length} timeline gaps exceed ${inputs.threshold} years; the longest is ${Math.max(...inputs.gaps.map((gap) => gap.years))} years.`,
+    reason: `${inputs.gaps.length} timeline gaps are at least ${inputs.threshold} years; the longest is ${Math.max(...inputs.gaps.map((gap) => gap.years))} years.`,
     recordTypes: [...new Set(inputs.gaps.flatMap((gap) => gap.suggestions))]
   });
   const occupations = analysis.eventsByType.get('occupation') || [];
@@ -19386,6 +20581,18 @@ function buildRecommendations(analysis, inputs) {
     });
   }
   return recommendations.map((entry) => {
+    const historicalRules = [
+      { pattern: /:military$/, impacts: /military|war/i, records: ['Military Archives', 'War Records'] },
+      { pattern: /:(?:migration|naturalisation|journey-records)$/, impacts: /migration|settlement/i, records: ['Passenger Lists', 'Immigration'] },
+      { pattern: /:occupation-records$/, impacts: /occupation|economic|industrial/i, records: ['Employment Records', 'Newspapers'] }
+    ];
+    const rule = historicalRules.find((candidate) => candidate.pattern.test(entry.id));
+    const context = rule ? (inputs.historicalContext || []).filter(({ event }) =>
+      rule.impacts.test([event.category, ...(event.impactTypes || [])].join(' '))) : [];
+    if (context.length) {
+      entry.reason += ` Approved historical context: ${context.map(({ event }) => event.title).join(', ')}. These are research leads, not evidence of personal impact.`;
+      entry.recordTypes = [...new Set([...(entry.recordTypes || []), ...rule.records])];
+    }
     const eventType = /military/.test(entry.id) ? 'military' : /migration|naturalisation|journey/.test(entry.id) ? 'immigration'
       : /occupation/.test(entry.id) ? 'occupation' : 'census';
     const suggestedSources = entry.id.endsWith(':journal-review') ? []
@@ -19403,13 +20610,15 @@ function recommendationsFor(personOrId) {
   const catalogue = window.KINSHIP_RESEARCH_SOURCES;
   let cached = recommendationCache.get(analysis);
   if (!cached || cached.revision !== revision || cached.threshold !== threshold || cached.catalogue !== catalogue
-      || cached.sourceRevision !== recommendationSourceRevision) {
+      || cached.sourceRevision !== recommendationSourceRevision || cached.historicalRevision !== recommendationHistoricalRevision) {
     const inputs = {
       ...analysis.recommendationInputs, threshold,
       gaps: gapsFor(analysis.personId, threshold),
-      journal: journalEntries(analysis.personId), hypotheses: hypothesesFor(analysis.personId)
+      journal: journalEntries(analysis.personId), hypotheses: hypothesesFor(analysis.personId),
+      historicalContext: typeof historicalApprovedContext === 'function' ? historicalApprovedContext(analysis.personId) : []
     };
-    cached = { revision, threshold, catalogue, sourceRevision: recommendationSourceRevision, rows: buildRecommendations(analysis, inputs) };
+    cached = { revision, threshold, catalogue, sourceRevision: recommendationSourceRevision,
+      historicalRevision: recommendationHistoricalRevision, rows: buildRecommendations(analysis, inputs) };
     recommendationCache.set(analysis, cached);
   }
   return cached.rows.map((row) => ({ ...row, status: conflictStatusOf(row.id) }));
@@ -19723,6 +20932,4355 @@ function researchPreferencesSet(key, value) {
   researchPreferencesSave();
   return true;
 }
+  // ---------------------------------------------------------------------------
+  // 23f. Biography Builder
+  // ---------------------------------------------------------------------------
+  // Generates a narrative biography for one person from facts already stored in
+  // the tree: life events, relationships, sources, media, the research journal
+  // and hypotheses. It is a generated VIEW: nothing is written to the GEDCOM.
+  //
+  // Rules enforced by construction:
+  //   * Every sentence is built from a recorded value. Nothing is invented.
+  //   * A missing date, place or relationship simply omits that clause.
+  //   * Sections with no content are dropped, so the output never shows an
+  //     empty "Military Service" heading for someone who never served.
+  //   * Journal notes appear only when explicitly tagged "significant".
+  //   * Hypotheses are clearly separated from facts and only active ones show.
+  //
+  // The engine returns plain data (biographyBuild). Rendering (biographyRender)
+  // and printing (biographyPrint) are separate, so tests exercise the narrative
+  // without a DOM.
+
+  const biographySettingsStorageKey = 'kinship-atlas:biography-settings:v1';
+
+  // Same data, four lengths. "standard" is the default.
+  const biographyStyles = [
+    { id: 'brief', label: 'Brief Summary' },
+    { id: 'standard', label: 'Standard Biography' },
+    { id: 'detailed', label: 'Detailed Biography' },
+    { id: 'book', label: 'Book Chapter' }
+  ];
+
+  // Everything defaults on; a saved record only overrides what it names.
+  function biographyDefaultSettings() {
+    return {
+      includeResearchNotes: true,
+      includeSources: true,
+      includeTimeline: true,
+      includeHypotheses: true,
+      printPhotos: true,
+      style: 'standard'
+    };
+  }
+
+  function biographyNormalizeSettings(saved) {
+    const settings = biographyDefaultSettings();
+    if (!saved || typeof saved !== 'object') return settings;
+    for (const key of ['includeResearchNotes', 'includeSources', 'includeTimeline', 'includeHypotheses', 'printPhotos']) {
+      if (typeof saved[key] === 'boolean') settings[key] = saved[key];
+    }
+    if (biographyStyles.some((style) => style.id === saved.style)) settings.style = saved.style;
+    return settings;
+  }
+
+  function biographyLoadSettings() {
+    let saved = null;
+    try { saved = readSelection(biographySettingsStorageKey); } catch { saved = null; }
+    return biographyNormalizeSettings(saved);
+  }
+
+  function biographySaveSettings(settings) {
+    const normalized = biographyNormalizeSettings(settings);
+    let ok = false;
+    try { ok = storeSelection(biographySettingsStorageKey, normalized) !== false; } catch { ok = false; }
+    return { settings: normalized, saved: ok };
+  }
+
+  // ---- Text helpers (pure) ----
+
+  // A GEDCOM date split into its parts, without ever completing a missing one.
+  // "12 MAR 1842" -> { day: 12, month: 'March', year: 1842, text: '12 MAR 1842',
+  // qualifier: '' }. "ABT 1842" keeps its qualifier so the prose can say "about".
+  function biographyDateParts(date) {
+    const text = String(date || '').trim();
+    const result = { day: null, month: '', year: null, text, qualifier: '', range: false };
+    if (!text) return result;
+    const upper = text.toLocaleUpperCase();
+    if (/^(BET|FROM)\b/.test(upper)) result.range = true;
+    else if (/^(BEF|AFT|ABT|ABOUT|CAL|EST|C)\b/.test(upper)) {
+      result.qualifier = upper.split(/\s+/)[0].replace('ABOUT', 'ABT');
+      if (result.qualifier === 'C') result.qualifier = 'ABT';
+    }
+    const monthNames = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+    const full = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const yearMatch = upper.match(/\b(\d{4})\b/);
+    if (yearMatch) result.year = Number(yearMatch[1]);
+    const monthMatch = upper.match(/\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\b/);
+    if (monthMatch) result.month = full[monthNames.indexOf(monthMatch[1])];
+    const dayMatch = upper.match(/\b(\d{1,2})\s+(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)/);
+    if (dayMatch) result.day = Number(dayMatch[1]);
+    return result;
+  }
+
+  // A date as it reads inside a sentence. The original string is never
+  // reinterpreted: a year-only date stays a year, an "ABT" stays "about".
+  function biographyDatePhrase(date) {
+    const parts = biographyDateParts(date);
+    if (!parts.text) return '';
+    if (parts.range) return parts.text.toLowerCase().replace(/\b(bet|from|and|to)\b/gi, (word) => word.toLowerCase());
+    const qualifier = { ABT: 'about ', BEF: 'before ', AFT: 'after ', CAL: 'about ', EST: 'about ' }[parts.qualifier] || '';
+    if (parts.day && parts.month && parts.year) return `${qualifier}${parts.day} ${parts.month} ${parts.year}`;
+    if (parts.month && parts.year) return `${qualifier}${parts.month} ${parts.year}`;
+    if (parts.year) return `${qualifier}${parts.year}`;
+    return parts.text;
+  }
+
+  function biographyYear(date) {
+    return biographyDateParts(date).year;
+  }
+
+  // "a" / "an" chosen by the first sound of the following word.
+  function biographyArticle(word) {
+    return /^[aeiou]/i.test(String(word || '').trim()) ? 'an' : 'a';
+  }
+
+  function biographySentence(text) {
+    const value = String(text || '').trim();
+    if (!value) return '';
+    return /[.!?]$/.test(value) ? value : `${value}.`;
+  }
+
+  function biographyJoin(parts) {
+    const items = parts.filter(Boolean);
+    if (items.length <= 1) return items.join('');
+    if (items.length === 2) return `${items[0]} and ${items[1]}`;
+    return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+  }
+
+  // "1842–1912", "b. 1842", "d. 1912", or "" when neither year is known.
+  function biographyLifespan(birthDate, deathDate) {
+    const birth = biographyYear(birthDate);
+    const death = biographyYear(deathDate);
+    if (birth && death) return `${birth}–${death}`;
+    if (birth) return `b. ${birth}`;
+    if (death) return `d. ${death}`;
+    return '';
+  }
+
+  // A count as words for small numbers, digits above ten.
+  const biographyNumberWords = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+  function biographyCount(count) {
+    return count >= 0 && count < biographyNumberWords.length ? biographyNumberWords[count] : String(count);
+  }
+
+  // ---- Data gathering (pure reads, no DOM) ----
+
+  // The events that describe a life, grouped by fact key. Marriage and divorce
+  // come from the FAM records (see marriageEventsFor) so a marriage is never
+  // missed just because it is stored on the family rather than the person.
+  function biographyEventsFor(person) {
+    const events = [...(person?.events || []), ...(typeof marriageEventsFor === 'function' ? marriageEventsFor(person) : [])].filter(Boolean);
+    return events.map((event) => ({
+      type: String(event.type || '').toUpperCase(),
+      detail: event.detail || '',
+      title: event.title || '',
+      date: event.date || '',
+      place: event.place || '',
+      value: event.value || '',
+      notes: Array.isArray(event.notes) ? event.notes.filter(Boolean) : [],
+      sources: Array.isArray(event.sources) ? event.sources : [],
+      mediaPaths: Array.isArray(event.mediaPaths) ? event.mediaPaths : [],
+      spouseId: event.spouseId || '',
+      familyId: event.familyId || '',
+      notable: Boolean(event.notable)
+    }));
+  }
+
+  // The fact key for an event, matching the analytics engine so the biography and
+  // the Research Centre agree about what an event is.
+  function biographyFactKey(event) {
+    if (typeof analyticsFactKey === 'function') return analyticsFactKey(event);
+    return String(event?.type || '').toLowerCase();
+  }
+
+  function biographyEventsOfKey(events, key) {
+    return events.filter((event) => biographyFactKey(event) === key);
+  }
+
+  // A person's relationships, resolved to names and years. Only recorded people
+  // appear; an unrecorded parent slot is simply absent, never invented.
+  function biographyRelations(person) {
+    const read = (id) => {
+      const related = state.people.get(id);
+      if (!related) return null;
+      const birth = related.events.find((event) => event.type === 'BIRT')?.date || '';
+      const death = related.events.find((event) => event.type === 'DEAT')?.date || '';
+      return { id, name: related.name, sex: related.sex, birthDate: birth, deathDate: death, lifespan: biographyLifespan(birth, death) };
+    };
+    const parents = (typeof parentsOf === 'function' ? parentsOf(person.id) : []).map(read).filter(Boolean);
+    const siblings = (typeof siblingsOf === 'function' ? siblingsOf(person.id) : []).map(read).filter(Boolean);
+    const partners = (typeof partnersOf === 'function' ? partnersOf(person.id) : []).map((entry) => {
+      const info = read(entry.id);
+      if (!info) return null;
+      info.family = entry.family || null;
+      return info;
+    }).filter(Boolean);
+    const children = (typeof childrenOf === 'function' ? childrenOf(person.id) : []).map(read).filter(Boolean);
+    return { parents, siblings, partners, children };
+  }
+
+  // Journal entries the user has explicitly marked significant. There is no
+  // dedicated flag on a journal entry, so the marker is a tag named
+  // "significant" (any case). Everything else stays out of the biography.
+  function biographySignificantJournal(personId) {
+    if (typeof journalEntries !== 'function') return [];
+    return journalEntries(personId).filter((entry) =>
+      (entry.tags || []).some((tag) => String(tag).trim().toLocaleLowerCase() === 'significant'));
+  }
+
+  // Only active theories: an open or likely hypothesis. Verified ones have become
+  // facts, and rejected ones are not current research questions.
+  function biographyActiveHypotheses(personId) {
+    if (typeof hypothesesFor !== 'function') return [];
+    return hypothesesFor(personId).filter((hypothesis) => hypothesis.status === 'open' || hypothesis.status === 'likely');
+  }
+
+  // Distinct places in the order they appear, used for "primary location".
+  function biographyPrimaryLocation(events) {
+    const rank = { birth: 0, residence: 1, death: 2, burial: 3, census: 4 };
+    const candidates = [];
+    for (const event of events) {
+      if (!event.place) continue;
+      const key = biographyFactKey(event);
+      if (!(key in rank)) continue;
+      candidates.push({ place: event.place, rank: rank[key], year: biographyYear(event.date) || 0 });
+    }
+    candidates.sort((left, right) => left.rank - right.rank || left.year - right.year);
+    return candidates.length ? candidates[0].place : '';
+  }
+
+  // The distinct places a person is recorded at, for Travel and Migration.
+  function biographyPlaces(events) {
+    const seen = new Map();
+    for (const event of events) {
+      const place = String(event.place || '').trim();
+      if (!place) continue;
+      if (!seen.has(place)) seen.set(place, { place, firstYear: biographyYear(event.date), keys: new Set() });
+      const entry = seen.get(place);
+      entry.keys.add(biographyFactKey(event));
+      if (!entry.firstYear && biographyYear(event.date)) entry.firstYear = biographyYear(event.date);
+    }
+    return [...seen.values()].sort((left, right) => (left.firstYear || 9999) - (right.firstYear || 9999));
+  }
+
+  // ---- Narrative engine (pure) ----
+
+  // Builds the biography for one person. `settings` and `style` default to the
+  // saved preference, but may be passed in so tests and the live settings panel
+  // share one code path.
+  function biographyBuild(person, options = {}) {
+    if (!person) return null;
+    const settings = biographyNormalizeSettings(options.settings || biographyLoadSettings());
+    const style = biographyStyles.some((entry) => entry.id === (options.style || settings.style)) ? (options.style || settings.style) : 'standard';
+    const events = biographyEventsFor(person);
+    const relations = biographyRelations(person);
+    const birthEvent = biographyEventsOfKey(events, 'birth')[0] || null;
+    const deathEvent = biographyEventsOfKey(events, 'death')[0] || null;
+    const birthDate = birthEvent?.date || '';
+    const deathDate = deathEvent?.date || '';
+    const lifespan = biographyLifespan(birthDate, deathDate);
+    const primaryLocation = biographyPrimaryLocation(events);
+    const photo = typeof primaryImageFor === 'function' ? primaryImageFor(person) : null;
+    const journal = settings.includeResearchNotes ? biographySignificantJournal(person.id) : [];
+    const hypotheses = settings.includeHypotheses ? biographyActiveHypotheses(person.id) : [];
+    const historicalTimeline = !options.approvedHistoricalOnly && style === 'detailed' && typeof historicalRelevantTimeline === 'function'
+      ? historicalRelevantTimeline(person) : null;
+    const relevantIds = historicalTimeline ? new Set(historicalTimeline.map((item) => item.event.id)) : null;
+    const historicalContext = (typeof historicalApprovedContext === 'function' ? historicalApprovedContext(person.id) : [])
+      .filter(({ event }) => !relevantIds || relevantIds.has(event.id));
+    const familyContext = typeof familyEventsFor === 'function' ? familyEventsFor(person.id) : [];
+    const relationshipEvents = style === 'detailed' && typeof timelineRelationshipEvents === 'function'
+      ? timelineRelationshipEvents(person) : [];
+    const sourceIds = [...new Set([...biographySourceIds(person, events), ...familyContext.flatMap(({ event }) => event.sources)])];
+
+    const ctx = {
+      person, events, relations, settings, style, birthEvent, deathEvent, birthDate, deathDate, lifespan,
+      primaryLocation, journal, hypotheses, historicalContext, historicalTimeline, familyContext, birthYear: biographyYear(birthDate), deathYear: biographyYear(deathDate)
+    };
+
+    const sections = [];
+    const timelineLifeEvents = options.timelineModel?.byKind?.get('life')?.map((row) => row.event) || person.events;
+    const assignedPeriods = new Map(historicalContext.map(({ event, link }) => [link,
+      (link.periods || []).length ? link.periods : options.approvedHistoricalOnly && typeof timelineHistoricalPeriod === 'function'
+        && biographyPossibleLifetimeOverlap(event, events) ? [timelineHistoricalPeriod(person, event, timelineLifeEvents)] : []]));
+    const periodSections = {
+      overview: ['birth'], childhood: ['childhood'], education: ['education'], occupation: ['occupation'],
+      military: ['military'], travel: ['migration'], marriage: ['marriage'], later: ['residence', 'retirement'], death: ['death']
+    };
+    const push = (section, id = '', title = '') => {
+      const categorySections = { Business: 'occupation', Agriculture: 'occupation', Financial: 'occupation',
+        Property: 'later', Migration: 'travel', Settlement: 'travel', Military: 'military', Education: 'education',
+        Community: 'community', Religion: 'community', Organisation: 'community', 'Family Milestone': 'marriage', 'Family Gathering': 'marriage', Custom: 'overview' };
+      const shared = familyContext.filter(({ event }) => (style === 'brief' ? 'overview' : categorySections[event.category] || 'overview') === (id || section?.id));
+      if (shared.length) {
+        section = section || { id, title, paragraphs: [] };
+        section.entries = [...(section.entries || []), ...shared.map(({ event, link }) => familyEventBiographyEntry(event, link))];
+      }
+      const related = historicalContext.filter(({ link }) => assignedPeriods.get(link).some((period) => (periodSections[id] || []).includes(period)));
+      if (related.length) {
+        section = section || { id, title, paragraphs: [] };
+        section.paragraphs.push(options.approvedHistoricalOnly
+          ? 'The following approved historical context is shown with this life period. Chronological overlap does not establish personal experience or influence.'
+          : 'The researcher associated the following historical context with this life period; it does not establish personal experience.');
+        section.entries = [...(section.entries || []), ...related.map(biographyHistoricalEntry)];
+      }
+      if (!section) return;
+      const hasContent = (section.paragraphs && section.paragraphs.some(Boolean))
+        || (section.lists && section.lists.some((list) => list.items && list.items.length))
+        || (section.entries && section.entries.length);
+      if (hasContent) sections.push(section);
+    };
+
+    push(biographySectionOverview(ctx), 'overview', 'Overview');
+    if (style !== 'brief') {
+      push(biographySectionFamily(ctx));
+      push(biographySectionChildhood(ctx), 'childhood', 'Childhood and Early Life');
+      push(biographySectionEducation(ctx), 'education', 'Education');
+      push(biographySectionOccupation(ctx), 'occupation', 'Occupation');
+      push(biographySectionMilitary(ctx), 'military', 'Military Service');
+      push(biographySectionMigration(ctx), 'travel', 'Travel and Migration');
+      push(biographySectionMarriage(ctx), 'marriage', 'Marriage and Family');
+      push(biographySectionAchievements(ctx));
+      push(biographySectionCommunity(ctx), 'community', 'Community and Family Organisations');
+      push(biographySectionLaterLife(ctx), 'later', 'Later Life');
+    }
+    push(biographySectionDeath(ctx), 'death', 'Death and Legacy');
+    if (relationshipEvents.length) push({
+      id: 'relationship-events', title: 'Relationship Events During Lifetime',
+      paragraphs: ['These recorded events may overlap the lifespan; uncertain dates are shown as recorded.'],
+      entries: relationshipEvents.map((item) => ({ title: item.title, date: item.event.date,
+        text: item.event.place || '', relationshipEvent: true }))
+    });
+    if (historicalContext.length) {
+      push({
+        id: 'historical-context',
+        title: 'Historical Context',
+        paragraphs: ['The following approved context is research interpretation, not a personal fact.'],
+        entries: historicalContext.map(biographyHistoricalEntry)
+      });
+    }
+    if (historicalTimeline) {
+      const suggestions = historicalTimeline.filter((item) => item.status === 'suggested');
+      if (suggestions.length) push({
+        id: 'historical-suggestions', title: 'Suggested Historical Context',
+        paragraphs: ['These unapproved suggestions match recorded place labels or worldwide events. They do not establish personal experience or impact.'],
+        entries: suggestions.map((item) => ({
+          title: `${item.event.title} — ${item.boundary}`, date: item.date,
+          text: `${item.reason}. Sources: ${item.sourceIds.join(', ')}.`
+        }))
+      });
+    }
+    const lifetimeContext = historicalContext.filter(({ event }) => biographyPossibleLifetimeOverlap(event, events));
+    if (lifetimeContext.length) push({
+      id: 'historical-lifetime', title: 'Historical Events During Lifetime',
+      paragraphs: ['These approved events may overlap the recorded lifespan. Dates may be uncertain; overlap does not establish personal experience or impact.'],
+      entries: lifetimeContext.slice().sort((a, b) => (a.event.category || 'Other').localeCompare(b.event.category || 'Other')
+        || a.event.startDate.localeCompare(b.event.startDate))
+        .map((item) => ({ ...biographyHistoricalEntry(item), title: `${item.event.category || 'Other'} — ${item.event.title}` }))
+    });
+    if (settings.includeResearchNotes) {
+      push(biographySectionResearchNotes(ctx));
+      push(biographySectionHypotheses(ctx));
+    }
+
+    const timeline = settings.includeTimeline ? options.timelineModel
+      ? options.timelineModel.rows.filter((row) => row.kind !== 'historical' || !options.approvedHistoricalOnly || row.status === 'approved')
+        .map((row) => ({ year: row.year ?? 'Undated',
+        label: `${row.date ? `${row.date}: ` : ''}${row.title}${row.sharedFamilyEvent ? ` - Family Event (${row.link.relationshipType}; ${row.link.participationStatus})` : row.kind === 'family' ? ` - ${state.people.get(row.ownerId)?.name || 'Unavailable person'}` : ''}`,
+        place: row.sharedFamilyEvent ? row.event.location : row.kind === 'historical' ? '' : row.event.place || '', historical: row.kind === 'historical', familyEvent: row.sharedFamilyEvent === true }))
+      : biographyTimeline(ctx) : [];
+
+    return {
+      personId: person.id,
+      name: person.name,
+      style,
+      settings,
+      header: {
+        photoPath: photo?.path || '',
+        photoFile: photo?.file || null,
+        name: person.name,
+        birth: biographyDatePhrase(birthDate),
+        birthPlace: birthEvent?.place || '',
+        death: biographyDatePhrase(deathDate),
+        deathPlace: deathEvent?.place || '',
+        lifespan,
+        primaryLocation
+      },
+      sections,
+      timeline,
+      sources: { count: sourceIds.length, ids: sourceIds },
+      hypotheses,
+      journal,
+      generatedAt: Date.now()
+    };
+  }
+
+  function biographyHistoricalEntry({ event, link }) {
+    const citations = (event.citations || []).map((citation) => {
+      const conflicts = (citation.conflicts || []).map((conflict) => `${conflict.field}: ${conflict.value}${conflict.notes ? ` (${conflict.notes})` : ''}`).join('; ');
+      return `${citation.sourceId} [checked: ${(citation.fields || []).join(', ') || 'not specified'}]${citation.notes ? `: ${citation.notes}` : ''}${conflicts ? `. Conflicting evidence: ${conflicts}` : ''}`;
+    });
+    const date = event.endDate && event.endDate !== event.startDate
+      ? event.startDate ? `${event.startDate} – ${event.endDate}` : `End: ${event.endDate}`
+      : event.startDate || '';
+    return {
+      title: event.title, date,
+      text: [link.commentary, (event.tags || []).length ? `Historical themes: ${event.tags.join(', ')}.` : '',
+        citations.length ? `Sources: ${citations.join('; ')}` : 'No historical citations recorded.'].filter(Boolean).join(' ')
+    };
+  }
+
+  function biographyPossibleLifetimeOverlap(event, personalEvents) {
+    if (typeof analyticsDateRange !== 'function' || !event.startDate) return false;
+    if (Number(event.startDate.slice(0, 4)) < 1000 || (event.endDate && Number(event.endDate.slice(0, 4)) < 1000)) return false;
+    const citations = event.citations || [];
+    if (!citations.some((citation) => (citation.fields || []).includes('startDate'))
+        || (event.endDate && !citations.some((citation) => (citation.fields || []).includes('endDate')))
+        || citations.some((citation) => (citation.conflicts || []).some((conflict) => ['startDate', 'endDate'].includes(conflict.field)))) return false;
+    const bounds = (date) => {
+      const [year, month, day] = date.split('-').map(Number);
+      return { from: Date.UTC(year, (month || 1) - 1, day || 1),
+        to: day ? Date.UTC(year, month - 1, day) : month ? Date.UTC(year, month, 0) : Date.UTC(year, 11, 31) };
+    };
+    const birthDates = biographyEventsOfKey(personalEvents, 'birth').map((item) => analyticsDateRange(item.date));
+    const deathDates = biographyEventsOfKey(personalEvents, 'death').map((item) => analyticsDateRange(item.date));
+    if (!birthDates.length || !deathDates.length || [...birthDates, ...deathDates].some((range) =>
+      !range || !Number.isFinite(range.from) || !Number.isFinite(range.to))) return false;
+    const earliestBirth = Math.min(...birthDates.map((range) => range.from));
+    const latestDeath = Math.max(...deathDates.map((range) => range.to));
+    const start = bounds(event.startDate);
+    const end = bounds(event.endDate || event.startDate);
+    return earliestBirth <= latestDeath && start.from <= latestDeath && end.to >= earliestBirth;
+  }
+
+  // Every distinct source cited by the person or any of their events.
+  function biographySourceIds(person, events) {
+    const ids = new Set(person?.sourceIds || []);
+    for (const event of events) for (const id of event.sources || []) ids.add(id);
+    for (const partner of (person?.spouseFamilyIds || [])) {
+      const family = state.families.get(partner);
+      if (family?.sourceIds) for (const id of family.sourceIds) ids.add(id);
+    }
+    return [...ids].filter(Boolean);
+  }
+
+  // Pronouns from the recorded sex; neutral "they/their" when unknown or other.
+  function biographyPronouns(person) {
+    const sex = person?.sex;
+    if (sex === 'M') return { subject: 'he', object: 'him', possessive: 'his', be: 'was', has: 'had' };
+    if (sex === 'F') return { subject: 'she', object: 'her', possessive: 'her', be: 'was', has: 'had' };
+    return { subject: 'they', object: 'them', possessive: 'their', be: 'was', has: 'had' };
+  }
+
+  // The name prose uses after the full name is introduced.
+  function biographyShortName(person) {
+    const given = String(person?.givenName || '').trim().split(/\s+/)[0];
+    return given || String(person?.name || '').trim() || 'This person';
+  }
+
+  // A place clause: " in Melbourne, Victoria, Australia", or "" when unrecorded.
+  function biographyPlaceClause(place, preposition = 'in') {
+    const value = String(place || '').trim();
+    return value ? ` ${preposition} ${value}` : '';
+  }
+
+  // "They" / "He" / "She" as the first word of a sentence.
+  function biographySubject(person) {
+    const subject = biographyPronouns(person).subject;
+    return subject === 'they' ? 'They' : `${subject[0].toUpperCase()}${subject.slice(1)}`;
+  }
+
+  // The subject in lower case, for use after a name.
+  function biographyVerb(person) {
+    return biographyPronouns(person).subject === 'they' ? 'were' : 'was';
+  }
+
+  // ---- Section: Overview ----
+
+  function biographySectionOverview(ctx) {
+    const { person, birthEvent, deathEvent, birthDate, deathDate, relations, style } = ctx;
+    const p = biographyPronouns(person);
+    const name = person.name;
+    const short = biographyShortName(person);
+    const paragraphs = [];
+
+    // Opening: birth, place and date, only from recorded facts.
+    const birthParts = [];
+    const birthPhrase = biographyDatePhrase(birthDate);
+    const birthPlace = birthEvent?.place || '';
+    if (birthPlace && birthPhrase) birthParts.push(`was born${biographyPlaceClause(birthPlace)} in ${birthPhrase}`);
+    else if (birthPlace) birthParts.push(`was born${biographyPlaceClause(birthPlace)}`);
+    else if (birthPhrase) birthParts.push(`was born in ${birthPhrase}`);
+    if (birthParts.length) paragraphs.push(biographySentence(`${name} ${birthParts[0]}`));
+
+    // Parents named only when recorded, in birth order rather than array order
+    // so the father is not arbitrarily second.
+    if (relations.parents.length === 1) {
+      paragraphs.push(biographySentence(`${biographySubject(person)} ${biographyVerb(person)} the child of ${relations.parents[0].name}`));
+    } else if (relations.parents.length === 2) {
+      paragraphs.push(biographySentence(`${biographySubject(person)} ${biographyVerb(person)} the child of ${relations.parents[0].name} and ${relations.parents[1].name}`));
+    } else if (relations.parents.length > 2) {
+      paragraphs.push(biographySentence(`${biographySubject(person)} ${biographyVerb(person)} the child of ${biographyJoin(relations.parents.map((parent) => parent.name))}`));
+    }
+
+    // Death summary.
+    const deathPhrase = biographyDatePhrase(deathDate);
+    const deathPlace = deathEvent?.place || '';
+    if (deathPhrase && deathPlace) paragraphs.push(biographySentence(`${short} died${biographyPlaceClause(deathPlace)} in ${deathPhrase}`));
+    else if (deathPhrase) paragraphs.push(biographySentence(`${short} died in ${deathPhrase}`));
+    else if (deathPlace) paragraphs.push(biographySentence(`${short} died${biographyPlaceClause(deathPlace)}`));
+
+    // A single-line life summary for brief style and as a fallback opening.
+    if (!paragraphs.length) {
+      paragraphs.push(biographySentence(`${name} appears in the records, though few life events have been recorded`));
+    }
+
+    if (style === 'brief') {
+      const occupation = biographyEventsOfKey(ctx.events, 'occupation')[0]?.value;
+      if (occupation) paragraphs.push(biographySentence(`${p.subject === 'they' ? 'They' : `${p.subject[0].toUpperCase()}${p.subject.slice(1)}`} worked as ${biographyArticle(occupation)} ${occupation.toLocaleLowerCase()}`));
+      const marriage = biographyEventsOfKey(ctx.events, 'marriage')[0];
+      if (marriage) {
+        const spouse = marriage.spouseId && state.people.get(marriage.spouseId);
+        const year = biographyYear(marriage.date);
+        if (spouse) paragraphs.push(biographySentence(`${short} married ${spouse.name}${year ? ` in ${year}` : ''}`));
+      }
+      if (relations.children.length) paragraphs.push(biographySentence(`The couple had ${biographyCount(relations.children.length)} ${relations.children.length === 1 ? 'child' : 'children'}`));
+    }
+
+    return { id: 'overview', title: 'Overview', paragraphs };
+  }
+
+  // ---- Section: Family ----
+
+  // The relationship summaries, as short factual lists (Checkpoint 3).
+  function biographySectionFamily(ctx) {
+    const { relations } = ctx;
+    const lists = [];
+    const personLine = (info) => [info.name, info.lifespan && `(${info.lifespan})`].filter(Boolean).join(' ');
+    const group = (label, people) => {
+      if (!people.length) return null;
+      return { label, summary: `${people.length} known`, items: people.map(personLine) };
+    };
+    const parents = group('Parents', relations.parents);
+    if (parents) lists.push(parents);
+    const partners = group('Spouses', relations.partners);
+    if (partners) lists.push(partners);
+    if (relations.children.length) {
+      const count = relations.children.length;
+      lists.push({ label: 'Children', summary: `${count} known ${count === 1 ? 'child' : 'children'}`, items: relations.children.map(personLine) });
+    }
+    const siblings = group('Siblings', relations.siblings);
+    if (siblings) lists.push(siblings);
+    return { id: 'family', title: 'Family', paragraphs: [], lists };
+  }
+
+  // ---- Section: Childhood and Early Life ----
+
+  function biographySectionChildhood(ctx) {
+    const { person, birthEvent, relations, events, birthYear, style } = ctx;
+    const p = biographyPronouns(person);
+    const short = biographyShortName(person);
+    const paragraphs = [];
+
+    // Baptism or christening, with its date and place when recorded.
+    for (const [key, word] of [['baptism', 'baptised'], ['christening', 'christened']]) {
+      const event = biographyEventsOfKey(events, key)[0];
+      if (!event) continue;
+      const date = biographyDatePhrase(event.date);
+      const place = event.place ? ` at ${event.place}` : '';
+      if (date) paragraphs.push(biographySentence(`${p.subject === 'they' ? 'They were' : `${p.subject[0].toUpperCase()}${p.subject.slice(1)} was`} ${word}${place} in ${date}`));
+      else if (place) paragraphs.push(biographySentence(`${short} was ${word}${place}`));
+    }
+
+    // Siblings present in childhood: a count, factual only.
+    if (relations.siblings.length && style !== 'brief') {
+      paragraphs.push(biographySentence(`${p.subject === 'they' ? 'They grew' : `${p.subject[0].toUpperCase()}${p.subject.slice(1)} grew`} up with ${biographyCount(relations.siblings.length)} ${relations.siblings.length === 1 ? 'sibling' : 'siblings'}`));
+    }
+
+    // Early residence: any residence event within the first recorded years.
+    const residences = biographyEventsOfKey(events, 'residence')
+      .filter((event) => biographyYear(event.date) && (!birthYear || biographyYear(event.date) - birthYear <= 25));
+    if (residences.length) {
+      const first = residences[0];
+      paragraphs.push(biographySentence(`The earliest recorded residence was${biographyPlaceClause(first.place)}${biographyYear(first.date) ? ` in ${biographyYear(first.date)}` : ''}`));
+    }
+
+    if (!paragraphs.length) return null;
+    return { id: 'childhood', title: 'Childhood and Early Life', paragraphs };
+  }
+
+  // ---- Section: Education ----
+
+  function biographySectionEducation(ctx) {
+    const { events, person } = ctx;
+    const p = biographyPronouns(person);
+    const paragraphs = [];
+    for (const event of biographyEventsOfKey(events, 'education')) {
+      const what = String(event.value || event.detail || '').trim();
+      const date = biographyDatePhrase(event.date);
+      const place = event.place ? ` at ${event.place}` : '';
+      if (what) paragraphs.push(biographySentence(`${p.subject === 'they' ? 'They received' : `${p.subject[0].toUpperCase()}${p.subject.slice(1)} received`} ${biographyArticle(what)} ${what.toLocaleLowerCase()}${place}${date ? ` in ${date}` : ''}`));
+      else if (event.place) paragraphs.push(biographySentence(`Education is recorded${place}${date ? ` in ${date}` : ''}`));
+    }
+    for (const event of biographyEventsOfKey(events, 'graduation')) {
+      const what = String(event.value || event.detail || '').trim();
+      const date = biographyDatePhrase(event.date);
+      const place = event.place ? ` from ${event.place}` : '';
+      paragraphs.push(biographySentence(what
+        ? `Graduated ${what}${place}${date ? ` in ${date}` : ''}`
+        : `${p.subject === 'they' ? 'They graduated' : `${p.subject[0].toUpperCase()}${p.subject.slice(1)} graduated`}${place}${date ? ` in ${date}` : ''}`));
+    }
+    if (!paragraphs.length) return null;
+    return { id: 'education', title: 'Education', paragraphs };
+  }
+
+  // ---- Section: Occupation ----
+
+  function biographySectionOccupation(ctx) {
+    const { events, person } = ctx;
+    const p = biographyPronouns(person);
+    const paragraphs = [];
+    const occupations = biographyEventsOfKey(events, 'occupation').filter((event) => String(event.value || '').trim());
+    if (occupations.length === 1) {
+      const event = occupations[0];
+      const date = biographyDatePhrase(event.date);
+      const place = event.place ? ` at ${event.place}` : '';
+      paragraphs.push(biographySentence(`${p.subject === 'they' ? 'They worked' : `${p.subject[0].toUpperCase()}${p.subject.slice(1)} worked`} as ${biographyArticle(event.value)} ${event.value.toLocaleLowerCase()}${place}${date ? ` in ${date}` : ''}`));
+    } else if (occupations.length > 1) {
+      // Several recorded occupations: a chronological sentence, no invented continuity.
+      const ordered = [...occupations].sort((left, right) => (biographyYear(left.date) || 9999) - (biographyYear(right.date) || 9999));
+      const first = ordered[0];
+      const parts = [`${p.subject === 'they' ? 'They worked' : `${p.subject[0].toUpperCase()}${p.subject.slice(1)} worked`} at various times as ${biographyArticle(first.value)} ${first.value.toLocaleLowerCase()}`];
+      for (const event of ordered.slice(1)) {
+        const year = biographyYear(event.date);
+        parts.push(year ? `later as ${biographyArticle(event.value)} ${event.value.toLocaleLowerCase()} in ${year}` : `and also as ${biographyArticle(event.value)} ${event.value.toLocaleLowerCase()}`);
+      }
+      paragraphs.push(biographySentence(parts.join(', ').replace(/, and also as/, ' and also as')));
+    }
+    // Employment events (typed EVEN) use their own value.
+    for (const event of events.filter((item) => item.type === 'EVEN' && /employ/i.test(item.detail || ''))) {
+      const what = String(event.value || '').trim();
+      if (!what) continue;
+      const year = biographyYear(event.date);
+      paragraphs.push(biographySentence(`${p.subject === 'they' ? 'They were employed' : `${p.subject[0].toUpperCase()}${p.subject.slice(1)} was employed`} as ${biographyArticle(what)} ${what.toLocaleLowerCase()}${year ? ` in ${year}` : ''}`));
+    }
+    const retirement = biographyEventsOfKey(events, 'retirement')[0];
+    if (retirement) {
+      const year = biographyYear(retirement.date);
+      paragraphs.push(biographySentence(`${p.subject === 'they' ? 'They retired' : `${p.subject[0].toUpperCase()}${p.subject.slice(1)} retired`}${year ? ` in ${year}` : ''}`));
+    }
+    if (!paragraphs.length) return null;
+    return { id: 'occupation', title: 'Occupation', paragraphs };
+  }
+
+  // ---- Section: Military Service ----
+
+  function biographySectionMilitary(ctx) {
+    const { events, person } = ctx;
+    const p = biographyPronouns(person);
+    const paragraphs = [];
+    const military = events.filter((event) => biographyFactKey(event) === 'military');
+    for (const event of military) {
+      const what = String(event.value || event.title || event.detail || '').trim();
+      const date = biographyDatePhrase(event.date);
+      const place = event.place ? ` at ${event.place}` : '';
+      paragraphs.push(biographySentence(what
+        ? `Served ${what}${place}${date ? ` in ${date}` : ''}`
+        : `${p.subject === 'they' ? 'They served' : `${p.subject[0].toUpperCase()}${p.subject.slice(1)} served`} in the military${place}${date ? ` in ${date}` : ''}`));
+    }
+    if (!paragraphs.length) return null;
+    return { id: 'military', title: 'Military Service', paragraphs };
+  }
+
+  // ---- Section: Travel and Migration ----
+
+  function biographySectionMigration(ctx) {
+    const { events, person, birthYear, style } = ctx;
+    const paragraphs = [];
+    const moves = [];
+    for (const [key, verb] of [['emigration', 'Emigrated'], ['immigration', 'Immigrated'], ['travel', 'Travelled']]) {
+      for (const event of biographyEventsOfKey(events, key)) {
+        const year = biographyYear(event.date);
+        const from = event.departure ? ` from ${event.departure}` : '';
+        const to = event.place ? ` to ${event.place}` : '';
+        const detail = event.value && event.value !== event.place ? ` ${event.value}` : '';
+        moves.push({ year, text: `${verb}${from}${to}${year ? ` in ${year}` : ''}${detail}`.trim() });
+      }
+    }
+    if (moves.length) {
+      moves.sort((left, right) => (left.year || 9999) - (right.year || 9999));
+      paragraphs.push(...moves.map((move) => biographySentence(move.text)));
+    }
+    // A person recorded in several places but with no migration event: note the
+    // places only, without inventing a journey between them.
+    if (!moves.length && style !== 'brief') {
+      const places = biographyPlaces(events).filter((entry) => !['birth', 'death'].includes([...entry.keys][0]));
+      if (places.length > 1 && birthYear) {
+        const names = places.map((entry) => (entry.firstYear ? `${entry.place} (${entry.firstYear})` : entry.place));
+        paragraphs.push(biographySentence(`Records place ${biographyShortName(person)}${' '}in ${biographyJoin(names)}`));
+      }
+    }
+    if (!paragraphs.length) return null;
+    return { id: 'travel', title: 'Travel and Migration', paragraphs };
+  }
+
+  // ---- Section: Marriage and Family ----
+
+  function biographySectionMarriage(ctx) {
+    const { events, person, relations } = ctx;
+    const p = biographyPronouns(person);
+    const short = biographyShortName(person);
+    const paragraphs = [];
+    const subject = p.subject === 'they' ? 'They' : `${p.subject[0].toUpperCase()}${p.subject.slice(1)}`;
+    const marriages = biographyEventsOfKey(events, 'marriage');
+    for (const marriage of marriages) {
+      const spouse = marriage.spouseId ? state.people.get(marriage.spouseId) : null;
+      const year = biographyYear(marriage.date);
+      const place = marriage.place ? ` at ${marriage.place}` : '';
+      if (spouse) paragraphs.push(biographySentence(`${subject} married ${spouse.name}${place}${year ? ` in ${year}` : ''}`));
+      else if (year || place) paragraphs.push(biographySentence(`${subject} married${place}${year ? ` in ${year}` : ''}`));
+    }
+    // Divorce, factual.
+    for (const divorce of biographyEventsOfKey(events, 'divorce')) {
+      const year = biographyYear(divorce.date);
+      paragraphs.push(biographySentence(`${subject}${divorce.spouseId && state.people.get(divorce.spouseId) ? ` and ${state.people.get(divorce.spouseId).name}` : ''} divorced${year ? ` in ${year}` : ''}`));
+    }
+    // Children: a count and, in longer styles, their names.
+    if (relations.children.length) {
+      const count = relations.children.length;
+      const lead = marriages.length ? 'The couple had' : `${short} had`;
+      paragraphs.push(biographySentence(`${lead} ${biographyCount(count)} ${count === 1 ? 'child' : 'children'}`));
+      if (ctx.style === 'detailed' || ctx.style === 'book') {
+        paragraphs.push(biographySentence(`The children were ${biographyJoin(relations.children.map((child) => child.name))}`));
+      }
+    }
+    if (!paragraphs.length) return null;
+    return { id: 'marriage', title: 'Marriage and Family', paragraphs };
+  }
+
+  // ---- Section: Achievements and Awards ----
+
+  function biographySectionAchievements(ctx) {
+    const { events, person } = ctx;
+    const p = biographyPronouns(person);
+    const paragraphs = [];
+    for (const event of events.filter((item) => biographyFactKey(item) === 'award')) {
+      const what = String(event.value || event.title || event.detail || '').trim();
+      const year = biographyYear(event.date);
+      if (what) paragraphs.push(biographySentence(`${p.subject === 'they' ? 'They received' : `${p.subject[0].toUpperCase()}${p.subject.slice(1)} received`} ${biographyArticle(what)} ${what.toLocaleLowerCase()}${year ? ` in ${year}` : ''}`));
+    }
+    if (!paragraphs.length) return null;
+    return { id: 'achievements', title: 'Achievements and Awards', paragraphs };
+  }
+
+  // ---- Section: Community Involvement ----
+
+  function biographySectionCommunity(ctx) {
+    const { events, person } = ctx;
+    const p = biographyPronouns(person);
+    const paragraphs = [];
+    for (const event of events.filter((item) => item.type === 'EVEN' && /membership|community/i.test(item.detail || ''))) {
+      const what = String(event.value || event.detail || '').trim();
+      const year = biographyYear(event.date);
+      if (what) paragraphs.push(biographySentence(`${p.subject === 'they' ? 'They were a member of' : `${p.subject[0].toUpperCase()}${p.subject.slice(1)} was a member of`} ${what}${year ? ` in ${year}` : ''}`));
+    }
+    for (const event of biographyEventsOfKey(events, 'religious')) {
+      const what = String(event.value || event.detail || '').trim();
+      const year = biographyYear(event.date);
+      if (what) paragraphs.push(biographySentence(`${p.subject === 'they' ? 'They were' : `${p.subject[0].toUpperCase()}${p.subject.slice(1)} was`} recorded as ${what}${year ? ` in ${year}` : ''}`));
+    }
+    if (!paragraphs.length) return null;
+    return { id: 'community', title: 'Community Involvement', paragraphs };
+  }
+
+  // ---- Section: Later Life ----
+
+  function biographySectionLaterLife(ctx) {
+    const { events, person, birthYear, deathYear, primaryLocation } = ctx;
+    const p = biographyPronouns(person);
+    const paragraphs = [];
+    const subject = p.subject === 'they' ? 'They' : `${p.subject[0].toUpperCase()}${p.subject.slice(1)}`;
+    // Residences in later life: those in the last third of the recorded span.
+    const spanStart = birthYear;
+    const spanEnd = deathYear || new Date().getFullYear();
+    const lateFrom = spanStart && spanEnd ? spanStart + Math.round((spanEnd - spanStart) * 0.6) : null;
+    const residences = biographyEventsOfKey(events, 'residence')
+      .filter((event) => biographyYear(event.date) && (!lateFrom || biographyYear(event.date) >= lateFrom));
+    for (const event of residences) {
+      paragraphs.push(biographySentence(`${subject} lived${biographyPlaceClause(event.place)} in ${biographyYear(event.date)}`));
+    }
+    if (!paragraphs.length && primaryLocation && ctx.style !== 'brief') {
+      paragraphs.push(biographySentence(`${subject} ${biographyPronouns(person).subject === 'they' ? 'are' : 'is'} last recorded${biographyPlaceClause(primaryLocation)}`));
+    }
+    const retirement = biographyEventsOfKey(events, 'retirement')[0];
+    if (retirement && biographyYear(retirement.date)) {
+      paragraphs.push(biographySentence(`${subject} retired in ${biographyYear(retirement.date)}`));
+    }
+    if (!paragraphs.length) return null;
+    return { id: 'later', title: 'Later Life', paragraphs };
+  }
+
+  // ---- Section: Death and Legacy ----
+
+  function biographySectionDeath(ctx) {
+    const { events, person, deathDate, deathEvent } = ctx;
+    const short = biographyShortName(person);
+    const paragraphs = [];
+    const deathPhrase = biographyDatePhrase(deathDate);
+    const deathPlace = deathEvent?.place || '';
+    if (deathPhrase) paragraphs.push(biographySentence(`${short} died${biographyPlaceClause(deathPlace)} in ${deathPhrase}`));
+    else if (deathPlace) paragraphs.push(biographySentence(`${short} died${biographyPlaceClause(deathPlace)}`));
+    const burial = biographyEventsOfKey(events, 'burial')[0];
+    if (burial) {
+      const year = biographyYear(burial.date);
+      paragraphs.push(biographySentence(`${short} was buried${biographyPlaceClause(burial.place)}${year ? ` in ${year}` : ''}`));
+    }
+    const cremation = biographyEventsOfKey(events, 'cremation')[0];
+    if (cremation) {
+      const year = biographyYear(cremation.date);
+      paragraphs.push(biographySentence(`${short} was cremated${biographyPlaceClause(cremation.place)}${year ? ` in ${year}` : ''}`));
+    }
+    const probate = biographyEventsOfKey(events, 'probate')[0];
+    if (probate) {
+      const year = biographyYear(probate.date);
+      paragraphs.push(biographySentence(`Probate was recorded${biographyPlaceClause(probate.place)}${year ? ` in ${year}` : ''}`));
+    }
+    if (!paragraphs.length) return null;
+    return { id: 'death', title: 'Death and Legacy', paragraphs };
+  }
+
+  // ---- Section: Research Notes (significant journal entries only) ----
+
+  function biographySectionResearchNotes(ctx) {
+    const { journal, style } = ctx;
+    if (!journal.length) return null;
+    const limit = style === 'brief' ? 2 : style === 'detailed' || style === 'book' ? journal.length : 5;
+    const entries = journal.slice(0, limit).map((entry) => ({
+      date: entry.date || '',
+      title: entry.title || '',
+      text: entry.notes || '',
+      type: (journalEntryTypes.find((item) => item.id === entry.type) || {}).label || entry.type
+    }));
+    return { id: 'research', title: 'Research Notes', paragraphs: ['The following research notes were marked as significant.'], entries };
+  }
+
+  // ---- Section: Current Research Questions / Hypotheses ----
+
+  function biographySectionHypotheses(ctx) {
+    const { hypotheses } = ctx;
+    if (!hypotheses.length) return null;
+    const entries = hypotheses.map((hypothesis) => ({
+      title: hypothesis.title,
+      text: hypothesis.description || '',
+      status: (hypothesisStatuses.find((item) => item.id === hypothesis.status) || {}).label || hypothesis.status,
+      confidence: hypothesis.confidence
+    }));
+    return { id: 'hypotheses', title: 'Current Research Questions', paragraphs: ['The following remain unproven theories and are not established facts.'], entries };
+  }
+
+  // ---- Timeline (Checkpoint 4) ----
+
+  // Key dated events only, oldest first. Duplicates of the same fact/year/place
+  // collapse, and at most one residence per year is shown, so the list never
+  // becomes an event dump.
+  function biographyTimeline(ctx) {
+    const { events, historicalContext = [], historicalTimeline = null } = ctx;
+    const verbFor = (event) => {
+      const key = biographyFactKey(event);
+      return biographyTimelineLabels[key] || null;
+    };
+    const chosen = [];
+    const seen = new Set();
+    const sorted = events
+      .filter((event) => biographyYear(event.date) && verbFor(event))
+      .sort((left, right) => biographyYear(left.date) - biographyYear(right.date));
+    for (const event of sorted) {
+      const year = biographyYear(event.date);
+      const label = biographyTimelineLabel(event);
+      const place = event.place || '';
+      const key = `${year}|${label}|${place}`;
+      if (seen.has(key)) continue;
+      if (biographyFactKey(event) === 'residence' && chosen.some((row) => row.year === year && row.label === label)) continue;
+      seen.add(key);
+      chosen.push({ year, label, place, notable: event.notable });
+    }
+    if (historicalTimeline) {
+      for (const item of historicalTimeline) chosen.push({
+        year: Number(item.date.slice(0, 4)), label: `Historical context: ${item.event.title} — ${item.boundary}`,
+        place: '', historical: true
+      });
+    } else for (const { event } of historicalContext) {
+      if (event.startDate) chosen.push({ year: Number(event.startDate.slice(0, 4)), label: `Historical context: ${event.title}`, place: '', historical: true });
+    }
+    for (const { event, link } of ctx.familyContext || []) chosen.push({
+      year: event.startDate ? Number(event.startDate.slice(0, 4)) : null,
+      label: `Family Event: ${event.title} (${link.relationshipType}; ${link.participationStatus})`, place: event.location, familyEvent: true
+    });
+    // Notables first within the same year, then the usual order.
+    return chosen.sort((left, right) => (left.year ?? Infinity) - (right.year ?? Infinity));
+  }
+
+  const biographyTimelineLabels = {
+    birth: 'Birth', death: 'Death', marriage: 'Marriage', divorce: 'Divorce', occupation: 'Occupation',
+    residence: 'Residence', education: 'Education', graduation: 'Graduation', military: 'Military Service',
+    immigration: 'Immigration', emigration: 'Emigration', naturalisation: 'Naturalisation', burial: 'Burial',
+    cremation: 'Cremation', census: 'Census', baptism: 'Baptism', christening: 'Christening',
+    confirmation: 'Confirmation', will: 'Will', probate: 'Probate', award: 'Award', travel: 'Travel',
+    retirement: 'Retirement'
+  };
+
+  function biographyTimelineLabel(event) {
+    const key = biographyFactKey(event);
+    if (key === 'occupation' && String(event.value || '').trim()) return `Occupation · ${event.value.trim()}`;
+    return biographyTimelineLabels[key] || '';
+  }
+
+  // ---- Rendering (DOM) ----
+
+  let biographyOpenPersonId = '';
+
+  function biographyDialog() {
+    return document.querySelector('#biographyDialog');
+  }
+
+  // Opens the Biography Builder for one person. The preview is built once per
+  // open; changing style or settings rebuilds it in place without a GEDCOM write.
+  let biographyFromTimeline = false;
+
+  function openBiographyBuilder(personId, options = {}) {
+    const person = state.people.get(personId);
+    if (!person) return;
+    const dialog = biographyDialog();
+    if (!dialog) return;
+    biographyOpenPersonId = personId;
+    biographyFromTimeline = Boolean(options.fromTimeline);
+    state.biographyPersonId = personId;
+    state.biographySettings = biographyLoadSettings();
+    if (biographyFromTimeline) state.biographySettings.style = 'detailed';
+    const printButton = dialog.querySelector('#biographyPrint');
+    if (printButton) printButton.dataset.biographyPrint = personId;
+    const settingsButton = dialog.querySelector('#biographySettingsToggle');
+    if (settingsButton) {
+      const panel = dialog.querySelector('#biographySettingsPanel');
+      if (panel) panel.hidden = true;
+      settingsButton.setAttribute('aria-expanded', 'false');
+    }
+    biographySyncStyleSelect(dialog, state.biographySettings.style);
+    biographySyncSettingsInputs(dialog, state.biographySettings);
+    biographyRenderPreview();
+    showModalFocused(dialog);
+    if (typeof activityResearch === 'function') activityResearch('biography-opened', personId, person.name);
+  }
+
+  function closeBiographyBuilder() {
+    biographyDialog()?.close();
+  }
+
+  function biographySyncStyleSelect(dialog, style) {
+    const select = dialog.querySelector('#biographyStyle');
+    if (!select) return;
+    if (!select.options.length) for (const item of biographyStyles) select.append(new Option(item.label, item.id));
+    select.value = style;
+  }
+
+  function biographySyncSettingsInputs(dialog, settings) {
+    for (const key of ['includeResearchNotes', 'includeSources', 'includeTimeline', 'includeHypotheses', 'printPhotos']) {
+      const input = dialog.querySelector(`#biographySetting-${key}`);
+      if (input) input.checked = Boolean(settings[key]);
+    }
+  }
+
+  // The current settings, read from the settings panel.
+  function biographyReadSettings(dialog) {
+    const settings = biographyNormalizeSettings(state.biographySettings);
+    for (const key of ['includeResearchNotes', 'includeSources', 'includeTimeline', 'includeHypotheses', 'printPhotos']) {
+      const input = dialog.querySelector(`#biographySetting-${key}`);
+      if (input) settings[key] = input.checked;
+    }
+    const style = dialog.querySelector('#biographyStyle')?.value;
+    if (biographyStyles.some((item) => item.id === style)) settings.style = style;
+    return settings;
+  }
+
+  function biographyRenderPreview() {
+    const dialog = biographyDialog();
+    const body = dialog?.querySelector('#biographyBody');
+    if (!body) return;
+    const person = state.people.get(biographyOpenPersonId || state.biographyPersonId);
+    if (!person) {
+      body.replaceChildren(biographyEmpty('Select a person to generate a biography.'));
+      return;
+    }
+    let biography;
+    try {
+      biography = biographyBuild(person, { settings: state.biographySettings, approvedHistoricalOnly: biographyFromTimeline,
+        timelineModel: biographyFromTimeline ? timelineFor(person) : null });
+    } catch (error) {
+      console.error('The biography could not be generated.', error);
+      body.replaceChildren(biographyEmpty('The biography could not be generated for this person.'));
+      return;
+    }
+    biographyRenderBody(body, biography);
+    const personEl = dialog.querySelector('#biographySubtitle');
+    if (personEl) {
+      const count = biography.sections.length;
+      personEl.textContent = `${person.name}${biography.header.lifespan ? ` · ${biography.header.lifespan}` : ''} · ${count} ${count === 1 ? 'section' : 'sections'}`;
+    }
+  }
+
+  function biographyEmpty(text) {
+    const p = document.createElement('p');
+    p.className = 'biography-empty';
+    p.textContent = text;
+    return p;
+  }
+
+  // The rendered biography: header, sections, timeline, source count. Everything
+  // is built with text nodes so a name or note can never inject markup.
+  function biographyRenderBody(container, biography) {
+    container.replaceChildren();
+    const article = document.createElement('article');
+    article.className = 'biography-article';
+    article.dataset.biographyStyle = biography.style;
+
+    // Header: photo, name, birth, death, lifespan, primary location.
+    const header = document.createElement('header');
+    header.className = 'biography-header';
+    if (bioPhotoShow(biography)) {
+      const photo = document.createElement('div');
+      photo.className = 'biography-photo';
+      if (biography.header.photoFile && typeof mediaUrl === 'function') {
+        const img = document.createElement('img');
+        if (biographyOpenPersonId || state.biographyPersonId) {
+          const framing = typeof loadHeroFrameState === 'function'
+            ? loadHeroFrameState(biography.personId, biography.header.photoFile) : null;
+          img.src = mediaUrl(biography.header.photoFile);
+          img.alt = `${biography.name} photograph`;
+          if (framing && typeof createHeroFrameRenderer === 'function') createHeroFrameRenderer(framing).paintHero(img);
+        }
+        photo.append(img);
+      } else {
+        photo.textContent = initials(biography.name);
+        photo.classList.add('is-placeholder');
+      }
+      header.append(photo);
+    }
+    const headerText = document.createElement('div');
+    headerText.className = 'biography-header-text';
+    const name = document.createElement('h1');
+    name.textContent = biography.name;
+    headerText.append(name);
+    const facts = document.createElement('dl');
+    facts.className = 'biography-facts';
+    const addFact = (label, value) => {
+      if (!value) return;
+      const dt = document.createElement('dt');
+      dt.textContent = label;
+      const dd = document.createElement('dd');
+      dd.textContent = value;
+      facts.append(dt, dd);
+    };
+    const birthValue = [biography.header.birth, biography.header.birthPlace].filter(Boolean).join(' · ');
+    const deathValue = [biography.header.death, biography.header.deathPlace].filter(Boolean).join(' · ');
+    addFact('Born', birthValue);
+    addFact('Died', deathValue);
+    addFact('Lifespan', biography.header.lifespan);
+    addFact('Primary location', biography.header.primaryLocation);
+    if (facts.childElementCount) headerText.append(facts);
+    header.append(headerText);
+    article.append(header);
+
+    // Sections, one block each; only those with content were kept by the engine.
+    for (const section of biography.sections) {
+      article.append(biographySectionNode(section));
+    }
+
+    // Timeline summary.
+    if (biography.timeline.length) article.append(biographyTimelineNode(biography.timeline));
+
+    // Sources: count only, with the linked list folded away.
+    if (biography.settings.includeSources && biography.sources.count) {
+      article.append(biographySourcesNode(biography));
+    }
+
+    const footer = document.createElement('p');
+    footer.className = 'biography-generated';
+    footer.textContent = `Generated from the records in ${state.fileName || 'this tree'}. This biography is a reading of the stored facts and is not written to the GEDCOM.`;
+    article.append(footer);
+
+    container.append(article);
+  }
+
+  function bioPhotoShow(biography) {
+    return biography.settings.printPhotos === true || biography.settings.printPhotos === undefined;
+  }
+
+  function biographySectionNode(section) {
+    const wrapper = document.createElement('section');
+    wrapper.className = `biography-section biography-section-${section.id}`;
+    if (typeof CSS !== 'undefined' && CSS.escape) wrapper.setAttribute('data-section', section.id);
+    const heading = document.createElement('h2');
+    heading.textContent = section.title;
+    wrapper.append(heading);
+    if (section.paragraphs) {
+      for (const text of section.paragraphs.filter(Boolean)) {
+        const p = document.createElement('p');
+        p.textContent = text;
+        wrapper.append(p);
+      }
+    }
+    if (section.lists) {
+      for (const list of section.lists) {
+        const group = document.createElement('div');
+        group.className = 'biography-relation-group';
+        const label = document.createElement('h3');
+        label.textContent = list.label;
+        const count = document.createElement('span');
+        count.className = 'biography-relation-count';
+        count.textContent = list.summary || '';
+        label.append(' ', count);
+        group.append(label);
+        const ul = document.createElement('ul');
+        for (const item of list.items) {
+          const li = document.createElement('li');
+          li.textContent = item;
+          ul.append(li);
+        }
+        group.append(ul);
+        wrapper.append(group);
+      }
+    }
+    if (section.entries) {
+      const list = document.createElement('ul');
+      list.className = 'biography-entries';
+      for (const entry of section.entries) {
+        const li = document.createElement('li');
+        if (entry.relationshipEvent) li.classList.add('relationship-event-reference');
+        if (entry.familyEvent) {
+          li.classList.add('family-event-reference');
+          const badge = document.createElement('span'); badge.className = 'family-event-badge'; badge.textContent = 'Family Event';
+          li.append(badge);
+        }
+        const head = document.createElement('div');
+        head.className = 'biography-entry-head';
+        const title = document.createElement('strong');
+        title.textContent = [entry.title, entry.status && `[${entry.status}]`].filter(Boolean).join(' ');
+        head.append(title);
+        if (entry.date) {
+          const date = document.createElement('span');
+          date.className = 'biography-entry-date';
+          date.textContent = entry.date;
+          head.append(date);
+        }
+        if (typeof entry.confidence === 'number') {
+          const confidence = document.createElement('span');
+          confidence.className = 'biography-entry-confidence';
+          confidence.textContent = `${entry.confidence}% confidence`;
+          head.append(confidence);
+        }
+        li.append(head);
+        if (entry.text) {
+          const body = document.createElement('p');
+          body.textContent = entry.text;
+          li.append(body);
+        }
+        if (entry.familyEvent && entry.mediaPaths?.length) {
+          const media = renderEventMedia({ mediaPaths: entry.mediaPaths });
+          if (media) li.append(media);
+        }
+        list.append(li);
+      }
+      wrapper.append(list);
+    }
+    return wrapper;
+  }
+
+  function biographyTimelineNode(timeline) {
+    const wrapper = document.createElement('section');
+    wrapper.className = 'biography-section biography-section-timeline';
+    wrapper.setAttribute('data-section', 'timeline');
+    const heading = document.createElement('h2');
+    heading.textContent = 'Timeline';
+    wrapper.append(heading);
+    const ol = document.createElement('ol');
+    ol.className = 'biography-timeline';
+    for (const row of timeline) {
+      const li = document.createElement('li');
+      if (row.historical) li.className = 'historical-timeline-historical';
+      if (row.familyEvent) li.classList.add('family-event-reference');
+      const year = document.createElement('span');
+      year.className = 'biography-timeline-year';
+      year.textContent = Number.isFinite(row.year) ? String(row.year) : 'Undated';
+      const label = document.createElement('span');
+      label.className = 'biography-timeline-label';
+      label.textContent = row.place ? `${row.label} — ${row.place}` : row.label;
+      li.append(year, label);
+      ol.append(li);
+    }
+    wrapper.append(ol);
+    return wrapper;
+  }
+
+  function biographySourcesNode(biography) {
+    const wrapper = document.createElement('section');
+    wrapper.className = 'biography-section biography-section-sources';
+    wrapper.setAttribute('data-section', 'sources');
+    const heading = document.createElement('h2');
+    heading.textContent = 'Sources Used';
+    const count = document.createElement('p');
+    count.className = 'biography-source-count';
+    count.textContent = `Sources consulted: ${biography.sources.count}`;
+    wrapper.append(heading, count);
+    const titles = biography.sources.ids
+      .map((id) => state.sources.get(id))
+      .filter(Boolean)
+      .sort((left, right) => String(left.title || '').localeCompare(String(right.title || '')));
+    if (titles.length) {
+      const details = document.createElement('details');
+      details.className = 'biography-source-details';
+      const summary = document.createElement('summary');
+      summary.textContent = 'Show linked sources';
+      const ul = document.createElement('ul');
+      for (const source of titles) {
+        const li = document.createElement('li');
+        li.textContent = source.title ? `${source.title} (${source.id})` : String(source.id);
+        ul.append(li);
+      }
+      details.append(summary, ul);
+      wrapper.append(details);
+    }
+    return wrapper;
+  }
+
+
+  // ---- Interaction ----
+
+  function biographyOnStyleChange(value) {
+    const dialog = biographyDialog();
+    if (!dialog) return;
+    const settings = biographyReadSettings(dialog);
+    settings.style = biographyStyles.some((item) => item.id === value) ? value : 'standard';
+    state.biographySettings = settings;
+    biographySaveSettings(settings);
+    biographyRenderPreview();
+  }
+
+  function biographyOnSettingChange() {
+    const dialog = biographyDialog();
+    if (!dialog) return;
+    const settings = biographyReadSettings(dialog);
+    state.biographySettings = settings;
+    biographySaveSettings(settings);
+    biographyRenderPreview();
+  }
+
+  function biographyToggleSettingsPanel() {
+    const dialog = biographyDialog();
+    if (!dialog) return;
+    const panel = dialog.querySelector('#biographySettingsPanel');
+    const button = dialog.querySelector('#biographySettingsToggle');
+    if (!panel || !button) return;
+    const open = panel.hidden;
+    panel.hidden = !open;
+    button.setAttribute('aria-expanded', String(open));
+  }
+
+  // Copies the generated prose to the clipboard as plain text, so it can be
+  // pasted into a document. Nothing is written to the tree.
+  async function biographyCopyText() {
+    const person = state.people.get(biographyOpenPersonId || state.biographyPersonId);
+    if (!person) return;
+    const biography = biographyBuild(person, { settings: state.biographySettings });
+    const text = biographyPlainText(biography);
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('Biography copied to the clipboard.');
+    } catch {
+      showToast('The clipboard is not available in this browser. Use Print and save as PDF instead.');
+    }
+  }
+
+  function biographyPlainText(biography) {
+    const lines = [biography.name];
+    const facts = [biography.header.birth && `Born ${biography.header.birth}${biography.header.birthPlace ? `, ${biography.header.birthPlace}` : ''}`,
+      biography.header.death && `Died ${biography.header.death}${biography.header.deathPlace ? `, ${biography.header.deathPlace}` : ''}`,
+      biography.header.primaryLocation && `Primary location: ${biography.header.primaryLocation}`].filter(Boolean);
+    if (facts.length) lines.push('', facts.join(' · '));
+    for (const section of biography.sections) {
+      lines.push('', section.title);
+      for (const p of section.paragraphs || []) if (p) lines.push(p);
+      for (const list of section.lists || []) {
+        lines.push(`${list.label}${list.summary ? `: ${list.summary}` : ''}`);
+        for (const item of list.items) lines.push(`- ${item}`);
+      }
+      for (const entry of section.entries || []) {
+        lines.push(`- ${[entry.title, entry.date, entry.status].filter(Boolean).join(' · ')}`);
+        if (entry.text) lines.push(`  ${entry.text}`);
+      }
+    }
+    if (biography.timeline.length) {
+      lines.push('', 'Timeline');
+      for (const row of biography.timeline) lines.push(`${Number.isFinite(row.year) ? row.year : 'Undated'} ${row.label}${row.place ? ` — ${row.place}` : ''}`);
+    }
+    if (biography.settings.includeSources && biography.sources.count) lines.push('', `Sources consulted: ${biography.sources.count}`);
+    return lines.join('\n');
+  }
+
+  // ---- Print ----
+
+  // The print is the browser's own print dialog (Save as PDF lives there). The
+  // biography dialog is open, so the print stylesheet shows only the article and
+  // hides the rest of the app until printing finishes.
+  function biographyPrint() {
+    const dialog = biographyDialog();
+    const article = dialog?.querySelector('.biography-article');
+    if (!article) return;
+    const restoreTheme = typeof forcePrintLightTheme === 'function' ? forcePrintLightTheme() : () => {};
+    document.body.classList.add('print-biography');
+    if (typeof setPrintPageOrientation === 'function') setPrintPageOrientation(null);
+    const footer = elements.printFooter;
+    const previousFooter = footer ? footer.textContent : '';
+    const person = state.people.get(biographyOpenPersonId || state.biographyPersonId);
+    if (footer) {
+      const printedOn = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+      footer.textContent = `Biography · ${person?.name || ''} · ${state.fileName} · Printed ${printedOn} from Kinship Atlas · Private family research; may include living people.`;
+    }
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      window.removeEventListener('afterprint', cleanup);
+      document.body.classList.remove('print-biography');
+      if (typeof setPrintPageOrientation === 'function') setPrintPageOrientation(null);
+      if (footer) footer.textContent = previousFooter;
+      restoreTheme();
+    };
+    window.addEventListener('afterprint', cleanup);
+    try {
+      window.print();
+    } finally {
+      // A browser that does not fire afterprint would otherwise leave the app hidden.
+      window.setTimeout(cleanup, 1500);
+    }
+  }
+
+  // ---- Wiring ----
+
+  // Event wiring for the Biography Builder dialog. Buttons are identified by id
+  // or data attribute so the module owns its own interactive behaviour without
+  // touching the shared click dispatcher beyond the opener. Guarded so the
+  // narrative engine can be loaded without a DOM (the Node tests do exactly
+  // that).
+  function biographyWireDialog() {
+    if (typeof document === 'undefined') return;
+    const dialog = document.querySelector('#biographyDialog');
+    if (!dialog) return;
+    dialog.addEventListener('click', (event) => {
+      if (event.target.closest('#biographyPrint, [data-biography-print]')) {
+        biographyPrint();
+        return;
+      }
+      if (event.target.closest('#biographyCopy')) {
+        biographyCopyText();
+        return;
+      }
+      if (event.target.closest('#biographySettingsToggle')) {
+        biographyToggleSettingsPanel();
+        return;
+      }
+    });
+    dialog.querySelector('#biographyStyle')?.addEventListener('change', (event) => biographyOnStyleChange(event.target.value));
+    for (const input of dialog.querySelectorAll('#biographySettingsPanel input[type="checkbox"]')) {
+      input.addEventListener('change', biographyOnSettingChange);
+    }
+  }
+  biographyWireDialog();
+// Historical events are contextual records, not facts about anyone in the tree.
+const historicalEventsStorageKey = 'kinship-atlas:historical-events:v1';
+
+// Only fields named in a citation have been checked against its source.
+const historicalEventStarters = [
+  { id: 'russian-invasion-east-prussia-1914', title: 'Russian Invasion of East Prussia', startDate: '1914-08', scope: 'Region', country: 'Germany, Prussia, Russian Empire, Russia, Poland, Lithuania', region: 'East Prussia', category: 'War', worldwideSignificant: false, citations: [{ sourceId: '1914-east-prussia-invasion', fields: [], notes: 'Source suggested by the user; its individual claims have not been independently checked.' }, { sourceId: 'wikipedia-russian-invasion-east-prussia', fields: ['title', 'startDate', 'region'], notes: 'The article dates the campaign to 17 August–14 September 1914 in East Prussia. Country labels are researcher-defined matching targets, not a sourced claim about modern borders.' }] },
+  { id: 'treaty-of-versailles-1919', title: 'Treaty of Versailles', startDate: '1919-06-28', scope: 'International', country: 'Germany, France, United Kingdom, United States, Italy, Japan, Belgium, Poland, Czechoslovakia, Austria, Hungary, Ottoman Empire, Turkey', city: 'Versailles', category: 'Government', worldwideSignificant: true, citations: [{ sourceId: 'britannica-treaty-versailles-1919', fields: [], notes: 'Source suggested by the user; its individual claims have not been independently checked.' }, { sourceId: 'wikipedia-treaty-of-versailles', fields: ['title', 'startDate', 'city'], notes: 'The article dates the treaty signing to 28 June 1919 at Versailles. Country labels are researcher-defined matching targets, not a list of verified treaty parties.' }] },
+  { id: 'east-prussian-evacuation-1944', title: 'East Prussian Evacuation', startDate: '1944', endDate: '1945', scope: 'Region', country: 'Germany, Prussia, Poland, Soviet Union, Russian Empire, Russia, Lithuania', region: 'East Prussia', category: 'Migration', worldwideSignificant: false, citations: [{ sourceId: 'britannica-east-prussia', fields: [], notes: 'Source suggested by the user; its individual claims have not been independently checked.' }, { sourceId: 'wikipedia-east-prussian-evacuation', fields: ['title', 'endDate', 'region'], notes: 'The article describes the main evacuation in January–March 1945, while reporting an estimate of 500,000 evacuated in late 1944. The end year is retained at year precision.', conflicts: [{ field: 'startDate', value: '1945-01', notes: 'The article gives January 1945 for the main evacuation but also reports earlier evacuations in late 1944.' }] }] },
+  { id: 'siege-of-konigsberg-1945', title: 'Siege of Königsberg', startDate: '1945-04-06', endDate: '1945-04-09', scope: 'Local', country: 'Germany, Prussia, Soviet Union, Russian Empire, Russia', city: 'Königsberg', region: 'East Prussia', category: 'War', worldwideSignificant: false, citations: [{ sourceId: 'britannica-kaliningrad', fields: [], notes: 'Source suggested by the user; its individual claims have not been independently checked.' }, { sourceId: 'wikipedia-battle-of-konigsberg', fields: ['title', 'endDate', 'city'], notes: 'The article dates the final assault to 6–9 April 1945; the broader siege began earlier.', conflicts: [{ field: 'startDate', value: '1945-01', notes: 'The article describes the wider siege beginning in late January; 6 April marks the final assault.' }] }] },
+  { id: 'soviet-annexation-northern-east-prussia', title: 'Soviet Annexation of Northern East Prussia', startDate: '1945', endDate: '1946', scope: 'Region', country: 'Germany, Prussia, Soviet Union, Russian Empire, Russia, Poland, Lithuania', region: 'Northern East Prussia', city: 'Königsberg / Kaliningrad', category: 'Government', worldwideSignificant: false, citations: [{ sourceId: 'britannica-kaliningrad', fields: [], notes: 'Source suggested by the user; its individual claims have not been independently checked.' }, { sourceId: 'wikipedia-kaliningrad-oblast', fields: ['startDate', 'region'], notes: 'The article describes the 1945 Potsdam agreement as provisional pending a final settlement and says Königsberg was added to the Russian SFSR and renamed in 1946. The supplied end year is not established as the end of annexation.' }] },
+  { id: 'expulsion-germans-east-prussia', title: 'Expulsion of Germans from East Prussia', startDate: '1945', endDate: '1950', scope: 'Region', country: 'Germany, Prussia, Poland, Soviet Union, Russian Empire, Russia, Lithuania', region: 'East Prussia', category: 'Migration', worldwideSignificant: false, citations: [{ sourceId: 'wikipedia-flight-expulsion-germans', fields: ['title', 'region'], notes: 'The article covers flight and expulsions across several regions in 1944–1950, including East Prussia; it does not establish 1945 or 1950 as the exact boundaries for East Prussia alone.' }] },
+  { id: 'second-boer-war', title: 'Second Boer War', startDate: '1899-10-11', endDate: '1902-05-31', scope: 'International', region: 'Southern Africa', category: 'War', description: 'War between the British Empire and the South African Republic and Orange Free State.', citations: [{ sourceId: 'wikipedia-second-boer-war', fields: ['title', 'startDate', 'endDate', 'region', 'description'], notes: 'The article dates the war to 11 October 1899–31 May 1902 and locates it in Southern Africa. This regional label is not a modern country or a claim of personal participation.' }, { sourceId: 'awm-boer-war', fields: ['endDate', 'description'], notes: 'The memorial dates the end to 31 May 1902 and describes British and Boer forces and Australian contingents. Participation by a person is not inferred.' }] },
+  { id: 'konigsberg-november-pogrom-1938', title: 'November pogrom in Königsberg', startDate: '1938-11', endDate: '1938-11', scope: 'Local', country: 'Germany', stateProvince: 'East Prussia', city: 'Königsberg', category: 'Persecution', description: 'The Königsberg synagogue was destroyed during the November pogrom. The National Holocaust Centre describes the subsequent exclusion of Jewish businesses, including a family textile company in Königsberg.', citations: [{ sourceId: 'wikipedia-konigsberg-synagogue', fields: ['title', 'startDate', 'endDate', 'country', 'stateProvince', 'city', 'description'], notes: 'The article identifies Königsberg, East Prussia, in Germany at the time, and dates the synagogue destruction to November 1938. Month precision is retained; no local day or present-day nationality is inferred.' }, { sourceId: 'nhcm-november-pogrom-consequences', fields: ['city', 'description'], notes: 'The museum identifies a textile company in Königsberg and discusses the closure of Jewish companies after the November Pogrom. It does not establish a day for the local pogrom.' }, { sourceId: 'nhcm-november-pogrom', fields: [], notes: 'For broader context, the museum describes violence across Germany on 7–13 November 1938 and mass arrests on the night of 9 November. These are not substituted for the local month-precision date.' }] },
+  { id: 'seven-years-war', title: "Seven Years' War", startDate: '1756', endDate: '1763', scope: 'International', region: 'Europe, North America and India', category: 'War', citations: [{ sourceId: 'preply-famous-events', fields: ['title', 'startDate', 'endDate', 'region'], notes: 'The source gives years and names these regions; no exact days are asserted.' }] },
+  { id: 'global-industrial-revolution', title: 'Industrial Revolution', startDate: '1760-01-01', endDate: '1840-12-31', scope: 'Global', country: 'Multiple', category: 'Industrial', impactTypes: ['Occupation', 'Migration', 'Transportation', 'Urbanisation'], description: 'Transition from agrarian economies to industrial manufacturing.', defaultImpactCommentary: ['Employment changes', 'Urban migration', 'Occupational transitions'], citations: [{ sourceId: 'preply-famous-events', fields: ['title', 'description'], notes: 'The source describes a British beginning around 1760, not the supplied exact dates or a defined global end.' }, { sourceId: 'history-industrial-revolution', fields: ['title', 'description'], notes: 'Different definitions of the period are used.', conflicts: [{ field: 'startDate', value: '1830s–1840s', notes: 'This source describes industrialisation beginning in earnest in Britain by this period, while also noting earlier innovations.' }] }] },
+  { id: 'american-revolutionary-war', title: 'American Revolution', startDate: '1775', endDate: '1783', scope: 'Region', region: 'Thirteen British colonies', category: 'War', citations: [{ sourceId: 'preply-famous-events', fields: ['title', 'startDate', 'endDate', 'region'], notes: 'The source gives years for the revolution and refers to the thirteen colonies.' }] },
+  { id: 'french-revolution-1789', title: 'French Revolution begins', startDate: '1789', scope: 'Country', country: 'France', category: 'Political', citations: [{ sourceId: 'preply-famous-events', fields: ['title', 'startDate', 'country'], notes: 'The source places the revolution in France in 1789; no exact day or end is asserted.' }] },
+  { id: 'haitian-revolution', title: 'Haitian Revolution', startDate: '1791', endDate: '1804', scope: 'Region', region: 'Saint-Domingue', category: 'Political', citations: [{ sourceId: 'preply-famous-events', fields: ['title', 'startDate', 'endDate', 'region'], notes: 'The source gives years and identifies the French colony of Saint-Domingue.' }] },
+  { id: 'napoleonic-wars', title: 'Napoleonic Wars', startDate: '1803-01-01', endDate: '1815-06-18', scope: 'International', country: 'Europe', category: 'War', impactTypes: ['Military', 'Migration', 'Government'], description: "Series of conflicts involving Napoleon's French Empire.", citations: [{ sourceId: 'preply-famous-events', fields: ['title'], notes: 'The source gives 1803–1815 and describes European campaigns; it does not establish the supplied exact boundaries.' }] },
+  { id: 'british-slave-trade-ban', title: 'British abolition of the slave trade', startDate: '1807', scope: 'Country', country: 'Britain', category: 'Law', citations: [{ sourceId: 'preply-famous-events', fields: ['title', 'startDate', 'country'], notes: 'The source gives 1807 for the British ban; slavery itself continued.' }] },
+  { id: 'opium-wars', title: 'Opium Wars', startDate: '1839', endDate: '1860', scope: 'Country', country: 'China', category: 'War', citations: [{ sourceId: 'preply-famous-events', fields: ['title', 'startDate', 'endDate', 'country'], notes: 'The source gives the outer years of the wars; they were separate conflicts, not one continuous war.' }] },
+  { id: 'irish-famine', title: 'Great Irish Famine', startDate: '1845-01-01', endDate: '1852-12-31', scope: 'National', country: 'Ireland', category: 'Population', impactTypes: ['Migration', 'Population Change', 'Economic'], description: 'Potato blight caused famine, mortality and large-scale emigration.', citations: [{ sourceId: 'wikipedia-irish-famine', fields: ['title', 'country'], notes: 'The article gives 1845–1852 and discusses starvation, blight and emigration; it does not establish the supplied exact day boundaries. Ireland here describes the island, not a modern citizenship.' }] },
+  { id: 'cataraqui-strikes-reef', title: 'Cataraqui strikes a reef off King Island', startDate: '1845-08-04', scope: 'Local', region: 'King Island, Bass Strait', category: 'Transportation', description: 'The emigrant ship Cataraqui struck a reef off King Island.', citations: [{ sourceId: 'nma-cataraqui', fields: ['title', 'startDate', 'region', 'description'], notes: 'The museum dates the ship striking the reef to 4 August 1845. No country or event end date has been inferred.' }] },
+  { id: 'german-revolutions-1848', title: 'German Revolutions of 1848', startDate: '1848-03-01', endDate: '1849-07-31', scope: 'National', country: 'German States', category: 'Political', impactTypes: ['Political', 'Migration', 'Government'], description: 'Series of liberal and nationalist uprisings across German states.', citations: [{ sourceId: 'preply-famous-events', fields: ['title'], notes: 'The source places uprisings in Germany in 1848; it does not establish the supplied exact dates or geographic extent.' }] },
+  { id: 'australian-gold-rush', title: 'Australian Gold Rushes', startDate: '1851-01-01', endDate: '1900-12-31', scope: 'National', country: 'Australia', category: 'Economic', impactTypes: ['Migration', 'Occupation', 'Settlement'], description: 'Gold discoveries attracted migrants from around the world.', citations: [{ sourceId: 'nma-eureka', fields: ['title', 'description'], notes: 'The museum discusses discoveries in 1851 and migration; it does not establish the supplied exact start or end dates.' }] },
+  { id: 'kanagawa-treaty-1854', title: 'Treaty of Peace and Amity at Kanagawa', startDate: '1854-03-31', scope: 'Local', country: 'Japan', region: 'Kanagawa', category: 'Government', citations: [{ sourceId: 'state-dept-japan', fields: ['title', 'startDate', 'country', 'region'], notes: 'The source identifies Kanagawa, Japan, and dates the treaty signing to 31 March 1854.' }] },
+  { id: 'eureka-flag-raised', title: 'Eureka flag raised at Bakery Hill', startDate: '1854-11-29', scope: 'Local', stateProvince: 'Victoria', city: 'Ballarat', region: 'Bakery Hill', category: 'Political', citations: [{ sourceId: 'nma-eureka', fields: ['title', 'startDate', 'stateProvince', 'city', 'region'], notes: 'The museum dates the raising of the Southern Cross flag at Bakery Hill, Ballarat, to 29 November 1854.' }] },
+  { id: 'eureka-stockade-attack', title: 'Attack on the Eureka Stockade', startDate: '1854-12-03', scope: 'Local', stateProvince: 'Victoria', city: 'Ballarat', category: 'Political', citations: [{ sourceId: 'nma-eureka', fields: ['title', 'startDate', 'stateProvince', 'city'], notes: 'The museum dates the government attack to 3 December 1854 and identifies Ballarat in Victoria. No modern country is inferred.' }] },
+  { id: 'american-civil-war', title: 'American Civil War', startDate: '1861-04-12', endDate: '1865-05-26', scope: 'National', country: 'United States', category: 'War', impactTypes: ['Military', 'Population Change'], description: 'Civil conflict between Union and Confederate states.', citations: [{ sourceId: 'nps-civil-war-facts', fields: ['title', 'description'], notes: 'The park service describes the Union and Confederacy and gives the years 1861–1865; this source does not establish exact dates.' }, { sourceId: 'nps-fort-sumter-history', fields: ['startDate'], notes: 'The park service dates the first shots of the Civil War to 12 April 1861.' }] },
+  { id: 'fort-sumter-first-shots', title: 'First shots at Fort Sumter', startDate: '1861-04-12', endDate: '1861-04-12', scope: 'Local', country: 'United States', stateProvince: 'South Carolina', region: 'Charleston Harbor', category: 'War', description: 'Confederate forces fired on Federal troops at Fort Sumter.', citations: [{ sourceId: 'nps-fort-sumter-history', fields: ['title', 'startDate', 'endDate', 'description', 'region'], notes: 'The park service identifies the first shots, date, and Charleston Harbor location.' }, { sourceId: 'nps-fort-sumter-directions', fields: ['region', 'stateProvince', 'country'], notes: 'The park service places Fort Sumter in Charleston Harbor and identifies its South Carolina ferry departure points.' }] },
+  { id: 'german-unification', title: 'German Unification', startDate: '1871-01-18', endDate: '1871-01-18', scope: 'National', country: 'Germany', category: 'Government', impactTypes: ['Political', 'Migration'], description: 'Formation of the German Empire under Prussian leadership.', citations: [{ sourceId: 'state-dept-germany', fields: ['title', 'startDate', 'endDate', 'country', 'description'], notes: 'The source dates the establishment of the German Empire to 18 January 1871 and identifies the Prussian king as emperor.' }] },
+  { id: 'federation-australia', title: 'Federation of Australia', startDate: '1901-01-01', endDate: '1901-01-01', scope: 'National', country: 'Australia', category: 'Government', impactTypes: ['Government', 'Population Change'], description: 'Australian colonies united to form the Commonwealth of Australia.', citations: [{ sourceId: 'nma-federation', fields: ['title', 'startDate', 'endDate', 'country'], notes: 'The museum dates the inauguration of the Commonwealth to 1 January 1901.' }] },
+  { id: 'world-war-i', title: 'World War I', startDate: '1914-07-28', endDate: '1918-11-11', scope: 'Global', worldwideSignificant: true, country: 'Multiple', category: 'War', impactTypes: ['Military', 'Migration', 'Economic'], description: 'Global conflict involving major powers.', citations: [{ sourceId: 'iwm-first-world-war-outbreak', fields: ['startDate'], notes: 'The museum dates Austria-Hungary’s declaration of war on Serbia to 28 July 1914, in an escalating conflict that became a global war.' }, { sourceId: 'awm-first-world-war', fields: ['title', 'endDate'], notes: 'The memorial dates Germany’s armistice to 11 November 1918; other fronts and peace processes had different dates.' }] },
+  { id: 'trans-australian-railway-completion', title: 'Completion of the Trans-Australian Railway', startDate: '1917-10-17', scope: 'Country', country: 'Australia', region: 'South Australia and Western Australia', category: 'Infrastructure', description: 'The railway between Port Augusta and Kalgoorlie was completed.', citations: [{ sourceId: 'nma-trans-australian-railway', fields: ['title', 'startDate', 'country', 'region', 'description'], notes: 'The museum dates completion to 17 October 1917 and identifies the two states.' }] },
+  { id: 'spanish-flu', title: 'Spanish Influenza Pandemic', startDate: '1918-01-01', endDate: '1920-12-31', scope: 'Global', country: 'Multiple', category: 'Pandemic', impactTypes: ['Health', 'Population Change'], description: 'Worldwide influenza pandemic following World War I.', citations: [{ sourceId: 'wikipedia-spanish-flu', fields: ['title', 'scope'], notes: 'The article identifies a global 1918–1920 influenza pandemic.', conflicts: [{ field: 'startDate', value: '1918-02', notes: 'The article infobox gives February 1918; its narrative discusses earliest probable documented cases in March.' }, { field: 'endDate', value: '1920-04', notes: 'The article infobox gives April 1920 rather than the supplied exact December date.' }, { field: 'description', value: 'The pandemic began during World War I.', notes: 'The supplied description places it after the war, but the article gives cases in 1918.' }] }] },
+  { id: 'great-depression', title: 'Great Depression', startDate: '1929-10-29', endDate: '1939-09-01', scope: 'Global', country: 'Multiple', category: 'Economic', impactTypes: ['Occupation', 'Migration', 'Economic'], description: 'Global economic downturn affecting employment and migration.', citations: [{ sourceId: 'preply-famous-events', fields: ['title', 'scope'], notes: 'The source discusses a global economic collapse beginning with the 1929 crash; it does not establish the supplied exact start or end dates.' }] },
+  { id: 'japan-invades-china-1937', title: 'Japanese invasion of China', startDate: '1937-07-07', scope: 'Country', country: 'China', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'country'], notes: 'The museum dates the invasion to 7 July 1937.' }] },
+  { id: 'anschluss-1938', title: 'Annexation of Austria', startDate: '1938-03-11', endDate: '1938-03-13', scope: 'Country', country: 'Austria', category: 'Government', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'endDate', 'country'], notes: 'The museum dates the Anschluss to 11–13 March 1938.' }] },
+  { id: 'italy-invades-albania-1939', title: 'Italian invasion of Albania', startDate: '1939-04-07', endDate: '1939-04-15', scope: 'Country', country: 'Albania', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'endDate', 'country'], notes: 'The museum dates the invasion and annexation to 7–15 April 1939.' }] },
+  { id: 'germany-invades-poland-1939', title: 'German invasion of Poland', startDate: '1939-09-01', scope: 'Country', country: 'Poland', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'country'], notes: 'The museum dates the invasion to 1 September 1939.' }] },
+  { id: 'soviet-invasion-poland-1939', title: 'Soviet invasion of eastern Poland', startDate: '1939-09-17', scope: 'Country', country: 'Poland', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'country'], notes: 'The museum dates the invasion to 17 September 1939.' }] },
+  { id: 'winter-war-1939', title: 'Winter War in Finland', startDate: '1939-11-30', endDate: '1940-03-12', scope: 'Country', country: 'Finland', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'endDate', 'country'], notes: 'The museum dates the Winter War to 30 November 1939–12 March 1940.' }] },
+  { id: 'germany-invades-denmark-1940', title: 'German invasion of Denmark', startDate: '1940-04-09', scope: 'Country', country: 'Denmark', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'country'], notes: 'The museum dates the invasion to 9 April 1940.' }] },
+  { id: 'germany-invades-norway-1940', title: 'German invasion of Norway', startDate: '1940-04-09', scope: 'Country', country: 'Norway', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'country'], notes: 'The museum dates the invasion to 9 April 1940.' }] },
+  { id: 'netherlands-surrender-1940', title: 'Netherlands surrender', startDate: '1940-05-14', scope: 'Country', country: 'Netherlands', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'country'], notes: 'The museum dates the surrender to 14 May 1940.' }] },
+  { id: 'france-armistice-1940', title: 'French armistice with Germany', startDate: '1940-06-22', scope: 'Country', country: 'France', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'country'], notes: 'The museum dates the armistice to 22 June 1940.' }] },
+  { id: 'normandy-landings-1944', title: 'Normandy landings', startDate: '1944-06-06', scope: 'Region', country: 'France', region: 'Normandy', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'country', 'region'], notes: 'The museum dates the landings in Normandy, France, to 6 June 1944.' }] },
+  { id: 'world-war-ii', title: 'World War II', startDate: '1939-09-01', endDate: '1945-09-02', scope: 'Global', worldwideSignificant: true, country: 'Multiple', category: 'War', impactTypes: ['Military', 'Migration', 'Economic'], description: 'Global conflict involving most nations.', citations: [{ sourceId: 'ushmm-world-war-ii-europe', fields: [], notes: 'The museum dates the beginning of World War II in Europe to 1 September 1939.' }, { sourceId: 'ushmm-world-war-ii-timeline', fields: ['startDate', 'endDate'], notes: 'The museum dates the invasion of Poland and beginning of the war in Europe to 1 September 1939, and Japan’s formal surrender to 2 September 1945; other theatres began or ended at different times.' }] },
+  { id: 'un-san-francisco-conference', title: 'United Nations conference in San Francisco', startDate: '1945-04-25', endDate: '1945-06-26', scope: 'Local', stateProvince: 'California', city: 'San Francisco', category: 'Government', citations: [{ sourceId: 'un-history', fields: ['title', 'startDate', 'endDate', 'stateProvince', 'city'], notes: 'The UN gives these dates and identifies San Francisco, California.' }] },
+  { id: 'united-nations-founded', title: 'United Nations established', startDate: '1945-10-24', scope: 'Global', category: 'Government', citations: [{ sourceId: 'un-history', fields: ['title', 'startDate', 'scope'], notes: 'The UN dates its establishment following ratification of the charter to 24 October 1945.' }] },
+  { id: 'postwar-immigration-drive-announced', title: 'Australian postwar immigration drive announced', startDate: '1945', scope: 'Country', country: 'Australia', category: 'Migration', citations: [{ sourceId: 'nma-postwar-immigration', fields: ['title', 'startDate', 'country'], notes: 'The museum dates the Australian government announcement to 1945 without establishing an exact day.' }] },
+  { id: 'post-war-migration', title: 'Australian Post-War Migration Program', startDate: '1945-01-01', endDate: '1975-12-31', scope: 'National', country: 'Australia', category: 'Migration', impactTypes: ['Migration', 'Settlement'], description: 'Major assisted migration schemes after World War II.', citations: [{ sourceId: 'nma-postwar-immigration', fields: ['title', 'country', 'description'], notes: 'The museum describes the Australian postwar immigration drive from 1945 and assisted migration; it does not establish the supplied exact boundaries.' }] },
+  { id: 'india-interim-government-1946', title: 'Interim Government of India formed', startDate: '1946-09-02', scope: 'Region', region: 'India', category: 'Government', citations: [{ sourceId: 'state-dept-india', fields: ['title', 'startDate', 'region'], notes: 'The source dates formation to 2 September 1946, before formal independence.' }] },
+  { id: 'india-independence-1947', title: 'Independence of the Union of India', startDate: '1947-08-15', scope: 'Country', country: 'India', category: 'Government', citations: [{ sourceId: 'state-dept-india', fields: ['title', 'startDate', 'country'], notes: 'The source identifies 15 August 1947 as the date the Union of India became independent.' }] },
+  { id: 'cold-war', title: 'Cold War', startDate: '1947-03-12', endDate: '1991-12-26', scope: 'Global', country: 'Multiple', category: 'Political', impactTypes: ['Military', 'Migration', 'Government'], description: 'Geopolitical rivalry between major world powers.', citations: [{ sourceId: 'state-dept-containment', fields: ['title'], notes: 'The source gives 1947–1989 without day precision; it does not verify the supplied start date.', conflicts: [{ field: 'endDate', value: '1989', notes: 'The source describes a different end year; definitions of the period can vary.' }] }, { sourceId: 'preply-famous-events', fields: ['title', 'scope', 'description'], notes: 'The source gives 1947–1991 without exact day precision.' }] },
+  { id: 'us-civil-rights-movement', title: 'United States civil rights movement', startDate: '1954', endDate: '1968', scope: 'Country', country: 'United States', category: 'Political', citations: [{ sourceId: 'preply-famous-events', fields: ['title', 'startDate', 'endDate', 'country'], notes: 'The source uses 1954–1968 for this movement; other periodizations are possible.' }] },
+  { id: 'moon-landing', title: 'Apollo 11 Moon Landing', startDate: '1969-07-20', endDate: '1969-07-20', scope: 'Global', country: 'United States', category: 'Technology', impactTypes: ['Education', 'Technology'], description: 'First human landing on the Moon.', citations: [{ sourceId: 'nasa-apollo-11', fields: ['title', 'startDate', 'endDate'], notes: 'NASA describes the lunar landing on 20 July 1969. The supplied United States field is not the landing location and does not establish personal relevance.' }] },
+  { id: 'internet-era', title: 'Internet Era', startDate: '1990-01-01', endDate: '2100-12-31', scope: 'Global', country: 'Multiple', category: 'Technology', impactTypes: ['Technology', 'Occupation', 'Communication'], description: 'Expansion of internet-based communication and services.' },
+  { id: 'poland-first-partition', title: 'First Partition of Poland', startDate: '1772', scope: 'Region', region: 'Poland', category: 'Government', citations: [{ sourceId: 'state-dept-poland', fields: ['title', 'startDate', 'region'], notes: 'The source dates the first partition to 1772. This historic region is not a claim about a person’s nationality.' }] },
+  { id: 'poland-constitution-1791', title: 'Polish Constitution of 1791', startDate: '1791', scope: 'Region', region: 'Poland', category: 'Government', citations: [{ sourceId: 'state-dept-poland', fields: ['title', 'startDate', 'region'], notes: 'The source identifies a Polish constitution in 1791 without a specific day.' }] },
+  { id: 'poland-second-partition', title: 'Second Partition of Poland', startDate: '1793', scope: 'Region', region: 'Poland', category: 'Government', citations: [{ sourceId: 'state-dept-poland', fields: ['title', 'startDate', 'region'], notes: 'The source dates the second partition to 1793.' }] },
+  { id: 'poland-third-partition', title: 'Third Partition of Poland', startDate: '1795', scope: 'Region', region: 'Poland', category: 'Government', citations: [{ sourceId: 'state-dept-poland', fields: ['title', 'startDate', 'region'], notes: 'The source dates the third partition to 1795.' }] },
+  { id: 'netherlands-french-control', title: 'Netherlands annexed to the French Empire', startDate: '1810', endDate: '1814', scope: 'Country', country: 'Netherlands', category: 'Government', citations: [{ sourceId: 'state-dept-netherlands', fields: ['title', 'startDate', 'endDate', 'country'], notes: 'The source describes French control from 1810 to 1814; exact days are not asserted.' }] },
+  { id: 'waitangi-first-signing', title: 'First signing of the Treaty of Waitangi', startDate: '1840-02-06', scope: 'Local', region: 'Waitangi, Bay of Islands', category: 'Indigenous History', citations: [{ sourceId: 'nzhistory-treaty', fields: ['title', 'startDate', 'region'], notes: 'The source identifies the first signing at Waitangi on 6 February 1840; later signatures followed. The Māori and English texts differ.' }] },
+  { id: 'nz-british-sovereignty-proclaimed', title: 'British sovereignty proclaimed over New Zealand', startDate: '1840-05-21', scope: 'Region', region: 'New Zealand', category: 'Government', citations: [{ sourceId: 'nzhistory-treaty', fields: ['title', 'startDate', 'region'], notes: 'The source dates the British proclamation to 21 May 1840. It records differing Māori and British understandings of the Treaty.' }] },
+  { id: 'canadian-confederation-1867', title: 'Dominion of Canada formed', startDate: '1867', scope: 'Country', country: 'Canada', category: 'Government', citations: [{ sourceId: 'state-dept-canada', fields: ['title', 'startDate', 'country'], notes: 'The source gives the year the Dominion formed, without an exact date.' }] },
+  { id: 'nz-electoral-act-1893', title: 'New Zealand Electoral Act grants women the vote', startDate: '1893-09-19', scope: 'Country', country: 'New Zealand', category: 'Law', citations: [{ sourceId: 'nzhistory-suffrage-milestones', fields: ['title', 'startDate', 'country'], notes: 'The source records assent on 19 September and notes exclusions including some non-citizens and institutionalised people.' }] },
+  { id: 'south-australia-suffrage-1894', title: 'South Australian adult suffrage legislation passed', startDate: '1894-12-18', scope: 'Region', region: 'South Australia', category: 'Law', citations: [{ sourceId: 'nma-womens-suffrage', fields: ['title', 'startDate', 'region'], notes: 'The museum dates passage of the Constitutional Amendment (Adult Suffrage) Act to 18 December 1894 in the colony of South Australia.' }] },
+  { id: 'australia-immigration-restriction-act', title: 'Immigration Restriction Act becomes law', startDate: '1901-12-23', scope: 'Country', country: 'Australia', category: 'Migration', citations: [{ sourceId: 'nma-white-australia', fields: ['title', 'startDate', 'country'], notes: 'The museum dates the Act to 23 December 1901 and explains its discriminatory immigration restrictions.' }] },
+  { id: 'new-zealand-dominion-status', title: 'New Zealand becomes a dominion', startDate: '1907-09-26', scope: 'Country', country: 'New Zealand', category: 'Government', citations: [{ sourceId: 'state-dept-new-zealand', fields: ['title', 'startDate', 'country'], notes: 'The source dates the colony’s change in constitutional status to 26 September 1907; external affairs remained under British control.' }] },
+  { id: 'union-south-africa-1910', title: 'Union of South Africa formed', startDate: '1910-05-31', scope: 'Country', country: 'South Africa', category: 'Government', citations: [{ sourceId: 'state-dept-south-africa', fields: ['title', 'startDate', 'country'], notes: 'The source dates the union of four colonies to 31 May 1910.' }] },
+  { id: 'nz-womens-parliamentary-rights-1919', title: 'New Zealand women gain the right to stand for Parliament', startDate: '1919', scope: 'Country', country: 'New Zealand', category: 'Law', citations: [{ sourceId: 'nzhistory-suffrage-milestones', fields: ['title', 'startDate', 'country'], notes: 'The source dates the Women’s Parliamentary Rights Act to 1919 without specifying the day.' }] },
+  { id: 'nz-first-woman-mp-1933', title: 'First woman elected to New Zealand Parliament', startDate: '1933', scope: 'Country', country: 'New Zealand', region: 'Lyttelton', category: 'Government', citations: [{ sourceId: 'nzhistory-suffrage-milestones', fields: ['title', 'startDate', 'country', 'region'], notes: 'The source identifies the 1933 Lyttelton by-election.' }] },
+  { id: 'warsaw-surrender-1939', title: 'Warsaw surrenders to German forces', startDate: '1939-09-28', endDate: '1939-09-29', scope: 'Local', city: 'Warsaw', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'endDate', 'city'], notes: 'The museum gives 28–29 September 1939 for the surrender and German occupation of Warsaw.' }] },
+  { id: 'luxembourg-occupation-1940', title: 'German occupation of Luxembourg begins', startDate: '1940-05-10', scope: 'Country', country: 'Luxembourg', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'country'], notes: 'The museum dates the occupation to 10 May 1940.' }] },
+  { id: 'belgium-surrender-1940', title: 'Belgium surrenders', startDate: '1940-05-28', scope: 'Country', country: 'Belgium', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'country'], notes: 'The museum dates the surrender to 28 May 1940.' }] },
+  { id: 'battle-of-britain-1940', title: 'Battle of Britain', startDate: '1940-07-10', endDate: '1940-10-31', scope: 'Region', region: 'Britain', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'endDate', 'region'], notes: 'The museum dates the Battle of Britain from 10 July to 31 October 1940.' }] },
+  { id: 'italy-invades-greece-1940', title: 'Italian invasion of Greece', startDate: '1940-10-28', scope: 'Country', country: 'Greece', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'country'], notes: 'The museum dates the invasion from Albania to 28 October 1940.' }] },
+  { id: 'cologne-bombing-1942', title: 'British bombing of Cologne', startDate: '1942-05-30', scope: 'Local', country: 'Germany', city: 'Cologne', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'country', 'city'], notes: 'The museum dates the bombing of Köln (Cologne) to 30 May 1942.' }] },
+  { id: 'allied-landing-sicily-1943', title: 'Allied landings in Sicily', startDate: '1943-07-10', scope: 'Region', region: 'Sicily', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'region'], notes: 'The museum dates the US and British landings to 10 July 1943.' }] },
+  { id: 'allied-liberation-rome-1944', title: 'Allied forces enter Rome', startDate: '1944-06-04', scope: 'Local', city: 'Rome', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'city'], notes: 'The museum dates the liberation of Rome to 4 June 1944.' }] },
+  { id: 'warsaw-uprising-1944', title: 'Warsaw Uprising', startDate: '1944-08-01', endDate: '1944-10-05', scope: 'Local', city: 'Warsaw', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'endDate', 'city'], notes: 'The museum dates the Home Army uprising and surrender in Warsaw to 1 August–5 October 1944.' }] },
+  { id: 'allied-landing-southern-france-1944', title: 'Allied landings in southern France', startDate: '1944-08-15', scope: 'Region', country: 'France', region: 'Near Nice', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'country', 'region'], notes: 'The museum dates the landings near Nice in southern France to 15 August 1944.' }] },
+  { id: 'free-french-enter-paris-1944', title: 'Free French forces enter Paris', startDate: '1944-08-25', scope: 'Local', city: 'Paris', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'city'], notes: 'The museum dates their entry into Paris to 25 August 1944.' }] },
+  { id: 'rhine-crossing-remagen-1945', title: 'US forces cross the Rhine at Remagen', startDate: '1945-03-07', scope: 'Local', region: 'Rhine River', city: 'Remagen', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'region', 'city'], notes: 'The museum dates the crossing to 7 March 1945.' }] },
+  { id: 'german-surrender-reims-1945', title: 'German surrender signed at Reims', startDate: '1945-05-07', scope: 'Local', city: 'Reims', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'city'], notes: 'The museum distinguishes the signing on 7 May from the surrender taking effect on 8 May.' }] },
+  { id: 'hiroshima-atomic-bombing-1945', title: 'Atomic bombing of Hiroshima', startDate: '1945-08-06', scope: 'Local', city: 'Hiroshima', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'city'], notes: 'The museum dates the bombing to 6 August 1945.' }] },
+  { id: 'nagasaki-atomic-bombing-1945', title: 'Atomic bombing of Nagasaki', startDate: '1945-08-09', scope: 'Local', city: 'Nagasaki', category: 'War', citations: [{ sourceId: 'ushmm-world-war-ii-timeline', fields: ['title', 'startDate', 'city'], notes: 'The museum dates the bombing to 9 August 1945.' }] },
+  { id: 'nz-westminster-adoption-1947', title: 'New Zealand adopts the Statute of Westminster', startDate: '1947-11-25', scope: 'Country', country: 'New Zealand', category: 'Law', citations: [{ sourceId: 'state-dept-new-zealand', fields: ['title', 'startDate', 'country'], notes: 'The source dates the adoption act becoming law to 25 November 1947.' }] },
+  { id: 'nz-first-maori-woman-mp-1949', title: 'First Māori woman elected to New Zealand Parliament', startDate: '1949', scope: 'Country', country: 'New Zealand', region: 'Western Māori electorate', category: 'Government', citations: [{ sourceId: 'nzhistory-suffrage-milestones', fields: ['title', 'startDate', 'country', 'region'], notes: 'The source identifies the first Māori woman MP and her 1949 Western Māori seat.' }] },
+  { id: 'south-africa-republic-1961', title: 'Republic of South Africa declared', startDate: '1961-05-31', scope: 'Country', country: 'South Africa', category: 'Government', citations: [{ sourceId: 'state-dept-south-africa', fields: ['title', 'startDate', 'country'], notes: 'The source dates the declaration to 31 May 1961.' }] },
+  { id: 'covid-19-pandemic', title: 'COVID-19 Pandemic', startDate: '2019-12', scope: 'Global', country: 'Multiple', category: 'Pandemic', worldwideSignificant: true, description: 'Worldwide outbreak of COVID-19; the World Health Organization described it as a pandemic on 11 March 2020.', citations: [{ sourceId: 'wikipedia-covid-19-pandemic', fields: ['title', 'startDate', 'scope', 'description'], notes: 'The article identifies the first outbreak in December 2019 and the WHO pandemic description on 11 March 2020. The start date refers to the outbreak, not the date of the pandemic description. No end date is asserted; the 2023 end of the international health emergency did not establish the end of COVID-19.' }] }
+];
+
+const historicalSourceStarters = [
+  { id: 'wikipedia-covid-19-pandemic', title: 'COVID-19 pandemic', publisher: 'Wikipedia contributors', url: 'https://en.wikipedia.org/wiki/COVID-19_pandemic', accessDate: '2026-12-07' },
+  { id: 'wikipedia-russian-invasion-east-prussia', title: 'Russian invasion of East Prussia (1914)', publisher: 'Wikipedia contributors', url: 'https://en.wikipedia.org/wiki/Russian_invasion_of_East_Prussia_(1914)', accessDate: '2026-12-07' },
+  { id: 'wikipedia-treaty-of-versailles', title: 'Treaty of Versailles', publisher: 'Wikipedia contributors', url: 'https://en.wikipedia.org/wiki/Treaty_of_Versailles', accessDate: '2026-12-07' },
+  { id: 'wikipedia-east-prussian-evacuation', title: 'Evacuation of East Prussia', publisher: 'Wikipedia contributors', url: 'https://en.wikipedia.org/wiki/Evacuation_of_East_Prussia', accessDate: '2026-12-07' },
+  { id: 'wikipedia-battle-of-konigsberg', title: 'Battle of Königsberg', publisher: 'Wikipedia contributors', url: 'https://en.wikipedia.org/wiki/Battle_of_K%C3%B6nigsberg', accessDate: '2026-12-07' },
+  { id: 'wikipedia-kaliningrad-oblast', title: 'Kaliningrad Oblast', publisher: 'Wikipedia contributors', url: 'https://en.wikipedia.org/wiki/Kaliningrad_Oblast', accessDate: '2026-12-07' },
+  { id: 'wikipedia-flight-expulsion-germans', title: 'Flight and expulsion of Germans during and after World War II', publisher: 'Wikipedia contributors', url: 'https://en.wikipedia.org/wiki/Flight_and_expulsion_of_Germans_(1944%E2%80%931950)', accessDate: '2026-12-07' },
+  { id: '1914-east-prussia-invasion', title: 'Invasion of East Prussia', publisher: '1914-1918 Online', url: 'https://encyclopedia.1914-1918-online.net/article/invasion_of_east_prussia', notes: 'Suggested by the user; not independently checked.' },
+  { id: 'britannica-treaty-versailles-1919', title: 'Treaty of Versailles', publisher: 'Britannica', url: 'https://www.britannica.com/event/Treaty-of-Versailles-1919', notes: 'Suggested by the user; not independently checked.' },
+  { id: 'britannica-east-prussia', title: 'East Prussia', publisher: 'Britannica', url: 'https://www.britannica.com/place/East-Prussia', notes: 'Suggested by the user; not independently checked.' },
+  { id: 'britannica-kaliningrad', title: 'Kaliningrad', publisher: 'Britannica', url: 'https://www.britannica.com/place/Kaliningrad', notes: 'Suggested by the user; not independently checked.' },
+  { id: 'wikipedia-second-boer-war', title: 'Second Boer War', publisher: 'Wikipedia contributors', url: 'https://en.wikipedia.org/wiki/Second_Boer_War', accessDate: '2026-12-05' },
+  { id: 'awm-boer-war', title: 'Australia and the Boer War, 1899–1902', publisher: 'Australian War Memorial', url: 'https://www.awm.gov.au/articles/atwar/boer', accessDate: '2026-12-05' },
+  { id: 'wikipedia-konigsberg-synagogue', title: 'Königsberg Synagogue', publisher: 'Wikipedia contributors', url: 'https://en.wikipedia.org/wiki/K%C3%B6nigsberg_Synagogue', accessDate: '2026-12-05' },
+  { id: 'nhcm-november-pogrom-consequences', title: 'Consequences of the November Pogrom', publisher: 'The National Holocaust Centre and Museum', url: 'https://journey.holocaust.org.uk/topic/consequences-of-the-november-pogrom/', accessDate: '2026-12-05' },
+  { id: 'nhcm-november-pogrom', title: 'November Pogrom', publisher: 'The National Holocaust Centre and Museum', url: 'https://journey.holocaust.org.uk/topic/november-pogrom/', accessDate: '2026-12-05' },
+  { id: 'iwm-first-world-war-outbreak', title: 'Outbreak of the First World War', publisher: 'Imperial War Museums', url: 'https://www.iwm.org.uk/history/first-world-war/outbreak', accessDate: '2026-12-04' },
+  { id: 'nma-federation', title: 'Federation', publisher: 'National Museum of Australia', url: 'https://www.nma.gov.au/defining-moments/resources/federation', accessDate: '2026-12-04' },
+  { id: 'nma-cataraqui', title: 'Cataraqui shipwreck', publisher: 'National Museum of Australia', url: 'https://www.nma.gov.au/defining-moments/resources/cataraqui-shipwreck', accessDate: '2026-12-04' },
+  { id: 'nma-eureka', title: 'Eureka Stockade', publisher: 'National Museum of Australia', url: 'https://www.nma.gov.au/defining-moments/resources/eureka-stockade', accessDate: '2026-12-04' },
+  { id: 'nma-postwar-immigration', title: 'Postwar immigration drive', publisher: 'National Museum of Australia', url: 'https://www.nma.gov.au/defining-moments/resources/postwar-immigration-drive', accessDate: '2026-12-04' },
+  { id: 'nma-womens-suffrage', title: 'Women’s suffrage', publisher: 'National Museum of Australia', url: 'https://www.nma.gov.au/defining-moments/resources/womens-suffrage', accessDate: '2026-12-04' },
+  { id: 'nma-white-australia', title: 'White Australia policy', publisher: 'National Museum of Australia', url: 'https://www.nma.gov.au/defining-moments/resources/white-australia-policy', accessDate: '2026-12-04' },
+  { id: 'nma-trans-australian-railway', title: 'Trans-Australian Railway', publisher: 'National Museum of Australia', url: 'https://www.nma.gov.au/defining-moments/resources/trans-australian-railway', accessDate: '2026-12-04' },
+  { id: 'ushmm-world-war-ii-europe', title: 'World War II in Europe', publisher: 'United States Holocaust Memorial Museum', url: 'https://encyclopedia.ushmm.org/content/en/article/world-war-ii-in-europe', accessDate: '2026-12-04' },
+  { id: 'ushmm-world-war-ii-timeline', title: 'World War II Dates and Timeline', publisher: 'United States Holocaust Memorial Museum', url: 'https://encyclopedia.ushmm.org/content/en/article/world-war-ii-key-dates', accessDate: '2026-12-04' },
+  { id: 'state-dept-containment', title: 'Kennan and Containment, 1947', publisher: 'United States Department of State, Office of the Historian', url: 'https://history.state.gov/milestones/1945-1952/kennan', accessDate: '2026-12-04', notes: 'The publisher notes that this series has been retired and is no longer maintained.' },
+  { id: 'state-dept-germany', title: 'A Guide to the United States’ History of Recognition, Diplomatic, and Consular Relations: Germany', publisher: 'United States Department of State, Office of the Historian', url: 'https://history.state.gov/countries/germany', accessDate: '2026-12-04' },
+  { id: 'state-dept-india', title: 'A Guide to the United States’ History of Recognition, Diplomatic, and Consular Relations: India', publisher: 'United States Department of State, Office of the Historian', url: 'https://history.state.gov/countries/india', accessDate: '2026-12-04' },
+  { id: 'state-dept-japan', title: 'A Guide to the United States’ History of Recognition, Diplomatic, and Consular Relations: Japan', publisher: 'United States Department of State, Office of the Historian', url: 'https://history.state.gov/countries/japan', accessDate: '2026-12-04' },
+  { id: 'state-dept-poland', title: 'A Guide to the United States’ History of Recognition, Diplomatic, and Consular Relations: Poland', publisher: 'United States Department of State, Office of the Historian', url: 'https://history.state.gov/countries/poland', accessDate: '2026-12-04' },
+  { id: 'state-dept-netherlands', title: 'A Guide to the United States’ History of Recognition, Diplomatic, and Consular Relations: The Netherlands', publisher: 'United States Department of State, Office of the Historian', url: 'https://history.state.gov/countries/netherlands', accessDate: '2026-12-04' },
+  { id: 'state-dept-canada', title: 'A Guide to the United States’ History of Recognition, Diplomatic, and Consular Relations: Canada', publisher: 'United States Department of State, Office of the Historian', url: 'https://history.state.gov/countries/canada', accessDate: '2026-12-04' },
+  { id: 'state-dept-new-zealand', title: 'A Guide to the United States’ History of Recognition, Diplomatic, and Consular Relations: New Zealand', publisher: 'United States Department of State, Office of the Historian', url: 'https://history.state.gov/countries/new-zealand', accessDate: '2026-12-04' },
+  { id: 'state-dept-south-africa', title: 'A Guide to the United States’ History of Recognition, Diplomatic, and Consular Relations: South Africa', publisher: 'United States Department of State, Office of the Historian', url: 'https://history.state.gov/countries/south-africa', accessDate: '2026-12-04' },
+  { id: 'nzhistory-treaty', title: 'The Treaty in brief', publisher: 'Manatū Taonga — Ministry for Culture and Heritage', url: 'https://nzhistory.govt.nz/politics/treaty/the-treaty-in-brief', accessDate: '2026-12-04' },
+  { id: 'nzhistory-suffrage-milestones', title: 'Women’s suffrage milestones', publisher: 'Manatū Taonga — Ministry for Culture and Heritage', url: 'https://nzhistory.govt.nz/politics/womens-suffrage/suffrage-milestones', accessDate: '2026-12-04' },
+  { id: 'un-history', title: 'History of the United Nations', publisher: 'United Nations', url: 'https://www.un.org/en/about-us/history-of-the-un', accessDate: '2026-12-04' },
+  { id: 'preply-famous-events', title: '50 famous historical events that changed the world', author: 'Preply Learning Team', publisher: 'Preply', url: 'https://preply.com/en/blog/famous-historical-events/', accessDate: '2026-12-04' },
+  { id: 'history-industrial-revolution', title: 'Industrial Revolution', author: 'HISTORY.com Editors', publisher: 'HISTORY', url: 'https://www.history.com/articles/industrial-revolution', accessDate: '2026-12-04' },
+  { id: 'wikipedia-irish-famine', title: 'Great Famine (Ireland)', publisher: 'Wikipedia contributors', url: 'https://en.wikipedia.org/wiki/Great_Famine_(Ireland)', accessDate: '2026-12-04' },
+  { id: 'wikipedia-spanish-flu', title: 'Spanish flu', publisher: 'Wikipedia contributors', url: 'https://en.wikipedia.org/wiki/Spanish_flu', accessDate: '2026-12-04' },
+  { id: 'awm-first-world-war', title: 'First World War 1914–18', publisher: 'Australian War Memorial', url: 'https://www.awm.gov.au/articles/atwar/first-world-war', accessDate: '2026-12-04' },
+  { id: 'nps-civil-war-facts', title: 'Civil War Facts: 1861-1865', publisher: 'National Park Service', url: 'https://www.nps.gov/civilwar/facts.htm', accessDate: '2026-12-04' },
+  { id: 'nps-fort-sumter-history', title: 'History & Culture', publisher: 'National Park Service', url: 'https://www.nps.gov/fosu/learn/historyculture/index.htm', accessDate: '2026-12-04' },
+  { id: 'nps-fort-sumter-directions', title: 'Directions', publisher: 'National Park Service', url: 'https://www.nps.gov/fosu/planyourvisit/directions.htm', accessDate: '2026-12-04' },
+  { id: 'nasa-apollo-11', title: 'Apollo 11 Mission Overview', author: 'Sarah A. Loff', publisher: 'NASA', url: 'https://www.nasa.gov/history/apollo-11-mission-overview/', accessDate: '2026-12-04' }
+];
+
+const historicalEventTextFields = [
+  'shortTitle', 'startDate', 'endDate', 'country', 'stateProvince', 'region',
+  'city', 'scope', 'category', 'description', 'historicalSignificance',
+  'createdBy', 'createdDate', 'modifiedDate'
+];
+const historicalEventListFields = ['impactTypes', 'defaultImpactCommentary', 'tags', 'media'];
+const historicalSourceTextFields = ['author', 'publication', 'publisher', 'url', 'archive', 'referenceId', 'isbn', 'citationText', 'accessDate', 'notes', 'type'];
+
+function historicalSourceNormalize(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Historical source must be an object.');
+  if (typeof raw.id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(raw.id)) throw new Error('Historical source ID must contain lowercase letters, numbers and hyphens.');
+  if (typeof raw.title !== 'string' || !raw.title.trim()) throw new Error('Historical source title is required.');
+  const result = { id: raw.id, title: raw.title.trim() };
+  for (const field of historicalSourceTextFields) {
+    if (raw[field] !== undefined && typeof raw[field] !== 'string') throw new Error(`Historical source ${field} must be text.`);
+    result[field] = raw[field] === undefined ? '' : raw[field].trim();
+  }
+  if (result.url) {
+    let url;
+    try { url = new URL(result.url); } catch { throw new Error('Historical source URL must be a valid HTTP or HTTPS URL.'); }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Historical source URL must be a valid HTTP or HTTPS URL without credentials.');
+  }
+  if (!historicalEventValidDate(result.accessDate)) throw new Error('Historical source access date must be a valid YYYY-MM-DD date or unknown.');
+  return result;
+}
+
+function historicalCitationNormalize(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || typeof raw.sourceId !== 'string'
+      || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(raw.sourceId)) throw new Error('Historical citation requires a valid source ID.');
+  if (!Array.isArray(raw.fields) || raw.fields.some((field) => typeof field !== 'string' || !field.trim())) throw new Error('Historical citation fields must be a list of text values.');
+  if (raw.notes !== undefined && typeof raw.notes !== 'string') throw new Error('Historical citation notes must be text.');
+  if (raw.conflicts !== undefined && (!Array.isArray(raw.conflicts) || raw.conflicts.some((conflict) =>
+    !conflict || typeof conflict.field !== 'string' || !conflict.field.trim() || typeof conflict.value !== 'string'
+    || !conflict.value.trim() || (conflict.notes !== undefined && typeof conflict.notes !== 'string')))) {
+    throw new Error('Historical citation conflicts must include a field and a value.');
+  }
+  return {
+    sourceId: raw.sourceId, fields: raw.fields.map((field) => field.trim()), notes: (raw.notes || '').trim(),
+    conflicts: (raw.conflicts || []).map((conflict) => ({ field: conflict.field.trim(), value: conflict.value.trim(), notes: (conflict.notes || '').trim() }))
+  };
+}
+
+function historicalEventValidDate(value, allowPartial = false) {
+  if (!value) return true;
+  if (allowPartial && /^\d{4}$/.test(value)) return true;
+  if (allowPartial && /^\d{4}-(0[1-9]|1[0-2])$/.test(value)) return true;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function historicalEventNormalize(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Historical event must be an object.');
+  if (typeof raw.id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(raw.id)) throw new Error('Historical event ID must contain lowercase letters, numbers and hyphens.');
+  if (typeof raw.title !== 'string' || !raw.title.trim()) throw new Error('Historical event title is required.');
+  const result = { id: raw.id, title: raw.title.trim() };
+  if (raw.worldwideSignificant !== undefined && typeof raw.worldwideSignificant !== 'boolean') throw new Error('Worldwide significance must be true or false.');
+  result.worldwideSignificant = raw.worldwideSignificant === undefined
+    ? Boolean(historicalEventStarters.find((event) => event.id === raw.id)?.worldwideSignificant)
+    : raw.worldwideSignificant;
+  for (const field of historicalEventTextFields) {
+    if (raw[field] !== undefined && typeof raw[field] !== 'string') throw new Error(`Historical event ${field} must be text.`);
+    result[field] = raw[field] === undefined ? '' : raw[field].trim();
+  }
+  for (const field of historicalEventListFields) {
+    if (raw[field] !== undefined && (!Array.isArray(raw[field]) || raw[field].some((item) => typeof item !== 'string'))) {
+      throw new Error(`Historical event ${field} must be a list of text values.`);
+    }
+    result[field] = (raw[field] || []).map((item) => item.trim()).filter(Boolean);
+  }
+  if (raw.primaryImage !== undefined && typeof raw.primaryImage !== 'string') throw new Error('Historical event primary card image must be text.');
+  result.primaryImage = (raw.primaryImage || '').trim();
+  if (result.primaryImage && (!result.media.includes(result.primaryImage) || !isRenderableImage(result.primaryImage))) {
+    throw new Error('The historical event primary card image must be a linked, browser-displayable image.');
+  }
+  if (raw.citations !== undefined && !Array.isArray(raw.citations)) throw new Error('Historical event citations must be a list.');
+  result.citations = (raw.citations || []).map(historicalCitationNormalize);
+  if (!historicalEventValidDate(result.startDate, true) || !historicalEventValidDate(result.endDate, true)) throw new Error('Historical event dates must be valid YYYY, YYYY-MM or YYYY-MM-DD dates or unknown.');
+  const startBound = result.startDate.length === 4 ? `${result.startDate}-01-01`
+    : result.startDate.length === 7 ? `${result.startDate}-01` : result.startDate;
+  const endBound = result.endDate.length === 4 ? `${result.endDate}-12-31`
+    : result.endDate.length === 7 ? `${result.endDate}-31` : result.endDate;
+  if (result.startDate && result.endDate && endBound < startBound) throw new Error('Historical event end date precedes its start date.');
+  return result;
+}
+
+function historicalEventsRead() {
+  const saved = readSelection(historicalEventsStorageKey);
+  if (saved === null) return { version: 1, overrides: {}, deletedIds: [], sources: {}, deletedSourceIds: [] };
+  if (!saved || typeof saved !== 'object' || saved.version !== 1 || !saved.overrides || typeof saved.overrides !== 'object'
+      || Array.isArray(saved.overrides) || !Array.isArray(saved.deletedIds) || saved.deletedIds.some((id) => typeof id !== 'string')) {
+    throw new Error('Historical event repository is invalid; its contents were not changed.');
+  }
+  const overrides = {};
+  for (const [id, value] of Object.entries(saved.overrides)) {
+    const record = historicalEventNormalize(value);
+    if (record.id !== id) throw new Error('Historical event repository contains a mismatched ID.');
+    overrides[id] = record;
+  }
+  if (saved.sources !== undefined && (!saved.sources || typeof saved.sources !== 'object' || Array.isArray(saved.sources))) throw new Error('Historical source repository is invalid; its contents were not changed.');
+  if (saved.deletedSourceIds !== undefined && (!Array.isArray(saved.deletedSourceIds) || saved.deletedSourceIds.some((id) => typeof id !== 'string'))) throw new Error('Historical source repository is invalid; its contents were not changed.');
+  const sources = {};
+  for (const [id, value] of Object.entries(saved.sources || {})) {
+    const record = historicalSourceNormalize(value);
+    if (record.id !== id) throw new Error('Historical source repository contains a mismatched ID.');
+    sources[id] = record;
+  }
+  return { version: 1, overrides, deletedIds: [...saved.deletedIds], sources, deletedSourceIds: [...(saved.deletedSourceIds || [])] };
+}
+
+function historicalSourcesList() {
+  const saved = historicalEventsRead();
+  const records = new Map(historicalSourceStarters.map((item) => [item.id, historicalSourceNormalize(item)]));
+  for (const id of saved.deletedSourceIds) records.delete(id);
+  for (const [id, source] of Object.entries(saved.sources)) records.set(id, source);
+  return [...records.values()];
+}
+
+function historicalSourceSave(raw) {
+  const source = historicalSourceNormalize(raw);
+  const saved = historicalEventsRead();
+  saved.sources[source.id] = source;
+  saved.deletedSourceIds = saved.deletedSourceIds.filter((id) => id !== source.id);
+  if (!storeSelection(historicalEventsStorageKey, saved)) throw new Error('Historical source could not be saved.');
+  return source;
+}
+
+function historicalSourceDelete(id) {
+  const saved = historicalEventsRead();
+  if (!historicalSourcesList().some((source) => source.id === id)) throw new Error('Historical source was not found.');
+  if (historicalEventsList().some((event) => event.citations.some((citation) => citation.sourceId === id))) throw new Error('Historical source is still cited by an event.');
+  delete saved.sources[id];
+  if (!saved.deletedSourceIds.includes(id)) saved.deletedSourceIds.push(id);
+  if (!storeSelection(historicalEventsStorageKey, saved)) throw new Error('Historical source could not be deleted.');
+}
+
+function historicalEventsList() {
+  const saved = historicalEventsRead();
+  const records = new Map(historicalEventStarters.map((item) => [item.id, historicalEventNormalize(item)]));
+  for (const id of saved.deletedIds) records.delete(id);
+  for (const [id, event] of Object.entries(saved.overrides)) records.set(id, event);
+  return [...records.values()];
+}
+
+function historicalEventSave(raw) {
+  const event = historicalEventNormalize(raw);
+  const saved = historicalEventsRead();
+  const sourceIds = new Set(historicalSourcesList().map((source) => source.id));
+  if (event.citations.some((citation) => !sourceIds.has(citation.sourceId))) throw new Error('Historical citation refers to an unknown source.');
+  saved.overrides[event.id] = event;
+  saved.deletedIds = saved.deletedIds.filter((id) => id !== event.id);
+  if (!storeSelection(historicalEventsStorageKey, saved)) throw new Error('Historical event could not be saved.');
+  historicalResearchChanged();
+  return event;
+}
+
+function historicalEventDelete(id) {
+  const saved = historicalEventsRead();
+  if (!historicalEventsList().some((event) => event.id === id)) throw new Error('Historical event was not found.');
+  if (typeof historicalEventIsLinked === 'function' && historicalEventIsLinked(id)) throw new Error('This event is linked to a person. Remove its links before deleting it.');
+  delete saved.overrides[id];
+  if (!saved.deletedIds.includes(id)) saved.deletedIds.push(id);
+  if (!storeSelection(historicalEventsStorageKey, saved)) throw new Error('Historical event could not be deleted.');
+  historicalResearchChanged();
+}
+
+function historicalEventsExport() {
+  return { version: 1, events: historicalEventsList(), sources: historicalSourcesList() };
+}
+
+function historicalEventsImport(data) {
+  if (!data || typeof data !== 'object' || data.version !== 1 || !Array.isArray(data.events) || !Array.isArray(data.sources)) {
+    throw new Error('Expected a historical events export with version 1, events and sources.');
+  }
+  const saved = historicalEventsRead();
+  const events = new Map(historicalEventsList().map((item) => [item.id, item]));
+  const sources = new Map(historicalSourcesList().map((item) => [item.id, item]));
+  const incomingSources = new Set();
+  const incomingEvents = new Set();
+  let added = 0;
+  for (const raw of data.sources) {
+    const source = historicalSourceNormalize(raw);
+    if (incomingSources.has(source.id)) throw new Error(`Duplicate source ID in import: ${source.id}.`);
+    incomingSources.add(source.id);
+    const existing = sources.get(source.id);
+    if (existing && JSON.stringify(existing) !== JSON.stringify(source)) throw new Error(`Source ID already exists with different content: ${source.id}.`);
+    if (!existing) {
+      saved.sources[source.id] = source;
+      saved.deletedSourceIds = saved.deletedSourceIds.filter((id) => id !== source.id);
+      sources.set(source.id, source);
+    }
+  }
+  for (const raw of data.events) {
+    const event = historicalEventNormalize(raw);
+    if (incomingEvents.has(event.id)) throw new Error(`Duplicate event ID in import: ${event.id}.`);
+    incomingEvents.add(event.id);
+    const existing = events.get(event.id);
+    if (existing && JSON.stringify(existing) !== JSON.stringify(event)) throw new Error(`Event ID already exists with different content: ${event.id}.`);
+    if (!existing) {
+      if (event.citations.some((citation) => !sources.has(citation.sourceId))) throw new Error(`Event ${event.id} cites an unavailable source.`);
+      saved.overrides[event.id] = event;
+      saved.deletedIds = saved.deletedIds.filter((id) => id !== event.id);
+      added += 1;
+    }
+  }
+  if (!storeSelection(historicalEventsStorageKey, saved)) throw new Error('Historical events could not be imported.');
+  historicalResearchChanged();
+  return added;
+}
+
+const historicalLinksStorageKey = 'kinship-atlas:historical-links:v1';
+const historicalLinkStatuses = ['suggested', 'approved', 'rejected', 'hidden'];
+const historicalLifePeriods = [
+  ['birth', 'Birth'], ['childhood', 'Childhood'], ['education', 'Education'], ['occupation', 'Occupation'],
+  ['military', 'Military service'], ['marriage', 'Marriage'], ['migration', 'Migration'],
+  ['residence', 'Residence'], ['retirement', 'Retirement'], ['death', 'Death']
+];
+let historicalLinksCache = null;
+let historicalEventsMapCache = null;
+
+function historicalResearchChanged(personId = '') {
+  if (typeof timelineInvalidate === 'function') timelineInvalidate();
+  if (!personId) historicalEventsMapCache = null;
+  if (typeof researchIntelligenceHistoricalChanged === 'function') researchIntelligenceHistoricalChanged(personId);
+  if (typeof researchInvalidate === 'function') researchInvalidate();
+  if (state.timelineMode && typeof renderTimelineView === 'function') renderTimelineView();
+}
+
+function historicalLinksRead() {
+  if (historicalLinksCache) return historicalLinksCache;
+  const saved = readSelection(historicalLinksStorageKey);
+  if (saved === null) return (historicalLinksCache = { version: 1, trees: {} });
+  if (!saved || saved.version !== 1 || !saved.trees || typeof saved.trees !== 'object' || Array.isArray(saved.trees)) {
+    throw new Error('Historical links are invalid; their contents were not changed.');
+  }
+  if (saved.updatedAt !== undefined && (!Number.isSafeInteger(saved.updatedAt) || saved.updatedAt < 0)) {
+    throw new Error('Historical link timestamp is invalid; its contents were not changed.');
+  }
+  for (const people of Object.values(saved.trees)) {
+    if (!people || typeof people !== 'object' || Array.isArray(people)) throw new Error('Historical links are invalid; their contents were not changed.');
+    for (const [personId, links] of Object.entries(people)) {
+      if (!Array.isArray(links)) throw new Error('Historical links are invalid; their contents were not changed.');
+      const eventIds = new Set();
+      const linkIds = new Set();
+      for (const link of links) {
+        historicalLinkValidate(link);
+        if (link.personId !== personId || eventIds.has(link.eventId) || linkIds.has(link.id)) throw new Error('Historical links contain duplicate or mismatched records.');
+        eventIds.add(link.eventId);
+        linkIds.add(link.id);
+      }
+    }
+  }
+  historicalLinksCache = saved;
+  return saved;
+}
+
+function historicalLinkValidate(link) {
+  if (!link || typeof link !== 'object' || Array.isArray(link)
+      || typeof link.id !== 'string' || !link.id
+      || typeof link.personId !== 'string' || !link.personId
+      || typeof link.eventId !== 'string' || !link.eventId
+      || !historicalLinkStatuses.includes(link.status)
+      || typeof link.commentary !== 'string' || typeof link.researchNotes !== 'string'
+      || !Array.isArray(link.journalIds) || link.journalIds.some((id) => typeof id !== 'string' || !id)
+      || !Array.isArray(link.hypothesisIds) || link.hypothesisIds.some((id) => typeof id !== 'string' || !id)
+      || (link.periods !== undefined && (!Array.isArray(link.periods) || link.periods.some((period) => !historicalLifePeriods.some(([id]) => id === period))))
+      || (link.hypothesisRelations !== undefined && (!link.hypothesisRelations || typeof link.hypothesisRelations !== 'object'
+        || Array.isArray(link.hypothesisRelations) || Object.entries(link.hypothesisRelations).some(([id, value]) =>
+          !link.hypothesisIds.includes(id) || !['related', 'supporting', 'contradicting'].includes(value))))) {
+    throw new Error('Historical link is invalid; its contents were not changed.');
+  }
+}
+
+function historicalLinksFor(personId) {
+  const trees = historicalLinksRead().trees;
+  const people = Object.prototype.hasOwnProperty.call(trees, researchJournalTreeKey()) ? trees[researchJournalTreeKey()] : {};
+  return Object.prototype.hasOwnProperty.call(people, personId) ? people[personId].map((link) => ({
+    ...link, journalIds: [...link.journalIds], hypothesisIds: [...link.hypothesisIds],
+    periods: [...(link.periods || [])], hypothesisRelations: { ...(link.hypothesisRelations || {}) }
+  })) : [];
+}
+
+function historicalLinksPersist(saved, trees) {
+  const updated = { version: 1, updatedAt: Math.max(Date.now(), (saved.updatedAt || 0) + 1), trees };
+  if (typeof helperSelections !== 'undefined' && helperSelections) {
+    const body = JSON.stringify({ app: 'Kinship Atlas', version: 1, selections: { ...helperSelections, [historicalLinksStorageKey]: updated } });
+    if (new Blob([body]).size > 5 * 1024 * 1024) throw new Error('Historical links exceed the helper selections size limit; no changes were saved.');
+  }
+  if (!storeSelection(historicalLinksStorageKey, updated)) throw new Error('Historical links could not be saved.');
+  historicalLinksCache = updated;
+}
+
+function historicalLinkSave(raw) {
+  historicalLinkValidate(raw);
+  if (!state.people.has(raw.personId)) throw new Error('The person is not in the current tree.');
+  if (!historicalEventsList().some((event) => event.id === raw.eventId)) throw new Error('Historical event was not found.');
+  const links = historicalLinksFor(raw.personId);
+  const index = links.findIndex((link) => link.id === raw.id);
+  if (links.some((link) => link.eventId === raw.eventId && link.id !== raw.id)) throw new Error('This person already has a link to that event.');
+  if (index < 0 && raw.status !== 'suggested') throw new Error('A new link must begin as suggested and be approved separately.');
+  if (index >= 0 && links[index].eventId !== raw.eventId) throw new Error('An existing link cannot be moved to another event.');
+  const next = { ...raw, journalIds: [...new Set(raw.journalIds)], hypothesisIds: [...new Set(raw.hypothesisIds)],
+    periods: [...new Set(raw.periods || [])], hypothesisRelations: { ...(raw.hypothesisRelations || {}) } };
+  if (index < 0) links.push(next);
+  else links[index] = next;
+  const saved = historicalLinksRead();
+  const tree = researchJournalTreeKey();
+  const people = Object.prototype.hasOwnProperty.call(saved.trees, tree) ? saved.trees[tree] : {};
+  historicalLinksPersist(saved, { ...saved.trees, [tree]: { ...people, [raw.personId]: links } });
+  historicalResearchChanged(raw.personId);
+  return next;
+}
+
+function historicalLinkDelete(personId, id) {
+  const links = historicalLinksFor(personId);
+  const remaining = links.filter((link) => link.id !== id);
+  if (remaining.length === links.length) throw new Error('Historical link was not found.');
+  const saved = historicalLinksRead();
+  const tree = researchJournalTreeKey();
+  const people = { ...saved.trees[tree] };
+  if (remaining.length) people[personId] = remaining;
+  else delete people[personId];
+  historicalLinksPersist(saved, { ...saved.trees, [tree]: people });
+  historicalResearchChanged(personId);
+}
+
+function historicalEventIsLinked(eventId) {
+  return Object.values(historicalLinksRead().trees).some((people) =>
+    Object.values(people).some((links) => links.some((link) => link.eventId === eventId)));
+}
+
+function historicalApprovedContext(personId) {
+  const links = historicalLinksFor(personId).filter((link) => link.status === 'approved');
+  if (!links.length) return [];
+  const events = historicalEventsMapCache || (historicalEventsMapCache = new Map(historicalEventsList().map((event) => [event.id, event])));
+  return links.map((link) => {
+    const event = events.get(link.eventId);
+    if (!event) throw new Error(`Approved historical event ${link.eventId} is unavailable.`);
+    return { link, event };
+  });
+}
+
+function historicalRelevantTimeline(person, events = historicalEventsList(), sources = historicalSourcesList(), links = historicalLinksFor(person.id)) {
+  const personEvents = person.events || [];
+  const births = personEvents.filter((event) => event.type === 'BIRT' && event.date).map((event) => analyticsDateRange(event.date));
+  if (!births.length || births.some((range) => !range || !Number.isFinite(range.from))) return [];
+  const birthBound = Math.min(...births.map((range) => range.from));
+  const deaths = personEvents.filter((event) => event.type === 'DEAT' && event.date).map((event) => analyticsDateRange(event.date));
+  if (deaths.some((range) => !range || !Number.isFinite(range.to))) return [];
+  const deathBound = deaths.length ? Math.max(...deaths.map((range) => range.to)) : Date.now();
+  if (birthBound > deathBound) return [];
+  const countryOf = (place) => (countryFlagForPlace(place)?.country
+    || String(place || '').split(',').map((part) => part.trim()).filter(Boolean).pop() || '').toLocaleLowerCase();
+  const birthCountries = new Set();
+  for (const event of personEvents.filter((item) => item.type === 'BIRT')) {
+    const country = countryOf(event.place);
+    if (country) birthCountries.add(country);
+  }
+  const deathCountries = new Set(personEvents.filter((event) => event.type === 'DEAT')
+    .map((event) => countryOf(event.place)).filter(Boolean));
+  const movements = new Map();
+  for (const event of personEvents) {
+    const detail = event.type === 'EVEN' ? String(event.detail || '').trim().toLocaleLowerCase() : '';
+    const arrival = event.type === 'IMMI' || ['arrival', 'immigration'].includes(detail);
+    const departure = event.type === 'EMIG' || ['departure', 'emigration'].includes(detail);
+    const travel = detail === 'travel';
+    const country = countryOf(event.place);
+    if (!country || !(arrival || departure || (travel && deathCountries.has(country)))) continue;
+    const range = analyticsDateRange(event.date);
+    if (!range) continue;
+    if (!movements.has(country)) movements.set(country, []);
+    movements.get(country).push({ kind: departure ? 'departure' : 'arrival', range });
+  }
+  const countries = new Map();
+  for (const country of new Set([...birthCountries, ...deathCountries, ...movements.keys()])) {
+    if (birthCountries.has(country)) {
+      countries.set(country, [{ from: birthBound, to: deathBound, reason: 'matches birthplace country label' }]);
+      continue;
+    }
+    const journeys = (movements.get(country) || []).sort((a, b) =>
+      a.range.from - b.range.from || (a.kind === b.kind ? a.range.to - b.range.to : a.kind === 'arrival' ? -1 : 1));
+    const arrivals = journeys.filter((item) => item.kind === 'arrival');
+    if (deathCountries.has(country) && !arrivals.length) {
+      countries.set(country, [{ from: birthBound, to: deathBound, reason: 'matches death-place country label; arrival date unknown' }]);
+      continue;
+    }
+    const firstArrival = deathCountries.has(country) ? Math.min(...arrivals.map((item) => item.range.from)) : birthBound;
+    const periods = [];
+    let start = null;
+    let lastDeparture = birthBound;
+    const reason = deathCountries.has(country)
+      ? 'matches death-place country label and possible period after arrival or travel'
+      : 'matches migration country label and possible arrival/departure period';
+    function addPeriod(from, to) {
+      from = Math.max(from, birthBound, firstArrival);
+      to = Math.min(to, deathBound);
+      if (from <= to) periods.push({ from, to, reason });
+    }
+    for (const journey of journeys) {
+      if (journey.kind === 'arrival') {
+        if (start === null) start = journey.range.from;
+        else start = Math.min(start, journey.range.from);
+      } else {
+        addPeriod(start === null ? lastDeparture : start, journey.range.to);
+        start = null;
+        lastDeparture = Math.max(lastDeparture, journey.range.to);
+      }
+    }
+    if (start !== null) addPeriod(start, deathBound);
+    if (periods.length) countries.set(country, periods);
+  }
+  const knownSources = new Set(sources.map((source) => source.id));
+  const linkMap = new Map(links.map((link) => [link.eventId, link]));
+  const rows = [];
+  for (const event of events) {
+    const link = linkMap.get(event.id);
+    if (link && ['hidden', 'rejected'].includes(link.status)) continue;
+    const citations = event.citations.filter((citation) => knownSources.has(citation.sourceId));
+    const countryLabels = [...new Set(String(event.country || '').split(',')
+      .map((country) => country.trim()).filter(Boolean).map(countryOf))];
+    const countryChecked = citations.some((citation) => citation.fields.includes('country'))
+      && !citations.some((citation) => citation.conflicts.some((conflict) => conflict.field === 'country'));
+    // Country labels are matching targets, not verification of historical geography.
+    const periods = countryLabels.flatMap((country) => countries.get(country) || []);
+    if (!event.worldwideSignificant && !periods.length) continue;
+    for (const [field, boundary] of [['startDate', 'start'], ['endDate', 'end']]) {
+      const date = event[field];
+      if (!date || (field === 'endDate' && date === event.startDate)) continue;
+      const evidence = citations.filter((citation) => citation.fields.includes(field));
+      if (!evidence.length || citations.some((citation) => citation.conflicts.some((conflict) => conflict.field === field))) continue;
+      const [year, month, day] = date.split('-').map(Number);
+      if (year < 1000) continue;
+      const from = Date.UTC(year, (month || 1) - 1, day || 1);
+      const to = day ? from : month ? Date.UTC(year, month, 0) : Date.UTC(year, 11, 31);
+      if (from > deathBound || to < birthBound) continue;
+      const period = periods?.find((item) => from <= item.to && to >= item.from);
+      const reason = event.worldwideSignificant ? 'significant worldwide' : period
+        ? `${period.reason}${!countryChecked || countryLabels.length > 1 ? '; researcher-defined country matching labels, not source verification' : ''}` : '';
+      if (!reason) continue;
+      rows.push({ event, date, boundary: event.startDate === event.endDate ? 'date' : boundary, reason,
+        status: link?.status === 'approved' ? 'approved' : 'suggested',
+        sourceIds: [...new Set([...evidence, ...(!event.worldwideSignificant && countryChecked && countryLabels.length === 1
+          ? citations.filter((citation) => citation.fields.includes('country')) : [])].map((citation) => citation.sourceId))] });
+    }
+  }
+  return rows.sort((a, b) => a.date.localeCompare(b.date) || a.event.title.localeCompare(b.event.title));
+}
+
+function historicalContextPanel(person) {
+  const panel = document.createElement('section');
+  panel.className = 'historical-context-panel';
+  const heading = document.createElement('h3');
+  heading.textContent = 'Historical Context';
+  const notice = document.createElement('p');
+  notice.textContent = 'Historical context is a research aid, not a personal fact. Review suggestions before approving them.';
+  panel.append(heading, notice);
+  try {
+    const links = historicalLinksFor(person.id);
+    const events = historicalEventsList();
+    const eventMap = new Map(events.map((event) => [event.id, event]));
+    const sourceMap = new Map(historicalSourcesList().map((source) => [source.id, source]));
+    const select = document.createElement('select');
+    select.setAttribute('aria-label', 'Historical event to suggest');
+    select.append(new Option('Choose an event', ''));
+    const linked = new Set(links.map((link) => link.eventId));
+    for (const event of events) if (!linked.has(event.id)) select.append(new Option(`${event.title} (${event.startDate || 'unknown date'})`, event.id));
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'button button-secondary';
+    add.textContent = 'Suggest event';
+    add.addEventListener('click', () => {
+      try {
+        if (!select.value) throw new Error('Choose a historical event first.');
+        historicalLinkSave({
+          id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`, personId: person.id,
+          eventId: select.value, status: 'suggested', commentary: '', researchNotes: '', journalIds: [], hypothesisIds: []
+        });
+        renderDetails();
+        showToast('Historical event added as a suggestion.');
+      } catch (error) {
+        console.error('Historical suggestion could not be saved.', error);
+        showToast(error.message || 'Historical suggestion could not be saved.');
+      }
+    });
+    const chooser = document.createElement('div');
+    chooser.className = 'historical-context-actions';
+    chooser.append(select, add);
+    panel.append(chooser);
+    for (const status of historicalLinkStatuses) {
+      const group = links.filter((link) => link.status === status);
+      if (!group.length) continue;
+      const title = document.createElement('h4');
+      title.textContent = `${status[0].toUpperCase()}${status.slice(1)} historical events`;
+      panel.append(title);
+      for (const link of group) panel.append(historicalContextLinkCard(link, eventMap.get(link.eventId), sourceMap));
+    }
+    panel.append(historicalContextTimeline(person, links, eventMap));
+  } catch (error) {
+    console.error('Historical context could not be read.', error);
+    const message = document.createElement('p');
+    message.className = 'form-error';
+    message.textContent = error.message || 'Historical context could not be read.';
+    panel.append(message);
+  }
+  return panel;
+}
+
+function historicalContextLinkCard(link, event, sources) {
+  const card = document.createElement('article');
+  card.className = 'historical-context-card';
+  const title = document.createElement('strong');
+  title.textContent = event ? `${event.title} — ${event.startDate || 'unknown date'}` : `Unavailable event: ${link.eventId}`;
+  card.append(title);
+  if (event) {
+    const evidence = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = 'Sources and citations';
+    evidence.append(summary);
+    if (!event.citations.length) evidence.append(document.createTextNode('No citations recorded.'));
+    for (const citation of event.citations) {
+      const source = sources.get(citation.sourceId);
+      const item = document.createElement('p');
+      item.textContent = `${source?.title || `Unavailable source: ${citation.sourceId}`} (${citation.sourceId}; checked: ${citation.fields.join(', ') || 'not specified'}). ${citation.notes}`;
+      for (const conflict of citation.conflicts) item.append(document.createTextNode(` Conflicting evidence — ${conflict.field}: ${conflict.value}. ${conflict.notes}`));
+      evidence.append(item);
+    }
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'button button-secondary';
+    open.textContent = 'Open historical event';
+    open.addEventListener('click', () => {
+      historicalExpandedEvent = event.id;
+      administrationSection = 'historical-events';
+      setAdministrationMode(true);
+    });
+    card.append(evidence, open);
+  }
+  const form = document.createElement('form');
+  form.className = 'administration-rule-form';
+  historicalFormField(form, 'Commentary (research interpretation)', 'commentary', link.commentary, true);
+  historicalFormField(form, 'Research notes', 'researchNotes', link.researchNotes, true);
+  const periods = document.createElement('fieldset');
+  const periodLegend = document.createElement('legend');
+  periodLegend.textContent = 'Biography life periods (researcher selected)';
+  periods.append(periodLegend);
+  for (const [id, label] of historicalLifePeriods) {
+    const wrapper = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.name = 'periods';
+    input.value = id;
+    input.checked = link.periods.includes(id);
+    wrapper.append(input, document.createTextNode(` ${label}`));
+    periods.append(wrapper);
+  }
+  form.append(periods);
+  const journal = typeof journalEntries === 'function' ? journalEntries(link.personId) : [];
+  const hypotheses = typeof hypothesesFor === 'function' ? hypothesesFor(link.personId) : [];
+  for (const [label, name, entries, selected] of [
+    ['Journal entries', 'journalIds', journal, link.journalIds],
+    ['Hypotheses', 'hypothesisIds', hypotheses, link.hypothesisIds]
+  ]) {
+    const fieldset = document.createElement('fieldset');
+    const legend = document.createElement('legend');
+    legend.textContent = `Link ${label.toLowerCase()}`;
+    fieldset.append(legend);
+    const known = new Set(entries.map((entry) => entry.id));
+    const options = [...entries, ...selected.filter((id) => !known.has(id)).map((id) => ({ id, title: `Unavailable record: ${id}` }))];
+    if (!options.length) fieldset.append(document.createTextNode(`No ${label.toLowerCase()} available.`));
+    for (const entry of options) {
+      const wrapper = document.createElement('label');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.name = name;
+      checkbox.value = entry.id;
+      checkbox.checked = selected.includes(entry.id);
+      wrapper.append(checkbox, document.createTextNode(` ${entry.title || entry.id}`));
+      if (name === 'hypothesisIds') {
+        const relation = document.createElement('select');
+        relation.name = `hypothesisRelation:${entry.id}`;
+        relation.setAttribute('aria-label', `Historical relationship to ${entry.title || entry.id}`);
+        relation.append(new Option('Related context', 'related'), new Option('Supporting context', 'supporting'), new Option('Contradicting context', 'contradicting'));
+        relation.value = link.hypothesisRelations[entry.id] || 'related';
+        wrapper.append(relation);
+      }
+      fieldset.append(wrapper);
+    }
+    form.append(fieldset);
+  }
+  const actions = document.createElement('div');
+  actions.className = 'historical-context-actions';
+  const save = document.createElement('button');
+  save.type = 'submit';
+  save.className = 'button button-secondary';
+  save.textContent = 'Save commentary';
+  actions.append(save);
+  for (const status of historicalLinkStatuses) {
+    if (status === link.status) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'button button-secondary';
+    button.textContent = { suggested: 'Mark suggested', approved: 'Approve', rejected: 'Reject', hidden: 'Hide' }[status];
+    button.addEventListener('click', () => saveLink(status));
+    actions.append(button);
+  }
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'button button-secondary';
+  remove.textContent = 'Remove link';
+  remove.addEventListener('click', () => {
+    if (!window.confirm('Remove this historical context link? The historical event will be kept.')) return;
+    try { historicalLinkDelete(link.personId, link.id); renderDetails(); showToast('Historical link removed.'); }
+    catch (error) { console.error('Historical link could not be removed.', error); showToast(error.message || 'Historical link could not be removed.'); }
+  });
+  actions.append(remove);
+  form.append(actions);
+  function saveLink(status) {
+    try {
+      const latest = historicalLinksFor(link.personId).find((item) => item.id === link.id);
+      if (JSON.stringify(latest) !== JSON.stringify(link)) throw new Error('The link changed since this form opened. Reload it before saving.');
+      const data = new FormData(form);
+      const hypothesisIds = data.getAll('hypothesisIds');
+      historicalLinkSave({ ...link, status, commentary: String(data.get('commentary')), researchNotes: String(data.get('researchNotes')),
+        journalIds: data.getAll('journalIds'), hypothesisIds, periods: data.getAll('periods'),
+        hypothesisRelations: Object.fromEntries(hypothesisIds.map((id) => [id, data.get(`hypothesisRelation:${id}`)])) });
+      renderDetails();
+      showToast('Historical context updated.');
+    } catch (error) {
+      console.error('Historical context could not be saved.', error);
+      showToast(error.message || 'Historical context could not be saved.');
+    }
+  }
+  form.addEventListener('submit', (event) => { event.preventDefault(); saveLink(link.status); });
+  card.append(form);
+  return card;
+}
+
+function historicalContextTimeline(person, links, eventMap) {
+  const wrapper = document.createElement('section');
+  const heading = document.createElement('h4');
+  heading.textContent = 'Timeline';
+  const filter = document.createElement('select');
+  filter.setAttribute('aria-label', 'Timeline events');
+  filter.append(new Option('Show both', 'both'), new Option('Show personal events', 'personal'),
+    new Option('Show historical events', 'historical'), new Option('Show approved context only', 'approved'),
+    new Option('Show personal and suggested or approved context', 'review'));
+  const list = document.createElement('ol');
+  function paint() {
+    const rows = [];
+    if (filter.value !== 'historical' && filter.value !== 'approved') {
+      for (const event of [...person.events, ...marriageEventsFor(person)]) {
+        const year = Number(yearFrom(event.date));
+        if (year) rows.push({ year, text: `${event.date} — ${event.title || event.detail || event.type}`, type: 'personal' });
+      }
+    }
+    if (filter.value !== 'personal') {
+      for (const link of links.filter((item) => item.status === 'approved' || (filter.value === 'review' && item.status === 'suggested'))) {
+        const event = eventMap.get(link.eventId);
+        if (event?.startDate) rows.push({ year: Number(event.startDate.slice(0, 4)), text: `${event.startDate} — ${event.title} [${link.status}]`, type: 'historical' });
+      }
+    }
+    rows.sort((a, b) => a.year - b.year);
+    list.replaceChildren();
+    for (const row of rows) {
+      const item = document.createElement('li');
+      item.className = `historical-timeline-${row.type}`;
+      item.textContent = `${row.type === 'historical' ? 'Historical context: ' : 'Personal event: '}${row.text}`;
+      list.append(item);
+    }
+    if (!rows.length) {
+      const item = document.createElement('li');
+      item.textContent = 'No dated events to show.';
+      list.append(item);
+    }
+  }
+  filter.addEventListener('change', paint);
+  wrapper.append(heading, filter, list);
+  paint();
+  return wrapper;
+}
+
+function historicalResearchLinksNode(personId, kind, recordId) {
+  try {
+    const field = kind === 'journal' ? 'journalIds' : 'hypothesisIds';
+    const links = historicalLinksFor(personId).filter((link) => link.status !== 'hidden' && link[field].includes(recordId));
+    if (!links.length) return null;
+    const events = new Map(historicalEventsList().map((event) => [event.id, event]));
+    const container = document.createElement('div');
+    container.className = 'journal-entry-notes';
+    for (const link of links) {
+      const row = document.createElement('p');
+      const relation = kind === 'hypothesis' ? {
+        supporting: 'Supporting context', contradicting: 'Contradicting context', related: 'Related context'
+      }[link.hypothesisRelations[recordId] || 'related'] : 'Historical context';
+      row.textContent = `${relation} (not a personal fact): ${events.get(link.eventId)?.title || `Unavailable event: ${link.eventId}`} [${link.status}]${link.commentary ? ` — ${link.commentary}` : ''}`;
+      container.append(row);
+    }
+    return container;
+  } catch (error) {
+    console.error('Linked historical context could not be read.', error);
+    const message = document.createElement('p');
+    message.className = 'form-error';
+    message.textContent = 'Linked historical context could not be read.';
+    return message;
+  }
+}
+
+function historicalEventAnalysis(events, peopleLinks, people) {
+  const countries = new Map();
+  const categories = new Map();
+  const references = new Map();
+  const approvedReferences = new Map();
+  const linkedCountries = new Map();
+  const linkedThemes = new Map();
+  const eventMap = new Map(events.map((event) => [event.id, event]));
+  for (const event of events) {
+    const country = event.country || 'Unknown';
+    const category = event.category || 'Unknown';
+    countries.set(country, (countries.get(country) || 0) + 1);
+    categories.set(category, (categories.get(category) || 0) + 1);
+  }
+  let linkedPeople = 0;
+  let approvedPeople = 0;
+  let unavailableLinks = 0;
+  for (const [personId, links] of Object.entries(peopleLinks)) {
+    if (!people.has(personId)) { unavailableLinks += links.length; continue; }
+    if (links.length) linkedPeople++;
+    if (links.some((link) => link.status === 'approved' && eventMap.has(link.eventId))) approvedPeople++;
+    const countriesForPerson = new Set();
+    const themesForPerson = new Set();
+    const approvedForPerson = new Set();
+    for (const link of links) {
+      const event = eventMap.get(link.eventId);
+      if (!event) { unavailableLinks++; continue; }
+      references.set(link.eventId, (references.get(link.eventId) || 0) + 1);
+      if (link.status !== 'approved') continue;
+      approvedForPerson.add(link.eventId);
+      if (event.country) countriesForPerson.add(event.country);
+      for (const theme of [...(event.impactTypes || []), ...(event.tags || [])]) themesForPerson.add(theme);
+    }
+    for (const id of approvedForPerson) approvedReferences.set(id, (approvedReferences.get(id) || 0) + 1);
+    for (const country of countriesForPerson) linkedCountries.set(country, (linkedCountries.get(country) || 0) + 1);
+    for (const theme of themesForPerson) linkedThemes.set(theme, (linkedThemes.get(theme) || 0) + 1);
+  }
+  const counts = (map) => [...map].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  return {
+    totalEvents: events.length, linkedPeople, approvedPeople, totalPeople: people.size, unavailableLinks,
+    countries: counts(countries), categories: counts(categories),
+    references: counts(references).map(([id, count]) => [eventMap.get(id).title, count]),
+    approvedReferences: counts(approvedReferences).map(([id, count]) => [eventMap.get(id).title, count]),
+    approvedEvents: counts(approvedReferences).map(([id, count]) => ({ event: eventMap.get(id), count })),
+    linkedCountries: counts(linkedCountries), linkedThemes: counts(linkedThemes)
+  };
+}
+
+function historicalSharedFamilyContext(families, peopleLinks, people, events, limit = 50) {
+  const eventMap = new Map(events.map((event) => [event.id, event]));
+  const results = [];
+  for (const [familyId, family] of families) {
+    const participants = new Set([family.husbandId, family.wifeId, ...(family.childIds || [])].filter((id) => id && people.has(id)));
+    const byEvent = new Map();
+    for (const personId of participants) {
+      for (const link of Object.prototype.hasOwnProperty.call(peopleLinks, personId) ? peopleLinks[personId] : []) {
+        if (link.status !== 'approved' || !eventMap.has(link.eventId)) continue;
+        if (!byEvent.has(link.eventId)) byEvent.set(link.eventId, new Map());
+        byEvent.get(link.eventId).set(personId, link.commentary);
+      }
+    }
+    for (const [eventId, linkedPeople] of byEvent) {
+      if (linkedPeople.size < 2) continue;
+      if (results.length >= limit) return { results, truncated: true };
+      results.push({ familyId, event: eventMap.get(eventId), count: linkedPeople.size,
+        commentary: [...linkedPeople.values()].filter(Boolean) });
+    }
+  }
+  return { results, truncated: false };
+}
+
+function openHistoricalEventAnalysis() {
+  try {
+    const tree = researchJournalTreeKey();
+    const trees = historicalLinksRead().trees;
+    const peopleLinks = Object.prototype.hasOwnProperty.call(trees, tree) ? trees[tree] : {};
+    const result = historicalEventAnalysis(historicalEventsList(), peopleLinks, state.people);
+    const dialog = document.querySelector('#historicalEventAnalysisDialog');
+    const percent = result.totalPeople ? (100 * result.approvedPeople / result.totalPeople).toFixed(1) : '0.0';
+    dialog.querySelector('#historicalEventAnalysisSummary').textContent =
+      `${result.totalEvents.toLocaleString()} historical events; ${result.linkedPeople.toLocaleString()} ${result.linkedPeople === 1 ? 'person' : 'people'} linked; `
+      + `${result.approvedPeople.toLocaleString()} of ${result.totalPeople.toLocaleString()} people have approved context (${percent}%). `
+      + `${result.unavailableLinks.toLocaleString()} links refer to unavailable people or events.`;
+    const body = dialog.querySelector('#historicalEventAnalysisBody');
+    body.replaceChildren();
+    for (const [title, rows] of [['Events by country', result.countries], ['Events by category', result.categories],
+      ['Most referenced events (all link statuses)', result.references],
+      ['Events linked to people (approved context)', result.approvedReferences],
+      ['Event country labels linked to people (approved context; not nationality)', result.linkedCountries],
+      ['Event tags and impact types linked to people (approved context; not demonstrated impact)', result.linkedThemes]]) {
+      const heading = document.createElement('h3');
+      heading.textContent = title;
+      body.append(heading, lifeEventTypeTable(['Name', 'Count'], rows));
+    }
+    showModalFocused(dialog);
+  } catch (error) {
+    console.error('Historical event analysis failed.', error);
+    showToast(error.message || 'Historical event analysis failed.');
+  }
+}
+
+let historicalExpandedEvent = '';
+let historicalEventBeingEdited = null;
+
+function historicalRefreshEvidence(updatedEvent = null) {
+  const editor = document.querySelector('.historical-event-details .historical-event-editor');
+  if (editor && updatedEvent && historicalEventBeingEdited?.id === updatedEvent.id) {
+    historicalEventBeingEdited.citations = updatedEvent.citations;
+  }
+  renderAdministration();
+  if (editor) {
+    const replacement = document.querySelector('.historical-event-details .historical-event-editor');
+    if (replacement) replacement.replaceWith(editor);
+  }
+}
+
+function historicalFormField(form, label, name, value = '', multiline = false) {
+  const wrapper = document.createElement('label');
+  wrapper.className = 'administration-field';
+  wrapper.append(document.createTextNode(label));
+  const input = document.createElement(multiline ? 'textarea' : 'input');
+  input.name = name;
+  input.value = value;
+  wrapper.append(input);
+  form.append(wrapper);
+  return input;
+}
+
+function historicalFormError(form, error) {
+  console.error('Historical evidence could not be saved.', error);
+  form.querySelector('[role="alert"]').textContent = error.message || 'The change could not be saved.';
+}
+
+function historicalEventEditor(record) {
+  const form = document.createElement('form');
+  form.className = 'administration-rule-form historical-event-editor';
+  const heading = document.createElement('h3');
+  heading.textContent = record ? `Edit event: ${record.title}` : 'Add a historical event';
+  form.append(heading);
+  const id = historicalFormField(form, 'Event ID (lowercase letters, numbers and hyphens)', 'id', record?.id || '');
+  id.required = true;
+  id.readOnly = Boolean(record);
+  const title = historicalFormField(form, 'Title', 'title', record?.title || '');
+  title.required = true;
+  for (const [name, label, multiline] of [
+    ['description', 'Description', true], ['startDate', 'Start date (YYYY, YYYY-MM or YYYY-MM-DD)'],
+    ['endDate', 'End date (YYYY, YYYY-MM or YYYY-MM-DD)'], ['country', 'Country'],
+    ['stateProvince', 'State / province'], ['region', 'Region'], ['city', 'City'],
+    ['category', 'Category'], ['historicalSignificance', 'Historical significance', true]
+  ]) historicalFormField(form, label, name, record?.[name] || '', multiline);
+  const countryNotice = document.createElement('p');
+  countryNotice.className = 'historical-editor-notice';
+  countryNotice.textContent = 'Country may contain multiple comma-separated labels. Each label uses the same country-name resolver as the person flags, with literal matching for unrecognised labels, and matches birth, migration or death countries during their relevant periods. These are researcher-defined matching targets, not verified geography or personal facts. Source-checked, undisputed event dates are still required.';
+  form.append(countryNotice);
+  if (record) {
+    const notice = document.createElement('p');
+    notice.className = 'historical-editor-notice';
+    notice.textContent = 'Changing a source-checked field preserves its previous value as conflicting evidence until the citation is reviewed. Country conflicts remain visible but do not prevent researcher-defined country targeting; date conflicts still prevent timeline matching.';
+    form.append(notice);
+  }
+  const worldwideLabel = document.createElement('label');
+  worldwideLabel.className = 'administration-field-check';
+  const worldwide = document.createElement('input');
+  worldwide.type = 'checkbox';
+  worldwide.name = 'worldwideSignificant';
+  worldwide.checked = Boolean(record?.worldwideSignificant);
+  worldwideLabel.append(worldwide, document.createTextNode(' Significant worldwide'));
+  form.append(worldwideLabel);
+  const media = eventAttachmentPicker(form, record?.media || [], record?.primaryImage || '',
+    'Choose one attached image for this historical event card in the Life Events of people it is shown for. Removing its attachment link clears the card image.');
+  const error = document.createElement('p');
+  error.className = 'form-error';
+  error.setAttribute('role', 'alert');
+  const actions = document.createElement('div');
+  actions.className = 'administration-form-actions';
+  const save = document.createElement('button');
+  save.type = 'submit';
+  save.className = 'button button-primary';
+  save.textContent = record ? 'Save event' : 'Add event';
+  actions.append(save);
+  if (record) {
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'button button-secondary';
+    cancel.textContent = 'Cancel event edit';
+    cancel.addEventListener('click', () => { historicalEventBeingEdited = null; renderAdministration(); });
+    actions.append(cancel);
+  }
+  form.append(error, actions);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      const input = Object.fromEntries(new FormData(form).entries());
+      input.worldwideSignificant = worldwide.checked;
+      const existing = historicalEventsList().find((item) => item.id === input.id.trim());
+      if (!record && existing) throw new Error('That event ID already exists. Edit it or choose another ID.');
+      if (record && JSON.stringify(existing) !== JSON.stringify(record)) throw new Error('The event changed since this form opened. Reload it before saving.');
+      const next = { ...(record || {}), ...input };
+      next.media = media.paths();
+      next.primaryImage = media.primaryImage();
+      if (record) {
+        const changedFields = ['title', ...historicalEventTextFields].filter((field) =>
+          typeof input[field] === 'string' && input[field].trim() !== record[field]);
+        next.citations = record.citations.map((citation) => {
+          const conflicts = [...citation.conflicts];
+          for (const field of changedFields) {
+            if (!citation.fields.includes(field)) continue;
+            const previous = record[field];
+            if (previous && !conflicts.some((conflict) => conflict.field === field && conflict.value === previous)) {
+              conflicts.push({ field, value: previous, notes: 'Previous source-checked value; review this citation after the event was edited.' });
+            }
+          }
+          return {
+            ...citation,
+            fields: citation.fields.filter((field) => !changedFields.includes(field) || Boolean(record[field])),
+            conflicts
+          };
+        });
+      }
+      historicalEventNormalize(next);
+      form.inert = true; save.disabled = true;
+      next.media = await media.save();
+      next.primaryImage = media.primaryImage();
+      if (!form.isConnected || JSON.stringify(historicalEventsList().find((item) => item.id === input.id.trim())) !== JSON.stringify(existing)) {
+        throw new Error('The historical event or editor changed during upload. Saved attachments remain in the media folder; reopen the editor to link them.');
+      }
+      const updated = historicalEventSave(next);
+      historicalEventBeingEdited = null;
+      historicalExpandedEvent = updated.id;
+      renderAdministration();
+      showToast('Historical event saved.');
+    } catch (error) {
+      historicalFormError(form, error);
+      if (!form.isConnected) showToast(error.message);
+    }
+    finally { form.inert = false; save.disabled = false; }
+  });
+  return form;
+}
+
+function historicalEventImportExport() {
+  const controls = document.createElement('div');
+  controls.className = 'administration-form-actions';
+  const exportButton = document.createElement('button');
+  exportButton.type = 'button';
+  exportButton.className = 'button button-secondary';
+  exportButton.textContent = 'Export JSON';
+  exportButton.addEventListener('click', () => {
+    try {
+      const blob = new Blob([JSON.stringify(historicalEventsExport(), null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'historical-events.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      console.error('Historical events could not be exported.', error);
+      showToast(error.message || 'Historical events could not be exported.');
+    }
+  });
+  const importLabel = document.createElement('label');
+  importLabel.className = 'button button-secondary historical-import-label';
+  importLabel.append(document.createTextNode('Import JSON'));
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.json,application/json';
+  input.setAttribute('aria-label', 'Import historical events JSON');
+  input.addEventListener('change', async () => {
+    if (!input.files.length) return;
+    try {
+      const count = historicalEventsImport(JSON.parse(await input.files[0].text()));
+      renderAdministration();
+      showToast(`Imported ${count} historical event${count === 1 ? '' : 's'}.`);
+    } catch (error) {
+      console.error('Historical events could not be imported.', error);
+      showToast(error.message || 'Historical events could not be imported.');
+    } finally {
+      input.value = '';
+    }
+  });
+  importLabel.append(input);
+  controls.append(exportButton, importLabel);
+  return controls;
+}
+
+const historicalSourceFormFields = [
+  ['type', 'Source type'], ['author', 'Author'], ['publication', 'Publication'],
+  ['publisher', 'Publisher'], ['url', 'URL'], ['archive', 'Archive'],
+  ['referenceId', 'Reference ID'], ['isbn', 'ISBN'], ['citationText', 'Citation text', true],
+  ['accessDate', 'Access date (YYYY-MM-DD)'], ['notes', 'Source notes', true]
+];
+
+function historicalSourceFields(container, source = null) {
+  const title = historicalFormField(container, 'Source title', 'sourceTitle', source?.title || '');
+  for (const [name, label, multiline] of historicalSourceFormFields) {
+    historicalFormField(container, label, `source_${name}`, source?.[name] || '', multiline);
+  }
+  return title;
+}
+
+function historicalSourceFieldValues(container) {
+  const value = (name) => container.querySelector(`[name="${name}"]`)?.value || '';
+  const result = { title: value('sourceTitle') };
+  for (const [name] of historicalSourceFormFields) result[name] = value(`source_${name}`);
+  return result;
+}
+
+function historicalSourceNewId(title) {
+  const base = title.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/g, '') || 'source';
+  const used = new Set(historicalSourcesList().map((source) => source.id));
+  let id = base;
+  for (let index = 2; used.has(id); index++) id = `${base}-${index}`;
+  return id;
+}
+
+function historicalSourceLabel(source, sources) {
+  const duplicate = sources.filter((item) => item.title === source.title).length > 1;
+  return `${source.title}${source.publisher ? ` — ${source.publisher}` : ''}${duplicate ? ` (${source.id})` : ''}`;
+}
+
+function historicalSourceEditor(source, eventId = '') {
+  const container = document.createElement('details');
+  container.className = 'historical-linked-source-editor';
+  const summary = document.createElement('summary');
+  summary.textContent = 'Edit source details';
+  summary.setAttribute('aria-label', `Edit source ${source.title}`);
+  container.append(summary);
+  const form = document.createElement('form');
+  form.className = 'administration-rule-form historical-source-editor';
+  const sharedBy = historicalEventsList().filter((event) => event.citations.some((citation) => citation.sourceId === source.id)).length;
+  const notice = document.createElement('p');
+  notice.className = 'historical-editor-notice';
+  notice.textContent = sharedBy > 1
+    ? `This source is linked to ${sharedBy} historical events. Changes apply to every event that cites it.`
+    : 'Changes to this source apply to every event that cites it.';
+  form.append(notice);
+  historicalSourceFields(form, source).required = true;
+  const error = document.createElement('p');
+  error.className = 'form-error';
+  error.setAttribute('role', 'alert');
+  const actions = document.createElement('div');
+  actions.className = 'administration-form-actions';
+  const save = document.createElement('button');
+  save.type = 'submit';
+  save.className = 'button button-primary';
+  save.textContent = 'Save source';
+  actions.append(save);
+  if (!sharedBy) {
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'button button-secondary administration-danger';
+    remove.textContent = 'Delete source';
+    remove.setAttribute('aria-label', `Delete source ${source.title}`);
+    remove.addEventListener('click', () => {
+      if (!window.confirm(`Delete historical source "${source.title}"?`)) return;
+      try {
+        historicalSourceDelete(source.id);
+        historicalRefreshEvidence();
+        showToast('Historical source deleted.');
+      } catch (error) {
+        historicalFormError(form, error);
+      }
+    });
+    actions.append(remove);
+  }
+  form.append(error, actions);
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    try {
+      if (JSON.stringify(historicalSourcesList().find((item) => item.id === source.id)) !== JSON.stringify(source)) {
+        throw new Error('The source changed since this form opened. Reload it before saving.');
+      }
+      historicalSourceSave({ ...historicalSourceFieldValues(form), id: source.id });
+      if (eventId) historicalExpandedEvent = eventId;
+      historicalRefreshEvidence();
+      showToast('Historical source saved.');
+    } catch (error) {
+      historicalFormError(form, error);
+    }
+  });
+  container.append(form);
+  return container;
+}
+
+function historicalUnlinkedSources(sources, events) {
+  const cited = new Set(events.flatMap((event) => event.citations.map((citation) => citation.sourceId)));
+  const unlinked = sources.filter((source) => !cited.has(source.id));
+  if (!unlinked.length) return null;
+  const section = document.createElement('section');
+  section.className = 'historical-sources-manager';
+  const heading = document.createElement('h3');
+  heading.textContent = 'Unlinked sources';
+  const explanation = document.createElement('p');
+  explanation.textContent = 'These sources are not cited by any historical event. Link them to an event with "Link a source", or delete them.';
+  section.append(heading, explanation);
+  const list = document.createElement('ul');
+  list.className = 'historical-unlinked-sources';
+  for (const source of unlinked) {
+    const item = document.createElement('li');
+    item.dataset.historicalSourceId = source.id;
+    const label = document.createElement('strong');
+    label.textContent = historicalSourceLabel(source, sources);
+    item.append(label, historicalSourceEditor(source));
+    list.append(item);
+  }
+  section.append(list);
+  return section;
+}
+
+function historicalCitationEditor(eventRecord, citationIndex, sources) {
+  const citation = citationIndex === null ? null : eventRecord.citations[citationIndex];
+  const container = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = citation ? 'Edit citation' : 'Link a source';
+  container.append(summary);
+  container.addEventListener('toggle', () => {
+    if (container.open && !container.querySelector('form')) container.append(historicalCitationForm(eventRecord, citationIndex, citation, sources));
+  });
+  return container;
+}
+
+function historicalCitationForm(eventRecord, citationIndex, citation, sources) {
+  const form = document.createElement('form');
+  form.className = 'administration-rule-form historical-citation-form';
+  const sourceLabel = document.createElement('label');
+  sourceLabel.className = 'administration-field';
+  sourceLabel.append(document.createTextNode('Source'));
+  const sourceSelect = document.createElement('select');
+  sourceSelect.name = 'sourceId';
+  sourceSelect.required = true;
+  sourceSelect.setAttribute('aria-label', 'Source');
+  sourceSelect.append(new Option('Choose a source', ''));
+  if (!citation) sourceSelect.append(new Option('+ Create a new source', '__new__'));
+  if (citation && !sources.some((source) => source.id === citation.sourceId)) {
+    sourceSelect.append(new Option(`Unavailable source: ${citation.sourceId}`, citation.sourceId));
+  }
+  for (const source of sources) sourceSelect.append(new Option(historicalSourceLabel(source, sources), source.id));
+  sourceSelect.value = citation?.sourceId || '';
+  sourceLabel.append(sourceSelect);
+  form.append(sourceLabel);
+  const newSource = document.createElement('fieldset');
+  newSource.className = 'administration-rule-form historical-new-source';
+  newSource.hidden = true;
+  newSource.disabled = true;
+  const newSourceLegend = document.createElement('legend');
+  newSourceLegend.textContent = 'New source';
+  newSource.append(newSourceLegend);
+  const newSourceTitle = historicalSourceFields(newSource);
+  sourceSelect.addEventListener('change', () => {
+    const creating = sourceSelect.value === '__new__';
+    newSource.hidden = !creating;
+    newSource.disabled = !creating;
+    newSourceTitle.required = creating;
+  });
+  form.append(newSource);
+  historicalFormField(form, 'Checked event fields (comma-separated; leave empty for further reading)', 'fields', citation?.fields.join(', ') || '');
+  historicalFormField(form, 'Citation notes', 'notes', citation?.notes || '', true);
+  const conflicts = document.createElement('fieldset');
+  conflicts.className = 'historical-citation-conflicts';
+  const legend = document.createElement('legend');
+  legend.textContent = 'Conflicting evidence';
+  conflicts.append(legend);
+  const rows = document.createElement('div');
+  function addConflict(conflict = {}) {
+    const row = document.createElement('div');
+    row.className = 'administration-rule-form historical-conflict-row';
+    historicalFormField(row, 'Field', 'conflictField', conflict.field || '');
+    historicalFormField(row, 'Alternative value', 'conflictValue', conflict.value || '');
+    historicalFormField(row, 'Explanation', 'conflictNotes', conflict.notes || '');
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'button button-secondary';
+    remove.textContent = 'Remove conflict';
+    remove.addEventListener('click', () => row.remove());
+    row.append(remove);
+    rows.append(row);
+  }
+  for (const conflict of citation?.conflicts || []) addConflict(conflict);
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'button button-secondary';
+  add.textContent = 'Add conflicting evidence';
+  add.addEventListener('click', () => addConflict());
+  conflicts.append(rows, add);
+  form.append(conflicts);
+  const error = document.createElement('p');
+  error.className = 'form-error';
+  error.setAttribute('role', 'alert');
+  form.append(error);
+  const actions = document.createElement('div');
+  actions.className = 'administration-form-actions';
+  const save = document.createElement('button');
+  save.type = 'submit';
+  save.className = 'button button-primary';
+  save.textContent = citation ? 'Save citation' : 'Link source';
+  actions.append(save);
+  if (citation) {
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'button button-secondary administration-danger';
+    remove.textContent = 'Delete citation';
+    remove.addEventListener('click', () => {
+      if (!window.confirm('Delete this citation? The source itself will be kept.')) return;
+      try {
+        const updated = historicalEventsList().find((item) => item.id === eventRecord.id);
+        if (!updated) throw new Error('Historical event was not found.');
+        if (JSON.stringify(updated.citations[citationIndex]) !== JSON.stringify(citation)) throw new Error('The citation changed since this form opened. Reload it before deleting.');
+        updated.citations.splice(citationIndex, 1);
+        const saved = historicalEventSave(updated);
+        historicalExpandedEvent = eventRecord.id;
+        historicalRefreshEvidence(saved);
+        showToast('Historical citation deleted.');
+      } catch (error) {
+        historicalFormError(form, error);
+      }
+    });
+    actions.append(remove);
+  }
+  form.append(actions);
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    try {
+      const updated = historicalEventsList().find((item) => item.id === eventRecord.id);
+      if (!updated) throw new Error('Historical event was not found.');
+      if (citation && JSON.stringify(updated.citations[citationIndex]) !== JSON.stringify(citation)) throw new Error('The citation changed since this form opened. Reload it before saving.');
+      const data = new FormData(form);
+      const evidence = [...rows.querySelectorAll('.historical-conflict-row')].map((row) => ({
+        field: row.querySelector('[name="conflictField"]').value,
+        value: row.querySelector('[name="conflictValue"]').value,
+        notes: row.querySelector('[name="conflictNotes"]').value
+      }));
+      const next = {
+        sourceId: data.get('sourceId'),
+        fields: String(data.get('fields')).split(',').map((field) => field.trim()).filter(Boolean),
+        notes: String(data.get('notes')),
+        conflicts: evidence
+      };
+      let createdSource = '';
+      if (next.sourceId === '__new__') {
+        const values = historicalSourceFieldValues(newSource);
+        if (!values.title.trim()) throw new Error('Enter a title for the new source.');
+        createdSource = historicalSourceNewId(values.title);
+        historicalSourceSave({ ...values, id: createdSource });
+        next.sourceId = createdSource;
+      }
+      if (citationIndex === null) updated.citations.push(next);
+      else updated.citations[citationIndex] = next;
+      let saved;
+      try {
+        saved = historicalEventSave(updated);
+      } catch (error) {
+        if (createdSource) {
+          try { historicalSourceDelete(createdSource); } catch (rollback) { console.error('New historical source could not be removed after a failed link.', rollback); }
+        }
+        throw error;
+      }
+      historicalExpandedEvent = eventRecord.id;
+      historicalRefreshEvidence(saved);
+      showToast('Historical citation saved.');
+    } catch (error) {
+      historicalFormError(form, error);
+    }
+  });
+  return form;
+}
+
+function historicalCitationDescription(citation, source) {
+  const paragraph = document.createElement('p');
+  if (!source) {
+    paragraph.textContent = `Unavailable source: ${citation.sourceId}`;
+  } else {
+    const label = `${source.title}${source.publisher ? ` — ${source.publisher}` : ''}`;
+    if (source.url) {
+      const link = document.createElement('a');
+      link.href = source.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = label;
+      paragraph.append(link);
+    } else {
+      paragraph.append(document.createTextNode(label));
+    }
+  }
+  paragraph.append(document.createTextNode(` (source ID: ${citation.sourceId}; checked fields: ${citation.fields.join(', ') || 'not specified'}). ${citation.notes}`));
+  if (source) {
+    const metadata = [
+      ['Type', source.type], ['Author', source.author], ['Publication', source.publication],
+      ['Archive', source.archive], ['Reference', source.referenceId], ['ISBN', source.isbn],
+      ['Citation', source.citationText], ['Accessed', source.accessDate], ['Source notes', source.notes]
+    ].filter(([, value]) => value).map(([label, value]) => `${label}: ${value}`);
+    if (metadata.length) paragraph.append(document.createTextNode(` ${metadata.join('; ')}.`));
+  }
+  for (const conflict of citation.conflicts) {
+    const warning = document.createElement('span');
+    warning.textContent = ` Conflicting evidence — ${conflict.field}: ${conflict.value}. ${conflict.notes}`;
+    paragraph.append(warning);
+  }
+  return paragraph;
+}
+
+function openHistoricalEventDetails(eventId) {
+  try {
+    const event = historicalEventsList().find((item) => item.id === eventId);
+    if (!event) throw new Error('Historical event was not found.');
+    const sources = new Map(historicalSourcesList().map((source) => [source.id, source]));
+    const dialog = document.querySelector('#historicalEventDetailsDialog');
+    dialog.querySelector('#historicalEventDetailsTitle').textContent = event.title;
+    const body = dialog.querySelector('#historicalEventDetailsBody');
+    body.replaceChildren();
+    const fields = document.createElement('dl');
+    fields.className = 'historical-event-detail-fields';
+    const values = [
+      ['Event ID', event.id], ['Short title', event.shortTitle],
+      ['Start date', event.startDate || 'Unknown'], ['End date', event.endDate || 'Unknown'],
+      ['Country', event.country], ['State / province', event.stateProvince], ['Region', event.region], ['City', event.city],
+      ['Scope', event.scope], ['Category', event.category], ['Significant worldwide', event.worldwideSignificant ? 'Yes' : 'No'],
+      ['Description', event.description], ['Historical significance', event.historicalSignificance],
+      ['Potential areas of research', event.impactTypes.join(', ')],
+      ['Default impact commentary', event.defaultImpactCommentary.join('\n')], ['Tags', event.tags.join(', ')],
+      ['Created by', event.createdBy], ['Created', event.createdDate], ['Modified', event.modifiedDate]
+    ];
+    for (const [label, value] of values) {
+      if (!value) continue;
+      const term = document.createElement('dt');
+      term.textContent = label;
+      const description = document.createElement('dd');
+      description.textContent = value;
+      fields.append(term, description);
+    }
+    const heading = document.createElement('h3');
+    heading.textContent = 'Sources and citations';
+    body.append(fields, heading);
+    if (!event.citations.length) {
+      const empty = document.createElement('p');
+      empty.textContent = 'No citations recorded; event details remain unverified.';
+      body.append(empty);
+    }
+    for (const citation of event.citations) body.append(historicalCitationDescription(citation, sources.get(citation.sourceId)));
+    const media = renderEventMedia({ mediaPaths: event.media }); if (media) body.append(media);
+    body.append(eventFavouriteButton('historical', event.id));
+    dialog.showModal();
+    dialog.querySelector('.historical-event-dialog-x')?.focus({ preventScroll: true });
+    dialog.scrollTop = 0;
+  } catch (error) {
+    console.error('Historical event details could not be opened.', error);
+    showToast(error.message || 'Historical event details could not be opened.');
+  }
+}
+
+function historicalEventsPanel() {
+  const panel = document.createElement('section');
+  panel.className = 'administration-panel';
+  panel.append(administrationPanelHeading('Historical Events', 'Supplied event details are unverified unless a citation identifies the fields checked. Historical context is not evidence that an event affected any person.', historicalEventImportExport()));
+  let events;
+  let sourceList;
+  try {
+    events = historicalEventsList();
+    sourceList = historicalSourcesList();
+  } catch (error) {
+    console.error('Historical event repository could not be read.', error);
+    const message = document.createElement('p');
+    message.className = 'form-error';
+    message.textContent = 'Historical events could not be read. The saved repository has not been changed.';
+    panel.append(message);
+    return panel;
+  }
+  const count = document.createElement('p');
+  count.textContent = `${events.length.toLocaleString()} historical events`;
+  panel.append(count, historicalEventEditor(null));
+  const list = document.createElement('div');
+  list.className = 'administration-rule-table historical-events-table';
+  list.dataset.administrationSortGroup = 'historical-events';
+  const head = document.createElement('div');
+  head.className = 'administration-rule-row administration-rule-head historical-event-row';
+  const rendered = [];
+  const sortRows = () => {
+    const values = {
+      title: (item) => item.event.title, dates: (item) => item.event.startDate ? `${item.event.startDate} ${item.event.endDate}` : '',
+      place: (item) => item.place, category: (item) => item.event.category
+    };
+    for (const item of administrationSorted('historical-events', rendered, values)) list.append(item.row, item.details);
+  };
+  for (const [key, label] of [['title', 'Event'], ['dates', 'Dates'], ['place', 'Place'], ['category', 'Category'], ['', '']]) {
+    const cell = document.createElement('span');
+    if (key) cell.append(administrationSortButton('historical-events', key, label, sortRows));
+    head.append(cell);
+  }
+  list.append(head);
+  if (!events.length) {
+    const empty = document.createElement('p');
+    empty.className = 'administration-empty';
+    empty.textContent = 'No historical events. Add one above.';
+    list.append(empty);
+  }
+  const sources = new Map(sourceList.map((source) => [source.id, source]));
+  for (const event of events) {
+    const item = document.createElement('div');
+    item.className = 'administration-rule-row historical-event-row';
+    item.dataset.historicalEventId = event.id;
+    const place = [event.city, event.region, event.stateProvince, event.country].filter(Boolean).join(', ');
+    const date = `${event.startDate || 'Unknown date'}${event.endDate && event.endDate !== event.startDate ? ` to ${event.endDate}` : ''}`;
+    for (const [value, className] of [[event.title, 'administration-rule-keyword'], [date, ''], [place || 'Unknown place', ''], [event.category || '', '']]) {
+      const cell = document.createElement('span');
+      cell.className = className;
+      cell.textContent = value;
+      item.append(cell);
+    }
+    const details = document.createElement('div');
+    details.className = 'historical-event-details';
+    details.hidden = event.id !== historicalExpandedEvent;
+    const actions = document.createElement('div');
+    actions.className = 'administration-rule-actions';
+    const view = document.createElement('button');
+    view.type = 'button';
+    view.className = 'button button-secondary administration-small';
+    view.textContent = 'View';
+    view.setAttribute('aria-label', `View event ${event.title}`);
+    view.setAttribute('aria-expanded', String(!details.hidden));
+    view.addEventListener('click', () => {
+      const open = details.hidden;
+      for (const expanded of list.querySelectorAll('.historical-event-details:not([hidden])')) expanded.hidden = true;
+      for (const button of list.querySelectorAll('.historical-event-row button[aria-expanded="true"]')) button.setAttribute('aria-expanded', 'false');
+      details.hidden = !open;
+      view.setAttribute('aria-expanded', String(open));
+      historicalExpandedEvent = open ? event.id : '';
+      if (open) list.scrollLeft = 0;
+    });
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'button button-secondary administration-small';
+    edit.textContent = 'Edit event';
+    edit.setAttribute('aria-label', `Edit event ${event.title}`);
+    edit.addEventListener('click', () => {
+      historicalEventBeingEdited = event;
+      historicalExpandedEvent = event.id;
+      renderAdministration();
+      document.querySelector('.historical-event-details .historical-event-editor input[name="title"]')?.focus();
+    });
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'button button-secondary administration-small administration-danger';
+    remove.textContent = 'Delete event';
+    remove.setAttribute('aria-label', `Delete event ${event.title}`);
+    remove.addEventListener('click', () => {
+      if (!window.confirm(`Delete historical event "${event.title}"?`)) return;
+      try {
+        historicalEventDelete(event.id);
+        historicalEventBeingEdited = null;
+        historicalExpandedEvent = '';
+        renderAdministration();
+        showToast('Historical event deleted.');
+      } catch (error) {
+        console.error('Historical event could not be deleted.', error);
+        showToast(error.message || 'Historical event could not be deleted.');
+      }
+    });
+    actions.append(view, edit, remove);
+    item.append(actions);
+    if (historicalEventBeingEdited?.id === event.id) details.append(historicalEventEditor(historicalEventBeingEdited));
+    if (event.description) {
+      const description = document.createElement('p');
+      description.textContent = event.description;
+      details.append(description);
+    }
+    if (event.category || event.historicalSignificance) {
+      const significance = document.createElement('p');
+      significance.textContent = [event.category && `Category: ${event.category}`, event.historicalSignificance && `Historical significance: ${event.historicalSignificance}`].filter(Boolean).join(' — ');
+      details.append(significance);
+    }
+    if (event.impactTypes.length) {
+      const impacts = document.createElement('p');
+      impacts.textContent = `Potential areas of research: ${event.impactTypes.join(', ')}`;
+      details.append(impacts);
+    }
+    const citations = document.createElement('div');
+    citations.className = 'historical-event-sources';
+    const citationHeading = document.createElement('strong');
+    citationHeading.textContent = 'Linked sources and citations';
+    citations.append(citationHeading);
+    if (!event.citations.length) {
+      const empty = document.createElement('p');
+      empty.textContent = 'No citations recorded; all event details remain unverified.';
+      citations.append(empty);
+    }
+    for (const [citationIndex, citation] of event.citations.entries()) {
+      const linked = document.createElement('div');
+      linked.className = 'historical-linked-source';
+      linked.append(historicalCitationDescription(citation, sources.get(citation.sourceId)), historicalCitationEditor(event, citationIndex, sourceList));
+      if (sources.has(citation.sourceId)) linked.append(historicalSourceEditor(sources.get(citation.sourceId), event.id));
+      citations.append(linked);
+    }
+    citations.append(historicalCitationEditor(event, null, sourceList));
+    details.append(citations);
+    list.append(item, details);
+    rendered.push({ event, row: item, details, place });
+  }
+  sortRows();
+  panel.append(list);
+  const unlinked = historicalUnlinkedSources(sourceList, events);
+  if (unlinked) panel.append(unlinked);
+  return panel;
+}
+// Timeline rows reference existing records; approval and GEDCOM data are never changed here.
+const timelinePriority = { life: 0, family: 1, historical: 2, research: 3 };
+const timelineCache = new Map();
+let timelinePeople = null;
+let timelineFamilies = null;
+let timelineTreeKey = '';
+const timelineState = { personId: '', filter: 'all', roles: new Set(['parents', 'spouses', 'children', 'siblings']),
+  scale: 'all', anchor: null, page: 0, selected: '', showFamilyEvents: true };
+const timelinePageSize = 100;
+
+function timelineInvalidate() {
+  timelineCache.clear();
+}
+
+function timelineDate(date, historical = false) {
+  let sortableDate = date;
+  if (historical && date && historicalEventValidDate(date, true)) {
+    const [year, month, day] = date.split('-');
+    sortableDate = [day, month ? reportMonthNames[Number(month) - 1] : '', year].filter(Boolean).join(' ');
+  }
+  const key = reportDateKey(sortableDate);
+  const range = analyticsDateRange(sortableDate);
+  return { year: key?.year ?? null, sort: key?.key ?? Infinity, range };
+}
+
+function timelineRelations(person) {
+  const relations = new Map();
+  const relate = (id, role) => {
+    if (!id || id === person.id || !state.people.has(id)) return;
+    if (!relations.has(id)) relations.set(id, new Set());
+    relations.get(id).add(role);
+  };
+  for (const familyId of person.parentFamilyIds || []) {
+    const family = state.families.get(familyId);
+    if (!family) continue;
+    for (const id of [family.husbandId, family.wifeId]) {
+      relate(id, 'parents');
+      const parent = state.people.get(id);
+      if (parent) for (const other of familiesForPerson(parent)) {
+        for (const sibling of other.childIds || []) relate(sibling, 'siblings');
+      }
+    }
+    for (const id of family.childIds || []) relate(id, 'siblings');
+  }
+  for (const family of familiesForPerson(person)) {
+    relate(family.husbandId === person.id ? family.wifeId : family.husbandId, 'spouses');
+    for (const id of family.childIds || []) relate(id, 'children');
+  }
+  return relations;
+}
+
+function timelineRelationshipEvents(person) {
+  const dates = (type) => (person.events || []).filter((event) => event.type === type && event.date)
+    .map((event) => analyticsDateRange(event.date));
+  const births = dates('BIRT');
+  const deaths = dates('DEAT');
+  if (!births.length || births.some((range) => !range || !Number.isFinite(range.from))
+    || deaths.some((range) => !range || !Number.isFinite(range.to))) return [];
+  const from = Math.min(...births.map((range) => range.from));
+  const to = deaths.length ? Math.max(...deaths.map((range) => range.to)) : Date.now();
+  if (from > to) return [];
+  const result = [];
+  const labels = { parents: 'Parent', spouses: 'Spouse or partner', children: 'Child', siblings: 'Sibling' };
+  for (const [id, roles] of timelineRelations(person)) {
+    const related = state.people.get(id);
+    for (const event of related.events || []) {
+      const eligible = [...roles].filter((role) => event.type === 'DEAT'
+        || event.type === 'BIRT' && (role === 'children' || role === 'siblings'));
+      const range = analyticsDateRange(event.date);
+      if (!eligible.length || !range || range.to < from || range.from > to) continue;
+      result.push({ person: related, event, roles: eligible,
+        title: `${eligible.map((role) => labels[role]).join(' / ')}: ${related.name} — ${event.type === 'BIRT' ? 'Birth' : 'Death'}`,
+        sortDate: Math.max(range.from, from) });
+    }
+  }
+  return result.sort((a, b) => a.sortDate - b.sortDate || a.title.localeCompare(b.title));
+}
+
+function timelineBuild(person) {
+  const rows = new Map();
+  const eventIndexes = new Map();
+  const add = (kind, owner, event, role = '', familyId = '') => {
+    if (!familyId && !eventIndexes.has(owner.id)) eventIndexes.set(owner.id, new Map((owner.events || []).map((item, index) => [item, index])));
+    const id = familyId ? `family:${familyId}:${event.type}` : `person:${owner.id}:${event.ordinal}:${eventIndexes.get(owner.id).get(event)}`;
+    const existing = rows.get(id);
+    if (existing) {
+      if (role) existing.roles.add(role);
+      if (!existing.relatedIds.includes(owner.id)) existing.relatedIds.push(owner.id);
+      return;
+    }
+    rows.set(id, { id, kind, event, ownerId: owner.id, relatedIds: [owner.id], roles: new Set(role ? [role] : []),
+      familyId, title: eventTitle(event), date: event.date || '', ...timelineDate(event.date) });
+  };
+  for (const event of person.events || []) add('life', person, event);
+  for (const family of familiesForPerson(person)) {
+    for (const event of [family.marriage, family.divorce].filter(Boolean)) add('life', person, event, '', family.id);
+  }
+  const relations = timelineRelations(person);
+  for (const [id, roles] of relations) {
+    const related = state.people.get(id);
+    for (const role of roles) {
+      for (const event of related.events || []) if (['BIRT', 'DEAT', 'MARR'].includes(event.type)) add('family', related, event, role);
+      for (const family of familiesForPerson(related)) {
+        if (family.marriage) {
+          add('family', related, family.marriage, role, family.id);
+          if (role === 'siblings') {
+            const row = rows.get(`family:${family.id}:MARR`);
+            row.partnerId = family.husbandId === row.ownerId ? family.wifeId : family.husbandId;
+            if (row.partnerId && !row.relatedIds.includes(row.partnerId)) row.relatedIds.push(row.partnerId);
+          }
+        }
+      }
+    }
+  }
+  const links = new Map(historicalLinksFor(person.id).map((link) => [link.eventId, link]));
+  const addHistorical = (event, link, boundary, date, status) => {
+    const id = `historical:${event.id}:${boundary === 'date' ? 'start' : boundary}`;
+    rows.set(id, { id, kind: 'historical', event, link, status, ownerId: person.id, relatedIds: [person.id], roles: new Set(),
+      title: `${event.title}${event.startDate && event.endDate && event.startDate !== event.endDate ? ` (${boundary})` : ''}`,
+      date: date || '', ...timelineDate(date, true) });
+  };
+  for (const { event, link } of historicalApprovedContext(person.id)) {
+    const boundaries = [['startDate', 'start'], ['endDate', 'end']].filter(([field]) => event[field]);
+    if (!boundaries.length) boundaries.push(['startDate', 'start']);
+    for (const [field, boundary] of boundaries) {
+      if (field === 'endDate' && event.startDate && event.endDate === event.startDate) continue;
+      addHistorical(event, link, boundary, event[field], 'approved');
+    }
+  }
+  for (const item of historicalRelevantTimeline(person)) {
+    addHistorical(item.event, links.get(item.event.id) || null, item.boundary, item.date, item.status);
+  }
+  if (typeof familyEventsFor === 'function') for (const { event, link } of familyEventsFor(person.id)) {
+    const dates = timelineDate(event.startDate, true), end = event.endDate ? timelineDate(event.endDate, true) : dates;
+    const id = `shared-family:${event.id}`;
+    rows.set(id, { id, kind: 'family', sharedFamilyEvent: true, event, link, title: event.title,
+      ownerId: event.primaryPersonId, relatedIds: [event.primaryPersonId], roles: new Set(), date: familyEventDate(event), ...dates,
+      range: dates.range && end.range ? { from: dates.range.from, to: end.range.to } : dates.range });
+  }
+  const ordered = [...rows.values()].sort((a, b) => a.sort - b.sort
+    || timelinePriority[a.kind] - timelinePriority[b.kind] || a.id.localeCompare(b.id));
+  const byId = new Map(ordered.map((row) => [row.id, row]));
+  const byYear = new Map();
+  const byKind = new Map(Object.keys(timelinePriority).map((kind) => [kind, []]));
+  for (const row of ordered) {
+    byKind.get(row.kind).push(row);
+    if (!byYear.has(row.year)) byYear.set(row.year, []);
+    byYear.get(row.year).push(row);
+  }
+  return { person, rows: ordered, byId, byYear, byKind, filtered: new Map(), relations };
+}
+
+function timelineFor(person) {
+  const treeKey = typeof researchJournalTreeKey === 'function' ? researchJournalTreeKey() : state.fileName || '';
+  if (timelinePeople !== state.people || timelineFamilies !== state.families || timelineTreeKey !== treeKey) {
+    timelineInvalidate();
+    timelinePeople = state.people;
+    timelineFamilies = state.families;
+    timelineTreeKey = treeKey;
+  }
+  if (!timelineCache.has(person.id)) {
+    if (timelineCache.size >= 20) timelineCache.delete(timelineCache.keys().next().value);
+    timelineCache.set(person.id, timelineBuild(person));
+  }
+  return timelineCache.get(person.id);
+}
+
+function timelineFiltered(model, options = timelineState) {
+  const key = JSON.stringify([options.filter, [...options.roles].sort(), options.scale, options.anchor, options.showFamilyEvents]);
+  if (model.filtered.has(key)) return model.filtered.get(key);
+  const size = options.scale === 'all' ? null : Number(options.scale);
+  const candidates = options.filter === 'all' ? model.rows : model.byKind.get(options.filter === 'approved' ? 'historical' : options.filter === 'shared-family' ? 'family' : options.filter) || [];
+  const rows = candidates.filter((row) => {
+    if (options.filter === 'approved' && row.status !== 'approved') return false;
+    if (options.filter === 'shared-family' && !row.sharedFamilyEvent) return false;
+    if (row.sharedFamilyEvent && options.showFamilyEvents === false) return false;
+    if (row.kind === 'family' && !row.sharedFamilyEvent && ![...row.roles].some((role) => options.roles.has(role))) return false;
+    if (!size) return true;
+    if (row.range) return row.range.from < Date.UTC(options.anchor + size, 0, 1) && row.range.to >= Date.UTC(options.anchor, 0, 1);
+    return row.year !== null && row.year >= options.anchor && row.year < options.anchor + size;
+  });
+  if (model.filtered.size >= 20) model.filtered.delete(model.filtered.keys().next().value);
+  model.filtered.set(key, rows);
+  return rows;
+}
+
+function timelineHistoricalPeriod(person, event, events = person.events) {
+  const year = Number((event.startDate || event.endDate || '').slice(0, 4));
+  const birth = person.events.find((item) => item.type === 'BIRT');
+  const birthYear = reportDateKey(birth?.date)?.year;
+  if (!year || !birthYear) return '';
+  const deathYear = reportDateKey(person.events.find((item) => item.type === 'DEAT')?.date)?.year;
+  if (year < birthYear || (deathYear && year > deathYear)) return '';
+  const periodFor = (item) => ({ immigration: 'migration', emigration: 'migration', travel: 'migration', naturalisation: 'migration', graduation: 'education' })[analyticsFactKey(item)] || analyticsFactKey(item);
+  const nearest = events.filter((item) => reportDateKey(item.date)?.year <= year)
+    .slice().sort((a, b) => (reportDateKey(b.date)?.key || 0) - (reportDateKey(a.date)?.key || 0))
+    .find((item) => ['education', 'occupation', 'military', 'migration', 'marriage', 'retirement', 'death'].includes(periodFor(item)));
+  if (year - birthYear < 18) return year === birthYear ? 'birth' : 'childhood';
+  return nearest ? periodFor(nearest) : '';
+}
+
+function timelineElement(tag, className = '', text = '') {
+  const element = document.createElement(tag);
+  element.className = className;
+  element.textContent = text;
+  return element;
+}
+
+function timelineButton(label, action) {
+  const button = timelineElement('button', 'button button-secondary', label);
+  button.type = 'button';
+  button.addEventListener('click', action);
+  return button;
+}
+
+function timelineSummary(model) {
+  const container = document.querySelector('#timelineSummary');
+  container.replaceChildren();
+  const person = model.person;
+  const life = model.rows.filter((row) => row.kind === 'life');
+  const birth = person.events.find((event) => event.type === 'BIRT');
+  const death = person.events.find((event) => event.type === 'DEAT');
+  const countries = [...new Set(life.map((row) => countryFlagForPlace(row.event.place)?.country || analyticsCountry(row.event.place)).filter(Boolean))];
+  const occupations = [...new Set(life.filter((row) => analyticsFactKey(row.event) === 'occupation').map((row) => row.event.value).filter(Boolean))];
+  const summary = timelineElement('dl', 'timeline-summary-grid');
+  for (const [label, value] of [
+    ['Full name', person.name], ['Birth', birth?.date || 'Unknown'], ['Death', death?.date || 'Unknown'],
+    ['Lifespan', biographyLifespan(birth?.date || '', death?.date || '') || 'Unknown'],
+    ['Life events', life.length], ['Family events', model.rows.filter((row) => row.kind === 'family').length],
+    ['Historical events', new Set(model.rows.filter((row) => row.kind === 'historical').map((row) => row.event.id)).size],
+    ['Countries', countries.join(', ') || 'Unknown'], ['Occupations', occupations.join('; ') || 'Not recorded'],
+    ['Migrations', life.filter((row) => ['migration', 'immigration', 'emigration', 'travel'].includes(analyticsFactKey(row.event))).length]
+  ]) summary.append(timelineElement('dt', '', label), timelineElement('dd', '', String(value)));
+  container.append(summary);
+  for (const [title, rows] of [
+    ['Historical events during lifetime (source-checked possible overlap)', [...new Map(model.rows.filter((row) => row.kind === 'historical'
+      && biographyPossibleLifetimeOverlap(row.event, person.events)).map((row) => [row.event.id, row])).values()]],
+    ['Family milestones', model.rows.filter((row) => row.kind === 'family' || (row.kind === 'life' && row.event.type === 'MARR'))]
+  ]) {
+    const details = timelineElement('details', 'timeline-milestones');
+    details.append(timelineElement('summary', '', `${title} (${rows.length})`));
+    const list = timelineElement('ul');
+    for (const row of rows.slice(0, 100)) list.append(timelineElement('li', '', `${row.date || 'Undated'}: ${row.title}${row.kind === 'family' ? ` - ${row.relatedIds.map((id) => state.people.get(id)?.name || 'Unavailable person').join(' and ')}` : ''}`));
+    if (rows.length > 100) list.append(timelineElement('li', '', 'More milestones are available in the paged timeline.'));
+    if (!rows.length) list.append(timelineElement('li', '', 'None recorded.'));
+    details.append(list);
+    container.append(details);
+  }
+}
+
+function timelineDetails(row) {
+  const panel = document.querySelector('#timelineDetails');
+  panel.replaceChildren(timelineElement('h3', '', 'Event details'));
+  if (!row) { panel.append(timelineElement('p', '', 'Select an event to inspect its evidence.')); return; }
+  if (row.sharedFamilyEvent) { familyEventTimelineDetails(row, panel); return; }
+  panel.append(timelineElement('h4', '', row.title));
+  const fields = timelineElement('dl', 'timeline-summary-grid');
+  const add = (label, value) => fields.append(timelineElement('dt', '', label), timelineElement('dd', '', value || 'Not recorded'));
+  add('Date', row.date);
+  add('Place', row.event.place || [row.event.city, row.event.stateProvince, row.event.country].filter(Boolean).join(', '));
+  if (row.kind === 'historical') {
+    add('Historical significance', row.event.historicalSignificance);
+    add('Description', row.event.description);
+    add('Status', row.status === 'approved' ? 'Approved' : 'Suggested');
+    add(row.status === 'approved' ? 'Approved commentary' : 'Commentary (not approved)', row.link?.commentary);
+    add('Research notes', row.link?.researchNotes);
+    add('Themes', [...(row.event.tags || []), ...(row.event.impactTypes || [])].join(', '));
+    panel.append(fields, timelineElement('p', 'timeline-context-notice', `${row.status === 'approved' ? 'Approved' : 'Suggested'} historical context, not a personal fact. Date conflicts and uncertainty remain in the citations.`));
+    const sources = new Map(historicalSourcesList().map((source) => [source.id, source]));
+    panel.append(timelineElement('h4', '', 'Sources and citations'));
+    for (const citation of row.event.citations || []) panel.append(historicalCitationDescription(citation, sources.get(citation.sourceId)));
+    if (!(row.event.citations || []).length) panel.append(timelineElement('p', '', 'No citations recorded.'));
+    panel.append(timelineButton('Open Historical Event', () => openHistoricalEventDetails(row.event.id)));
+  } else {
+    add('Related person', row.relatedIds.map((id) => state.people.get(id)?.name || 'Unavailable person').join('; '));
+    add('Relationship', row.kind === 'life' ? 'Selected person' : [...row.roles].join(', '));
+    if (row.event.type === 'MARR' && row.roles.has('siblings')) add('Spouse / partner',
+      row.partnerId ? state.people.get(row.partnerId)?.name || 'Unavailable person' : '');
+    add('Description', row.event.value || row.event.detail);
+    add('Notes', (row.event.notes || []).join('\n'));
+    if (row.kind === 'family') add('Context', `${row.title} of ${state.people.get(row.ownerId)?.name || 'a related person'}`);
+    panel.append(fields, timelineElement('h4', '', 'Sources'));
+    for (const id of row.event.sources || []) panel.append(timelineElement('p', '', state.sources.get(id)?.title || `Unavailable source: ${id}`));
+    if (!(row.event.sources || []).length) panel.append(timelineElement('p', '', 'No event sources recorded.'));
+    const media = renderEventMedia(row.event);
+    if (media) panel.append(media);
+    else panel.append(timelineElement('p', '', 'No media attached.'));
+    for (const id of row.relatedIds) if (state.people.has(id)) panel.append(timelineButton(`Open Person: ${state.people.get(id).name}`, () => setFocus(id)));
+  }
+}
+
+function renderTimelineView() {
+  const view = document.querySelector('#timelineView');
+  if (!state.timelineMode || !view) return;
+  const person = state.people.get(state.selectedId);
+  const list = document.querySelector('#timelineList');
+  if (!person) {
+    list.replaceChildren(timelineElement('p', '', 'Select a person to view their timeline.'));
+    document.querySelector('#timelineSummary').replaceChildren();
+    document.querySelector('#timelineStatus').textContent = 'No person selected.';
+    timelineDetails(null);
+    return;
+  }
+  try {
+    const model = timelineFor(person);
+    if (timelineState.personId !== person.id) {
+      timelineState.personId = person.id;
+      timelineState.page = 0;
+      timelineState.selected = '';
+      list.scrollTop = 0;
+      timelineState.anchor = reportDateKey(person.events.find((event) => event.type === 'BIRT')?.date)?.year
+        ?? model.rows.find((row) => row.year !== null)?.year ?? new Date().getFullYear();
+      timelineSummary(model);
+    } else if (view.timelineModel !== model) timelineSummary(model);
+    view.timelineModel = model;
+    const rows = timelineFiltered(model);
+    const pages = Math.max(1, Math.ceil(rows.length / timelinePageSize));
+    timelineState.page = Math.min(timelineState.page, pages - 1);
+    const visible = rows.slice(timelineState.page * timelinePageSize, (timelineState.page + 1) * timelinePageSize);
+    list.replaceChildren();
+    let year = undefined;
+    for (const row of visible) {
+      if (row.year !== year) {
+        year = row.year;
+        list.append(timelineElement('h3', 'timeline-year', year === null ? 'Undated / date not understood' : String(year)));
+      }
+      const button = timelineElement('button', `timeline-event timeline-${row.kind}`);
+      if (row.sharedFamilyEvent) button.classList.add('family-event-card');
+      button.type = 'button';
+      button.dataset.timelineEvent = row.id;
+      button.setAttribute('aria-pressed', String(row.id === timelineState.selected));
+      button.append(createButtonIcon(row.kind === 'historical' ? 'book' : row.kind === 'family' ? 'tree' : 'document'),
+        timelineElement('strong', '', row.title), timelineElement('span', '', row.date || 'Date unknown'),
+        timelineElement('span', 'timeline-event-kind', row.kind === 'historical' ? row.status === 'approved' ? 'Approved Historical Context' : 'Historical Context' : row.kind === 'family' ? `Family: ${[...row.roles].join(', ')}` : row.kind === 'research' ? 'Research Event' : 'Life Event'));
+      if (row.kind === 'family') button.append(timelineElement('span', '', row.relatedIds.map((id) => state.people.get(id)?.name || 'Unavailable person').join('; ')));
+      if (row.sharedFamilyEvent) button.append(timelineElement('span', 'family-event-badge', `Family Event - ${row.link.relationshipType} (${row.link.participationStatus})`));
+      button.addEventListener('click', () => {
+        timelineState.selected = row.id;
+        for (const item of list.querySelectorAll('[data-timeline-event]')) item.setAttribute('aria-pressed', String(item === button));
+        timelineDetails(row);
+      });
+      list.append(button);
+    }
+    if (!visible.length) list.append(timelineElement('p', 'timeline-empty', 'No events match these filters and this time period.'));
+    const selected = visible.find((row) => row.id === timelineState.selected) || visible[0];
+    timelineState.selected = selected?.id || '';
+    if (selected) list.querySelector('[data-timeline-event]')?.setAttribute('aria-pressed', String(visible[0].id === selected.id));
+    timelineDetails(selected);
+    document.querySelector('#timelineStatus').textContent = `${rows.length} events - page ${timelineState.page + 1} of ${pages}${timelineState.scale === 'all' ? ' - Entire Lifetime, including family milestones' : ` - ${timelineState.anchor} to ${timelineState.anchor + Number(timelineState.scale) - 1}`}`;
+    document.querySelector('#timelinePrevious').disabled = timelineState.page === 0;
+    document.querySelector('#timelineNext').disabled = timelineState.page + 1 >= pages;
+  } catch (error) {
+    console.error('Timeline could not be rendered.', error);
+    list.replaceChildren(timelineElement('p', 'form-error', `Timeline could not be loaded: ${error.message || error}`));
+  }
+}
+
+function setTimelineMode(on) {
+  if (on && !state.people.size) { showToast('Open a GEDCOM first.'); return; }
+  if (on) {
+    state.timelineMode = true;
+    setTreeWelcomeMode(false);
+    if (state.mapMode) setMapMode(false);
+    if (state.pedigreeMode) setPedigreeMode(false);
+    if (state.reportsMode) setReportsMode(false);
+    if (state.mediaLibraryMode) setMediaLibraryMode(false);
+    if (favouritesModeIsOn()) setFavouritesMode(false);
+    if (researchCentreModeIsOn()) setResearchCentreMode(false);
+    if (state.treeMaintenanceMode) setTreeMaintenanceMode(false);
+    if (administrationModeIsOn()) setAdministrationMode(false);
+  }
+  state.timelineMode = Boolean(on);
+  document.querySelector('#timelineView').hidden = !on;
+  document.querySelector('.main-panel').classList.toggle('timeline-mode', Boolean(on));
+  elements.canvas.hidden = Boolean(on);
+  elements.viewport.hidden = false;
+  elements.appShell.hidden = false;
+  document.querySelector('.main-panel .main-heading').hidden = false;
+  document.querySelector('.graph-footer').hidden = Boolean(on);
+  document.querySelector('#viewEyebrow').textContent = on ? 'TIMELINE' : 'RELATIONSHIP MAP';
+  if (on) document.querySelector('#generationLabel').textContent = 'UNIFIED CHRONOLOGY';
+  syncViewSwitch();
+  if (on) render();
+}
+
+function timelineJump(target) {
+  const person = state.people.get(state.selectedId);
+  if (!person) return;
+  const model = timelineFor(person);
+  const row = model.rows.find((item) => target === 'historical' ? item.kind === 'historical'
+    : item.kind === 'life' && item.event.type === ({ birth: 'BIRT', marriage: 'MARR', death: 'DEAT' })[target]);
+  if (target !== 'present' && (!row || row.year === null)) { showToast('No dated event is available for this jump.'); return; }
+  timelineState.anchor = target === 'present' ? new Date().getFullYear() : row.year;
+  timelineState.filter = 'all';
+  document.querySelector('#timelineFilter').value = 'all';
+  timelineState.roles = new Set(['parents', 'spouses', 'children', 'siblings']);
+  document.querySelectorAll('[data-timeline-role]').forEach((input) => { input.checked = true; });
+  if (target === 'present' && timelineState.scale === 'all') {
+    timelineState.scale = '20';
+    document.querySelector('#timelineScale').value = '20';
+  }
+  timelineState.page = timelineState.scale === 'all' ? Math.floor(model.rows.indexOf(row) / timelinePageSize) : 0;
+  timelineState.selected = row?.id || '';
+  renderTimelineView();
+  document.querySelector('#timelineList').querySelector(`[data-timeline-event="${CSS.escape(timelineState.selected)}"]`)?.focus();
+}
+
+const timelineView = typeof document === 'undefined' ? null : document.querySelector('#timelineView');
+if (timelineView) {
+  timelineView.addEventListener('change', (event) => {
+    const input = event.target;
+    if (input.id === 'timelineFilter') timelineState.filter = input.value;
+    if (input.id === 'timelineScale') timelineState.scale = input.value;
+    if (input.id === 'timelineShowFamilyEvents') timelineState.showFamilyEvents = input.checked;
+    if (input.dataset.timelineRole) {
+      if (input.checked) timelineState.roles.add(input.dataset.timelineRole);
+      else timelineState.roles.delete(input.dataset.timelineRole);
+    }
+    timelineState.page = 0;
+    renderTimelineView();
+  });
+  timelineView.addEventListener('click', (event) => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.dataset.timelineJump) timelineJump(button.dataset.timelineJump);
+    if (button.dataset.timelineZoom) {
+      const scales = ['5', '10', '20', '50', 'all'];
+      timelineState.scale = scales[Math.max(0, Math.min(scales.length - 1, scales.indexOf(timelineState.scale) + Number(button.dataset.timelineZoom)))];
+      document.querySelector('#timelineScale').value = timelineState.scale;
+      timelineState.page = 0;
+      renderTimelineView();
+    }
+    if (button.dataset.timelinePeriod) {
+      timelineState.anchor += Number(button.dataset.timelinePeriod) * (timelineState.scale === 'all' ? 20 : Number(timelineState.scale));
+      if (timelineState.scale === 'all') { timelineState.scale = '20'; document.querySelector('#timelineScale').value = '20'; }
+      timelineState.page = 0;
+      renderTimelineView();
+    }
+    if (button.id === 'timelinePrevious' || button.id === 'timelineNext') {
+      timelineState.page += button.id === 'timelineNext' ? 1 : -1;
+      renderTimelineView();
+      document.querySelector('#timelineList').scrollTop = 0;
+    }
+    if (button.id === 'timelineBiography') openBiographyBuilder(state.selectedId, { fromTimeline: true });
+  });
+}
+// Shared private records and participant references; never expanded into GEDCOM life events.
+const familyEventsKey = 'kinship-atlas:family-events:v1';
+const familyEventCategories = ['Business', 'Property', 'Migration', 'Settlement', 'Military', 'Agriculture', 'Community',
+  'Religion', 'Education', 'Financial', 'Family Milestone', 'Family Gathering', 'Organisation', 'Custom'];
+const familyEventRoles = ['Founder', 'Owner', 'Parent', 'Spouse', 'Child', 'Grandchild', 'Sibling', 'Descendant', 'Participant', 'Associated'];
+const familyEventStatuses = ['Confirmed', 'Associated'];
+const familyEventRuleNames = ['parents', 'spouses', 'siblings', 'children', 'grandchildren', 'allDescendants'];
+let familyEventStore = null;
+let familyEventLookup = null;
+let familyEventGraph = null;
+const familyEventEmptyTree = { categories: [...familyEventCategories], events: [], links: {} };
+
+function familyEventTreeKey() { return researchJournalTreeKey(); }
+function familyEventModified(event) { return new Date(Math.max(Date.now(), Date.parse(event.modifiedDate) + 1)).toISOString(); }
+function familyEventId() { return `fe-${crypto.randomUUID()}`; }
+function familyEventText(value, field) {
+  if (typeof value !== 'string') throw new Error(`${field} must be text.`);
+  return value.trim();
+}
+function familyEventStrings(value, field) {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || !item.trim())) throw new Error(`${field} must contain nonempty references.`);
+  return [...new Set(value.map((item) => item.trim()))];
+}
+function familyEventNormalize(raw, categories) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid Family Event record.');
+  const result = {};
+  for (const field of ['id', 'title', 'shortTitle', 'description', 'category', 'startDate', 'endDate', 'location', 'notes',
+    'primaryPersonId', 'primaryRole', 'primaryComments', 'primaryRelationship', 'createdDate', 'modifiedDate']) {
+    result[field] = familyEventText(raw[field], field);
+  }
+  if (!/^fe-[a-z0-9-]+$/.test(result.id) || !result.title || !result.primaryPersonId || !categories.includes(result.category) || !familyEventRoles.includes(result.primaryRole)) {
+    throw new Error('A Family Event needs an ID, title, category, primary person and valid primary role.');
+  }
+  if (!historicalEventValidDate(result.startDate, true) || !historicalEventValidDate(result.endDate, true)) throw new Error('Use YYYY, YYYY-MM or YYYY-MM-DD dates.');
+  if (result.endDate && !result.startDate) throw new Error('An end date requires a start date.');
+  if (result.endDate && timelineDate(result.endDate, true).range.to < timelineDate(result.startDate, true).range.from) throw new Error('End date precedes start date.');
+  if (![result.createdDate, result.modifiedDate].every((value) => Number.isFinite(Date.parse(value)))) throw new Error('Invalid creation/modification date.');
+  if (Date.parse(result.modifiedDate) < Date.parse(result.createdDate)) throw new Error('Modification date precedes creation.');
+  result.sources = familyEventStrings(raw.sources, 'Sources');
+  result.media = familyEventStrings(raw.media, 'Media');
+  result.primaryImage = raw.primaryImage === undefined ? '' : familyEventText(raw.primaryImage, 'Primary card image');
+  if (result.primaryImage && (!result.media.includes(result.primaryImage) || !isRenderableImage(result.primaryImage))) {
+    throw new Error('The primary card image must be a linked, browser-displayable image.');
+  }
+  if (!raw.rules || typeof raw.rules !== 'object' || Array.isArray(raw.rules)) throw new Error('Participant rules are required.');
+  result.rules = {};
+  for (const name of familyEventRuleNames) {
+    if (typeof raw.rules[name] !== 'boolean') throw new Error(`Invalid participant rule: ${name}.`);
+    result.rules[name] = raw.rules[name];
+  }
+  for (const name of ['manualIds', 'excludedIds']) result.rules[name] = familyEventStrings(raw.rules[name], name);
+  if (result.rules.excludedIds.includes(result.primaryPersonId)) throw new Error('The primary person cannot be excluded.');
+  return result;
+}
+
+// Compact tuples avoid repeating event IDs, dates and default notes in large participant snapshots.
+function familyEventDecode(event, tuple) {
+  return { id: `${event.id}:${tuple[0]}`, familyEventId: event.id, personId: tuple[0],
+    relationshipType: familyEventRoles[tuple[1]], participationStatus: familyEventStatuses[tuple[2]],
+    notes: tuple[3] || '', createdDate: tuple[4] || event.createdDate, modifiedDate: tuple[5] || tuple[4] || event.createdDate };
+}
+function familyEventEncode(link, event) {
+  const role = familyEventRoles.indexOf(link.relationshipType), status = familyEventStatuses.indexOf(link.participationStatus);
+  if (!link.personId || role < 0 || status < 0 || typeof link.notes !== 'string'
+    || ![link.createdDate, link.modifiedDate].every((value) => typeof value === 'string' && Number.isFinite(Date.parse(value)))) throw new Error('Invalid participant link.');
+  const tuple = [link.personId, role, status];
+  if (link.notes || link.createdDate !== event.createdDate || link.modifiedDate !== link.createdDate) tuple.push(link.notes);
+  if (link.createdDate !== event.createdDate || link.modifiedDate !== link.createdDate) tuple.push(link.createdDate);
+  if (link.modifiedDate !== link.createdDate) tuple.push(link.modifiedDate);
+  return tuple;
+}
+function familyEventValidateTree(raw) {
+  if (!raw || !Array.isArray(raw.events) || !raw.links || typeof raw.links !== 'object' || Array.isArray(raw.links)) throw new Error('Invalid Family Event repository.');
+  const categories = familyEventStrings(raw.categories, 'Categories');
+  if (!familyEventCategories.every((item) => categories.includes(item))) throw new Error('Default Family Event categories are missing.');
+  const events = raw.events.map((event) => familyEventNormalize(event, categories));
+  const ids = new Set(events.map((event) => event.id));
+  if (ids.size !== events.length || Object.keys(raw.links).some((id) => !ids.has(id))) throw new Error('Duplicate events or orphaned Family Event links.');
+  const links = {};
+  for (const event of events) {
+    const rows = raw.links[event.id];
+    if (!Array.isArray(rows)) throw new Error(`Missing participants for ${event.title}.`);
+    const people = new Set();
+    links[event.id] = rows.map((tuple) => {
+      if (!Array.isArray(tuple) || tuple.length < 3 || tuple.length > 6 || typeof tuple[0] !== 'string' || !tuple[0]
+        || !Number.isInteger(tuple[1]) || !Number.isInteger(tuple[2]) || people.has(tuple[0])) throw new Error('Invalid or duplicate participant.');
+      people.add(tuple[0]);
+      const decoded = familyEventDecode(event, tuple);
+      if (decoded.notes !== (tuple[3] || '') || (tuple[3] !== undefined && typeof tuple[3] !== 'string')) throw new Error('Invalid participant notes.');
+      return familyEventEncode(decoded, event);
+    });
+    if (!people.has(event.primaryPersonId)) throw new Error('Primary person must be linked to the Family Event.');
+    if (familyEventRoles[links[event.id].find((tuple) => tuple[0] === event.primaryPersonId)[1]] !== event.primaryRole) throw new Error('Primary person role does not match the participant link.');
+  }
+  return { categories, events, links };
+}
+function familyEventsRead() {
+  if (familyEventStore) return familyEventStore;
+  const raw = readSelection(familyEventsKey);
+  if (raw === null || raw === undefined) return familyEventStore = { version: 1, updatedAt: 0, trees: {} };
+  if (raw.version !== 1 || !Number.isFinite(raw.updatedAt) || !raw.trees || typeof raw.trees !== 'object' || Array.isArray(raw.trees)) throw new Error('Family Events storage is invalid; nothing was overwritten.');
+  const trees = {};
+  for (const [key, tree] of Object.entries(raw.trees)) {
+    if (['__proto__', 'constructor', 'prototype'].includes(key)) throw new Error('Invalid Family Events tree key.');
+    trees[key] = familyEventValidateTree(tree);
+  }
+  return familyEventStore = { version: 1, updatedAt: raw.updatedAt, trees };
+}
+function familyEventsTree() {
+  return familyEventsRead().trees[familyEventTreeKey()] || familyEventEmptyTree;
+}
+function familyEventsIndex() {
+  const tree = familyEventsTree(), key = familyEventTreeKey();
+  if (familyEventLookup?.tree === tree && familyEventLookup.key === key) return familyEventLookup;
+  const byPerson = new Map(), byId = new Map(tree.events.map((event) => [event.id, event]));
+  for (const event of tree.events) for (const tuple of tree.links[event.id]) {
+    if (!byPerson.has(tuple[0])) byPerson.set(tuple[0], []);
+    byPerson.get(tuple[0]).push({ event, tuple });
+  }
+  return familyEventLookup = { tree, key, byId, byPerson };
+}
+function familyEventsFor(personId) {
+  return (familyEventsIndex().byPerson.get(personId) || []).map(({ event, tuple }) => ({ event, link: familyEventDecode(event, tuple) }));
+}
+function familyEventsPersist(tree) {
+  const validated = familyEventValidateTree(tree), saved = familyEventsRead(), key = familyEventTreeKey();
+  if (['__proto__', 'constructor', 'prototype'].includes(key)) throw new Error('Invalid tree key.');
+  const updated = { version: 1, updatedAt: Math.max(Date.now(), saved.updatedAt + 1), trees: { ...saved.trees, [key]: validated } };
+  const selections = typeof helperSelections !== 'undefined' && helperSelections ? { ...helperSelections, [familyEventsKey]: updated } : { [familyEventsKey]: updated };
+  if (new Blob([JSON.stringify({ selections })]).size > 5 * 1024 * 1024) throw new Error('Family Events exceed the local helper 5 MB selections limit. No changes were saved; reduce the selection or export a backup.');
+  if (storeSelection(familyEventsKey, updated) === false) throw new Error('Family Events could not be saved.');
+  familyEventStore = updated;
+  familyEventLookup = null;
+  timelineInvalidate();
+}
+function familyEventNetwork() {
+  if (familyEventGraph?.families === state.families && familyEventGraph.people === state.people) return familyEventGraph;
+  const parents = new Map(), children = new Map(), spouses = new Map();
+  const add = (map, id, related) => {
+    if (!id || !related || id === related) return;
+    if (!map.has(id)) map.set(id, new Set());
+    map.get(id).add(related);
+  };
+  for (const family of state.families.values()) {
+    add(spouses, family.husbandId, family.wifeId); add(spouses, family.wifeId, family.husbandId);
+    for (const child of family.childIds || []) for (const parent of [family.husbandId, family.wifeId]) {
+      add(parents, child, parent); add(children, parent, child);
+    }
+  }
+  return familyEventGraph = { families: state.families, people: state.people, parents, children, spouses };
+}
+function familyEventPreview(primaryPersonId, rules, primaryRole = 'Participant') {
+  if (!state.people.has(primaryPersonId) || !familyEventRoles.includes(primaryRole)) throw new Error('Choose an existing primary person and role.');
+  const graph = familyEventNetwork(), selected = new Map(), generations = new Set();
+  const excluded = new Set(rules.excludedIds || []);
+  if (excluded.has(primaryPersonId)) throw new Error('The primary person cannot be excluded.');
+  const add = (id, role, depth) => {
+    if (!state.people.has(id) || excluded.has(id) || selected.has(id)) return;
+    selected.set(id, { personId: id, relationshipType: role, participationStatus: id === primaryPersonId ? 'Confirmed' : 'Associated',
+      notes: '', depth });
+    generations.add(depth);
+  };
+  add(primaryPersonId, primaryRole, 0);
+  if (rules.parents) for (const id of graph.parents.get(primaryPersonId) || []) add(id, 'Parent', -1);
+  if (rules.spouses) for (const id of graph.spouses.get(primaryPersonId) || []) add(id, 'Spouse', 0);
+  if (rules.siblings) for (const parent of graph.parents.get(primaryPersonId) || [])
+    for (const id of graph.children.get(parent) || []) add(id, 'Sibling', 0);
+  const visited = new Set([primaryPersonId]), queue = [[primaryPersonId, 0]];
+  if (rules.children || rules.grandchildren || rules.allDescendants) for (let cursor = 0; cursor < queue.length; cursor++) {
+    const [id, depth] = queue[cursor];
+    if (!rules.allDescendants && depth >= (rules.grandchildren ? 2 : 1)) continue;
+    for (const child of graph.children.get(id) || []) {
+      if (visited.has(child) || !state.people.has(child)) continue;
+      visited.add(child); queue.push([child, depth + 1]);
+      if (rules.allDescendants || (depth === 0 && rules.children) || (depth === 1 && rules.grandchildren)) {
+        add(child, depth === 0 ? 'Child' : depth === 1 ? 'Grandchild' : 'Descendant', depth + 1);
+      }
+    }
+  }
+  for (const id of rules.manualIds || []) {
+    if (!state.people.has(id)) throw new Error('A selected participant is unavailable. Remove it or choose a person from this tree.');
+    add(id, 'Participant', 0);
+  }
+  const breakdown = Object.fromEntries(familyEventRoles.map((role) => [role, 0]));
+  for (const row of selected.values()) breakdown[row.relationshipType]++;
+  return { rows: [...selected.values()], total: selected.size, breakdown, generations: generations.size,
+    primaryPersonId, primaryRole, treeKey: familyEventTreeKey(), rulesSignature: familyEventRuleSignature(rules), people: state.people, families: state.families,
+    descendants: [...selected.values()].filter((row) => row.depth > 0).length };
+}
+function familyEventRuleSignature(rules) {
+  return JSON.stringify([...familyEventRuleNames.map((name) => rules[name]), [...(rules.manualIds || [])].sort(), [...(rules.excludedIds || [])].sort()]);
+}
+function familyEventSave(raw, preview, confirmed, expectedModified = null) {
+  if (!confirmed) throw new Error('Preview and confirm the participants before saving.');
+  const tree = familyEventsTree(), event = familyEventNormalize(raw, tree.categories);
+  if (!preview || preview.primaryPersonId !== event.primaryPersonId || preview.primaryRole !== event.primaryRole
+    || preview.treeKey !== familyEventTreeKey() || preview.rulesSignature !== familyEventRuleSignature(event.rules)
+    || preview.people !== state.people || preview.families !== state.families) throw new Error('Preview is stale. Recalculate participants before saving.');
+  const old = tree.events.find((item) => item.id === event.id);
+  if ((old?.modifiedDate || null) !== expectedModified) throw new Error('This Family Event changed. Reopen it before saving.');
+  if (old && event.createdDate !== old.createdDate) throw new Error('Creation date cannot be changed.');
+  if (old) event.modifiedDate = familyEventModified(old);
+  const previous = new Map((old ? tree.links[old.id] : []).map((tuple) => [tuple[0], familyEventDecode(old, tuple)]));
+  const links = preview.rows.map((row) => {
+    const retained = previous.get(row.personId);
+    const createdDate = retained?.createdDate || (old ? event.modifiedDate : event.createdDate);
+    return familyEventEncode({ ...row, ...(retained || {}), createdDate,
+      modifiedDate: retained && row.personId === event.primaryPersonId && retained.relationshipType !== event.primaryRole
+        ? event.modifiedDate : retained?.modifiedDate || createdDate,
+      ...(row.personId === event.primaryPersonId ? { relationshipType: event.primaryRole } : {}) }, event);
+  });
+  familyEventsPersist({ ...tree, events: old ? tree.events.map((item) => item.id === event.id ? event : item) : [...tree.events, event],
+    links: { ...tree.links, [event.id]: links } });
+  return event;
+}
+function familyEventDelete(id, expectedModified) {
+  const tree = familyEventsTree(), event = tree.events.find((item) => item.id === id);
+  if (!event || event.modifiedDate !== expectedModified) throw new Error('Family Event changed or is unavailable.');
+  const links = { ...tree.links }; delete links[id];
+  familyEventsPersist({ ...tree, events: tree.events.filter((item) => item.id !== id), links });
+}
+function familyEventImport(raw, confirmed = false) {
+  if (!confirmed) throw new Error('Review and confirm the Family Event import first.');
+  if (!raw || raw.app !== 'Kinship Atlas Family Events' || raw.version !== 1) throw new Error('Not a Family Events backup.');
+  const imported = familyEventValidateTree(raw.tree), tree = familyEventsTree(), ids = new Set(tree.events.map((event) => event.id));
+  if (imported.events.some((event) => ids.has(event.id))) throw new Error('Import contains existing event IDs. No records were overwritten.');
+  familyEventsPersist({ events: [...tree.events, ...imported.events], links: { ...tree.links, ...imported.links },
+    categories: [...new Set([...tree.categories, ...imported.categories])] });
+}
+function familyEventAnalysis() {
+  const tree = familyEventsTree(), people = new Set(), categories = new Map(), decades = new Map();
+  let links = 0, missingSources = 0, unavailable = 0;
+  const largest = [];
+  for (const event of tree.events) {
+    const count = tree.links[event.id].length; links += count;
+    for (const tuple of tree.links[event.id]) { people.add(tuple[0]); if (!state.people.has(tuple[0])) unavailable++; }
+    if (!event.sources.length) missingSources++;
+    categories.set(event.category, (categories.get(event.category) || 0) + 1);
+    const decade = event.startDate ? `${Math.floor(Number(event.startDate.slice(0, 4)) / 10) * 10}s` : 'Undated';
+    decades.set(decade, (decades.get(decade) || 0) + 1);
+    largest.push({ event, count });
+  }
+  return { total: tree.events.length, linkedPeople: people.size, links, missingSources, unavailable,
+    average: tree.events.length ? links / tree.events.length : 0, categories, decades, largest: largest.sort((a, b) => b.count - a.count) };
+}
+
+function familyEventNode(tag, className = '', text = '') { return timelineElement(tag, className, text); }
+function familyEventButton(text, action) {
+  const fail = (error) => { console.error('Family Event action failed.', error); showToast(error.message); };
+  const button = timelineButton(text, () => {
+    try { Promise.resolve(action()).catch(fail); } catch (error) { fail(error); }
+  });
+  if (text === 'Add Family Event') button.prepend(createButtonIcon('calendarPlus'));
+  return button;
+}
+function familyEventDetailButton(text, action) {
+  const button = familyEventButton(text, action);
+  button.className = 'dialog-button';
+  return button;
+}
+function familyEventRefresh() {
+  if (state.selectedId) renderDetails();
+  if (state.timelineMode) renderTimelineView();
+  if (state.reportsMode) renderReports();
+  if (typeof administrationModeIsOn === 'function' && administrationModeIsOn()) renderAdministration();
+  if (typeof favouritesModeIsOn === 'function' && favouritesModeIsOn()) renderFavourites();
+}
+function familyEventDialog(title) {
+  const dialog = familyEventNode('dialog', 'dialog family-event-dialog');
+  const header = familyEventNode('div', 'dialog-header');
+  header.append(familyEventNode('h2', '', title), familyEventButton('Close', () => dialog.close()));
+  dialog.append(header);
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  return dialog;
+}
+function familyEventField(form, name, label, value = '', multiline = false) {
+  const wrapper = familyEventNode('label', 'family-event-field', label);
+  const input = familyEventNode(multiline ? 'textarea' : 'input');
+  input.name = name; input.value = value;
+  if (!multiline) input.type = 'text';
+  wrapper.append(input); form.append(wrapper);
+  return input;
+}
+function familyEventSelect(form, name, label, choices, value) {
+  const wrapper = familyEventNode('label', 'family-event-field', label), select = familyEventNode('select');
+  select.name = name;
+  for (const choice of choices) {
+    const option = familyEventNode('option', '', choice); option.value = choice; select.append(option);
+  }
+  select.value = value; wrapper.append(select); form.append(wrapper); return select;
+}
+function familyEventPersonField(form, name, label, value) {
+  let selectedId = value;
+  const input = familyEventField(form, name, label, state.people.get(value)?.name || (value ? 'Unavailable person' : ''));
+  const list = familyEventNode('div', 'event-reference-results');
+  input.autocomplete = 'off'; form.append(list);
+  Object.defineProperty(input, 'personId', { get: () => selectedId });
+  const update = () => {
+    selectedId = ''; list.replaceChildren();
+    const query = input.value.trim().toLocaleLowerCase();
+    if (!query) return;
+    let count = 0;
+    for (const person of state.people.values()) {
+      if (!query || !person.name.toLocaleLowerCase().includes(query)) continue;
+      const dates = (person.events || []).filter((event) => event.type === 'BIRT' || event.type === 'DEAT')
+        .map((event) => `${event.type === 'BIRT' ? 'Born' : 'Died'} ${event.date || 'date unknown'}${event.place ? `, ${event.place}` : ''}`);
+      list.append(familyEventButton([person.name, ...dates].join(' | '), () => {
+        selectedId = person.id; input.value = person.name; list.replaceChildren();
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }));
+      if (++count >= 30) break;
+    }
+    if (query && !count) list.append(familyEventNode('p', '', 'No matching people. Choose a person from this tree.'));
+  };
+  input.addEventListener('input', update);
+  return input;
+}
+function familyEventPeopleField(form, name, label, values) {
+  let selected = [...values];
+  const group = familyEventNode('fieldset'); group.append(familyEventNode('legend', '', label));
+  const input = familyEventPersonField(group, name, 'Search people by name', ''), list = familyEventNode('div', 'event-reference-list');
+  const draw = () => {
+    list.replaceChildren();
+    for (const id of selected) {
+      const item = familyEventNode('div', 'event-reference-item', state.people.get(id)?.name || 'Unavailable person');
+      item.append(familyEventButton('Remove person', () => {
+        selected = selected.filter((value) => value !== id); draw();
+        group.dispatchEvent(new Event('input', { bubbles: true }));
+      })); list.append(item);
+    }
+  };
+  group.append(familyEventButton('Add selected person', () => {
+    if (!input.personId) throw new Error('Search by name and choose a person first.');
+    selected = [...new Set([...selected, input.personId])]; draw();
+    group.dispatchEvent(new Event('input', { bubbles: true }));
+  }), list); form.append(group); draw();
+  return { ids: () => [...selected] };
+}
+function eventAttachmentPicker(form, paths = [], primaryImage = null,
+  cardHint = 'Choose one attached image for this shared Family Event card in the Life Events of every participant. Removing its attachment link clears the card image.') {
+  let linked = [...paths];
+  let selectedImage = primaryImage || '';
+  const pending = [], group = familyEventNode('fieldset', 'event-reference-picker');
+  group.append(familyEventNode('legend', '', 'Attachments and media'));
+  const list = familyEventNode('div', 'event-reference-list');
+  const search = familyEventField(group, 'attachmentSearch', 'Search existing attachments');
+  const results = familyEventNode('div', 'event-reference-results'); results.hidden = true;
+  const noImage = familyEventNode('input'); noImage.type = 'radio'; noImage.name = 'primaryCardImage'; noImage.value = '';
+  noImage.addEventListener('change', () => { selectedImage = ''; });
+  const imageChoice = (item, reference, name) => {
+    if (primaryImage === null || !isRenderableImage(name)) return;
+    const label = familyEventNode('label', 'family-event-rule', `Use ${name} as primary card image`);
+    const input = familyEventNode('input'); input.type = 'radio'; input.name = 'primaryCardImage';
+    input.value = name; input.checked = selectedImage === reference;
+    input.addEventListener('change', () => { selectedImage = reference; });
+    label.prepend(input); item.append(label);
+  };
+  const draw = () => {
+    list.replaceChildren();
+    noImage.checked = selectedImage === '';
+    for (const path of linked) {
+      const name = path.split(/[\\/]/).at(-1), item = familyEventNode('div', 'event-reference-item', name);
+      imageChoice(item, path, name);
+      item.append(familyEventButton('Remove attachment link', () => {
+        linked = linked.filter((value) => value !== path); if (selectedImage === path) selectedImage = ''; draw();
+      }));
+      list.append(item);
+    }
+    for (const entry of pending) {
+      const item = familyEventNode('div', 'event-reference-item', `${entry.file.name} (${entry.savedName ? 'uploaded' : 'new'})`);
+      imageChoice(item, entry, entry.file.name);
+      item.append(familyEventButton('Remove new attachment', () => {
+        if (selectedImage === entry) selectedImage = '';
+        pending.splice(pending.indexOf(entry), 1); draw();
+        if (entry.savedName) showToast('The uploaded file remains in the media folder; only this draft link was removed.');
+      })); list.append(item);
+    }
+  };
+  const searchFiles = () => {
+    results.replaceChildren(); const query = search.value.trim().toLocaleLowerCase(); let count = 0;
+    for (const path of treeMaintenanceMediaEntries()) {
+      const name = path.split(/[\\/]/).at(-1);
+      if (linked.includes(path) || !name.toLocaleLowerCase().includes(query)) continue;
+      results.append(familyEventButton(name, () => { linked.push(path); draw(); searchFiles(); }));
+      if (++count >= 30) break;
+    }
+    if (!count) results.append(familyEventNode('p', '', 'No matching attachments in the selected media folder.'));
+  };
+  const file = familyEventNode('input'); file.type = 'file'; file.multiple = true; file.name = 'newAttachments';
+  file.accept = 'image/*,.pdf,.txt,.md,.html,.htm,.doc,.docx,.rtf,.odt,.xls,.xlsx,.csv';
+  file.hidden = true;
+  file.addEventListener('change', () => familyEventRun(() => {
+    const files = [...file.files]; file.value = '';
+    if (files.some((item) => !isSupportedMediaFile(item))) throw new Error('Choose supported photos, PDFs or documents.');
+    for (const item of files) if (!pending.some((entry) => entry.file.name === item.name && entry.file.size === item.size)) pending.push({ file: item, savedName: null });
+    draw();
+  }));
+  group.append(familyEventButton('Choose existing attachment', async () => {
+    await refreshMediaFolderForScan(); results.hidden = false; searchFiles();
+  }), results, familyEventButton('Add attachments', () => {
+    if (!['folder', 'helper'].includes(mediaSaveMode())) throw new Error('Choose a writable media folder or start the local helper before adding attachments.');
+    file.click();
+  }), file, list, familyEventNode('p', 'event-reference-hint', 'New files are copied to your selected media folder when you save. Existing files stay in place; removing a link does not delete a file.'));
+  if (primaryImage !== null) {
+    const label = familyEventNode('label', 'family-event-rule', 'No primary card image'); label.prepend(noImage);
+    group.append(label, familyEventNode('p', 'event-reference-hint', cardHint));
+  }
+  search.addEventListener('input', () => { results.hidden = false; searchFiles(); }); form.append(group); draw();
+  return { paths: () => [...new Set([...linked, ...pending.map((entry) => entry.savedName).filter(Boolean)])],
+    primaryImage: () => typeof selectedImage === 'string' ? selectedImage : selectedImage.savedName || '',
+    save: async () => {
+      const mode = mediaSaveMode(), directory = state.mediaDirectoryHandle;
+      for (const entry of pending) if (!entry.savedName) {
+        try { entry.savedName = await storeMediaFile(entry.file, mode, directory, ''); }
+        catch (error) { throw new Error(`Could not save ${entry.file.name}: ${error.message}`); }
+      }
+      draw(); return [...new Set([...linked, ...pending.map((entry) => entry.savedName)])];
+    } };
+}
+function familyEventSourcePicker(form, ids) {
+  let linked = [...ids];
+  const drafts = [], group = familyEventNode('fieldset', 'event-reference-picker');
+  group.append(familyEventNode('legend', '', 'Sources'));
+  const search = familyEventField(group, 'sourceSearch', 'Search existing sources by title');
+  const results = familyEventNode('div', 'event-reference-results'), list = familyEventNode('div', 'event-reference-list');
+  const draw = () => {
+    list.replaceChildren();
+    for (const id of linked) {
+      const item = familyEventNode('div', 'event-reference-item', state.sources.get(id)?.title || 'Unavailable source');
+      item.append(familyEventButton('Remove source link', () => { linked = linked.filter((value) => value !== id); draw(); }));
+      list.append(item);
+    }
+    for (const title of drafts) {
+      const item = familyEventNode('div', 'event-reference-item', `${title} (new)`);
+      item.append(familyEventButton('Remove new source', () => { drafts.splice(drafts.indexOf(title), 1); draw(); })); list.append(item);
+    }
+  };
+  const searchSources = (browse = false) => {
+    results.replaceChildren(); const query = search.value.trim().toLocaleLowerCase(); let count = 0;
+    if (!query && !browse) return;
+    for (const source of state.sources.values()) {
+      if (linked.includes(source.id) || !(source.title || '').toLocaleLowerCase().includes(query)) continue;
+      results.append(familyEventButton(source.title || 'Untitled source', () => { linked.push(source.id); draw(); searchSources(); }));
+      if (++count >= 30) break;
+    }
+    if (!count) results.append(familyEventNode('p', '', 'No matching sources. You can create a new source below.'));
+  };
+  search.addEventListener('input', () => searchSources());
+  group.append(familyEventButton('Choose existing source', () => searchSources(true)), results);
+  const title = familyEventField(group, 'newSourceTitle', 'New source title');
+  group.append(familyEventButton('Add new source', () => {
+    const value = title.value.replace(/\s+/g, ' ').trim();
+    if (!value) throw new Error('Enter a title for the new source.');
+    if (!drafts.some((item) => item.toLocaleLowerCase() === value.toLocaleLowerCase())) drafts.push(value); title.value = ''; draw();
+  }), list, familyEventNode('p', 'event-reference-hint', 'New source records are created in the GEDCOM only when you confirm and save this event.'));
+  form.append(group); draw();
+  return { collect: () => {
+    const reserved = new Set(state.gedcomRecords.map((record) => record.xref)), sources = [...linked], newSources = [];
+    for (const title of drafts) {
+      const existing = [...state.sources.values()].find((source) => (source.title || '').trim().toLocaleLowerCase() === title.toLocaleLowerCase());
+      if (existing) { sources.push(existing.id); continue; }
+      let number = 1; while (reserved.has(`S${number}`)) number++;
+      const id = `S${number}`; reserved.add(id); sources.push(id); newSources.push({ id, title });
+    }
+    return { sources: [...new Set(sources)], newSources };
+  } };
+}
+function familyEventNew(personId) {
+  const now = new Date().toISOString();
+  return { id: familyEventId(), title: '', shortTitle: '', description: '', category: 'Family Milestone', startDate: '', endDate: '',
+    location: '', notes: '', sources: [], media: [], primaryImage: '', primaryPersonId: personId || '', primaryRole: 'Participant',
+    primaryComments: '', primaryRelationship: '', createdDate: now, modifiedDate: now,
+    rules: { ...Object.fromEntries(familyEventRuleNames.map((name) => [name, false])), manualIds: [], excludedIds: [] } };
+}
+function openFamilyEventEditor(personId = state.selectedId, eventId = '', duplicate = false) {
+  const original = eventId ? familyEventsIndex().byId.get(eventId) : null;
+  if (eventId && !original) throw new Error('Family Event is unavailable.');
+  const base = original ? JSON.parse(JSON.stringify(original)) : familyEventNew(personId);
+  if (duplicate) { base.id = familyEventId(); base.title += ' (copy)'; base.createdDate = new Date().toISOString(); }
+  const dialog = familyEventDialog(original ? duplicate ? 'Duplicate Family Event' : 'Edit Family Event' : 'Create Family Event');
+  dialog.dataset.familyEventEditor = base.id;
+  const form = familyEventNode('form', 'family-event-form');
+  for (const [name, label] of [['title', 'Title'], ['shortTitle', 'Short Title'], ['startDate', 'Start Date (YYYY, YYYY-MM or YYYY-MM-DD)'],
+    ['endDate', 'End Date (optional)'], ['location', 'Location']]) familyEventField(form, name, label, base[name]);
+  familyEventSelect(form, 'category', 'Category', familyEventsTree().categories, base.category);
+  for (const [name, label] of [['description', 'Description'], ['notes', 'Notes'], ['primaryComments', 'Primary Person Comments'],
+    ['primaryRelationship', 'Primary Person Relationship To Event']]) familyEventField(form, name, label, base[name], true);
+  const primary = familyEventPersonField(form, 'primaryPersonId', 'Primary person (search by name)', base.primaryPersonId);
+  familyEventSelect(form, 'primaryRole', 'Primary Person Role', familyEventRoles, base.primaryRole);
+  const sources = familyEventSourcePicker(form, base.sources), media = eventAttachmentPicker(form, base.media, base.primaryImage);
+  const rules = familyEventNode('fieldset'); rules.append(familyEventNode('legend', '', 'Participant rules'));
+  const labels = ['Include Parents', 'Include Spouse(s)', 'Include Siblings', 'Include Children', 'Include Grandchildren', 'Apply To All Descendants'];
+  familyEventRuleNames.forEach((name, index) => {
+    const label = familyEventNode('label', 'family-event-rule', labels[index]), input = familyEventNode('input');
+    input.type = 'checkbox'; input.name = name; input.checked = base.rules[name]; label.prepend(input); rules.append(label);
+  });
+  const manual = familyEventPeopleField(rules, 'manualPerson', 'Additional participants', base.rules.manualIds);
+  const excluded = familyEventPeopleField(rules, 'excludedPerson', 'Excluded participants', base.rules.excludedIds);
+  form.append(rules);
+  const previewPanel = familyEventNode('div', 'family-event-preview');
+  const confirmation = familyEventNode('label', 'family-event-rule', 'I confirm the reviewed participant selection.');
+  const confirmed = familyEventNode('input'); confirmed.type = 'checkbox'; confirmed.name = 'confirmParticipants'; confirmed.disabled = true; confirmation.prepend(confirmed);
+  const errorPanel = familyEventNode('p', 'form-error'); errorPanel.setAttribute('role', 'alert');
+  let preview = null, fingerprint = '', graphSnapshot = null;
+  const treeKey = familyEventTreeKey();
+  const readRules = () => ({ ...Object.fromEntries(familyEventRuleNames.map((name) => [name, form.elements.namedItem(name).checked])),
+    manualIds: manual.ids(), excludedIds: excluded.ids() });
+  const signature = () => JSON.stringify([primary.personId, form.elements.namedItem('primaryRole').value, readRules()]);
+  const makePreview = familyEventButton('Preview participants / Refresh descendants', () => {
+    preview = familyEventPreview(primary.personId, readRules(), form.elements.namedItem('primaryRole').value);
+    if (original) {
+      const retained = new Map(familyEventsTree().links[original.id].map((tuple) => [tuple[0], familyEventDecode(original, tuple)]));
+      preview.rows = preview.rows.map((row) => ({ ...row, ...(retained.has(row.personId) ? {
+        relationshipType: row.personId === primary.personId ? form.elements.namedItem('primaryRole').value : retained.get(row.personId).relationshipType,
+        participationStatus: retained.get(row.personId).participationStatus, notes: retained.get(row.personId).notes } : {}) }));
+      preview.breakdown = Object.fromEntries(familyEventRoles.map((role) => [role, 0]));
+      for (const row of preview.rows) preview.breakdown[row.relationshipType]++;
+    }
+    fingerprint = signature(); graphSnapshot = [state.people, state.families];
+    confirmed.checked = false; confirmed.disabled = false; previewPanel.replaceChildren();
+    previewPanel.append(familyEventNode('strong', '', `${preview.total.toLocaleString()} people selected; ${preview.generations} generations affected.`));
+    if (original && !duplicate) {
+      const before = new Set(familyEventsTree().links[original.id].map((tuple) => tuple[0])), after = new Set(preview.rows.map((row) => row.personId));
+      previewPanel.append(familyEventNode('p', 'family-event-notice', `${[...after].filter((id) => !before.has(id)).length} links added; ${
+        [...before].filter((id) => !after.has(id)).length} links removed by this reviewed selection.`));
+    }
+    const list = familyEventNode('ul');
+    for (const role of ['Parent', 'Spouse', 'Sibling', 'Child', 'Grandchild', 'Descendant']) list.append(familyEventNode('li', '', `${role}: ${preview.breakdown[role]}`));
+    list.append(familyEventNode('li', '', `All selected descendants: ${preview.descendants}`)); previewPanel.append(list);
+    const members = familyEventNode('ul');
+    for (const row of preview.rows.slice(0, 100)) members.append(familyEventNode('li', '', `${state.people.get(row.personId)?.name} (${row.relationshipType}; ${row.participationStatus})`));
+    if (preview.total > 100) members.append(familyEventNode('li', '', 'First 100 shown. All reviewed rule matches will be linked; participants can be browsed in pages after saving.'));
+    previewPanel.append(members);
+  });
+  const save = familyEventNode('button', 'button button-primary', 'Confirm and save Family Event'); save.type = 'submit'; save.disabled = true;
+  const invalidatePreview = () => {
+    if (preview && signature() !== fingerprint) { preview = null; confirmed.checked = false; confirmed.disabled = true; }
+    save.disabled = !preview || !confirmed.checked;
+  };
+  form.addEventListener('input', invalidatePreview); form.addEventListener('change', invalidatePreview);
+  confirmed.addEventListener('change', () => { save.disabled = !preview || !confirmed.checked; });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault(); errorPanel.textContent = '';
+    try {
+      if (familyEventTreeKey() !== treeKey || !preview || signature() !== fingerprint
+        || graphSnapshot[0] !== state.people || graphSnapshot[1] !== state.families) throw new Error('Tree or participant rules changed. Preview the participants again.');
+      save.disabled = true; form.inert = true;
+      const citations = sources.collect();
+      const updated = { ...base, rules: readRules(), sources: citations.sources, media: media.paths(), primaryImage: media.primaryImage(), modifiedDate: new Date().toISOString() };
+      for (const name of ['title', 'shortTitle', 'description', 'category', 'startDate', 'endDate', 'location', 'notes',
+        'primaryRole', 'primaryComments', 'primaryRelationship']) updated[name] = form.elements.namedItem(name).value.trim();
+      updated.primaryPersonId = primary.personId;
+      familyEventNormalize(updated, familyEventsTree().categories);
+      updated.media = await media.save();
+      updated.primaryImage = media.primaryImage();
+      if (!dialog.isConnected || familyEventTreeKey() !== treeKey || signature() !== fingerprint) throw new Error('The editor or participants changed during upload. Saved attachments remain in the media folder; reopen or preview again to link them.');
+      familyEventSave(updated, preview, confirmed.checked, original && !duplicate ? original.modifiedDate : null);
+      if (citations.newSources.length) { commitNewSources(citations.newSources); reparseGedcomRecords(); markGedcomDirty(); }
+      dialog.close(); familyEventRefresh(); showToast('Family Event saved. Personal facts were not changed.');
+    } catch (error) {
+      console.error('Family Event save failed.', error); errorPanel.textContent = error.message;
+      if (!dialog.isConnected) showToast(error.message);
+    }
+    finally { form.inert = false; save.disabled = !preview || !confirmed.checked; }
+  });
+  form.append(makePreview, previewPanel, confirmation, save, errorPanel); dialog.append(form); showModalFocused(dialog);
+}
+function familyEventCard(event) {
+  const card = familyEventNode('div', 'event-item family-event-card'); card.dataset.familyEvent = event.id;
+  const icon = familyEventNode('span', 'event-icon'); icon.append(createButtonIcon('tree'));
+  const body = familyEventNode('span');
+  const button = familyEventNode('button', 'family-event-open'); button.type = 'button';
+  button.append(familyEventNode('strong', 'event-label', event.shortTitle || event.title),
+    familyEventNode('span', 'family-event-badge', 'Family Event'),
+    familyEventNode('span', 'event-detail', familyEventDate(event)));
+  if (event.primaryImage) {
+    const file = resolveMediaFile(event.primaryImage);
+    if (file && isImageFile(file)) {
+      const thumbnail = familyEventNode('span', 'event-media-thumb'), image = familyEventNode('img');
+      image.src = mediaUrl(file); image.alt = `Primary card image: ${file.name}`; image.loading = 'lazy';
+      image.addEventListener('error', () => thumbnail.replaceWith(familyEventNode('span', 'event-media-missing', 'Primary card image could not be loaded.')));
+      thumbnail.append(image); button.append(thumbnail);
+    } else button.append(familyEventNode('span', 'event-media-missing', 'Primary card image unavailable in the selected media folder.'));
+  }
+  body.append(button);
+  if (event.location) {
+    const place = familyEventNode('span', 'event-place-row');
+    place.append(familyEventNode('span', 'family-event-location', event.location));
+    const map = makePlaceMapButton(event.location); if (map) place.append(map);
+    const detail = familyEventNode('span', 'event-detail'); detail.append(place); body.append(detail);
+  }
+  card.append(icon, body);
+  card.addEventListener('click', () => familyEventRun(() => openFamilyEventDetails(event.id)));
+  return card;
+}
+function familyEventRun(action) {
+  try { return action(); } catch (error) { console.error('Family Events failed.', error); showToast(error.message); return null; }
+}
+function familyEventDate(event) { return [event.startDate || 'Undated', event.endDate].filter(Boolean).join(' - '); }
+function openFamilyEventDetails(id) {
+  const event = familyEventsIndex().byId.get(id);
+  if (!event) throw new Error('Family Event is unavailable.');
+  const dialog = familyEventDialog(event.title); dialog.dataset.familyEventDetails = id;
+  dialog.classList.add('app-dialog');
+  dialog.querySelector('.dialog-header button').className = 'dialog-button dialog-button-quiet';
+  const body = familyEventNode('div', 'family-event-detail-body historical-event-dialog-body');
+  const fields = familyEventNode('dl', 'historical-event-detail-fields');
+  for (const [label, value] of [['Category', event.category], ['Date range', familyEventDate(event)],
+    ['Location', event.location], ['Description', event.description], ['Notes', event.notes],
+    ['Primary Person', state.people.get(event.primaryPersonId)?.name || 'Unavailable person'], ['Primary Role', event.primaryRole],
+    ['Primary Comments', event.primaryComments], ['Relationship To Event', event.primaryRelationship]]) {
+    const description = familyEventNode('dd', '', value || 'Not recorded');
+    if (label === 'Location' && value) {
+      const map = makePlaceMapButton(value); if (map) description.append(map);
+    }
+    fields.append(familyEventNode('dt', '', label), description);
+  }
+  body.append(fields, familyEventNode('p', 'family-event-notice', 'Shared Family Event. A family association does not establish personal participation or inherited influence.'));
+  for (const source of event.sources) body.append(familyEventNode('p', '', `Source: ${state.sources.get(source)?.title || 'Unavailable source'}`));
+  if (!event.sources.length) body.append(familyEventNode('p', '', 'No sources recorded.'));
+  const media = renderEventMedia({ mediaPaths: event.media }, { imageGallery: true }); if (media) body.append(media);
+  const actions = familyEventNode('div', 'dialog-actions family-event-detail-actions');
+  actions.append(eventFavouriteButton('family', id),
+    familyEventDetailButton('Edit Family Event', () => { dialog.close(); openFamilyEventEditor(event.primaryPersonId, id); }),
+    familyEventDetailButton('View Participants / Manage Links', () => openFamilyEventParticipants(id)),
+    familyEventDetailButton('View Family Timeline', () => openFamilyEventReport(event.primaryPersonId, 'Timeline')),
+    familyEventDetailButton('Open Primary Person', () => { if (!state.people.has(event.primaryPersonId)) throw new Error('Primary person is unavailable.'); dialog.close(); setFocus(event.primaryPersonId); }));
+  body.append(actions);
+  const remove = familyEventNode('label', 'family-event-rule', 'Confirm deletion of this shared event and all its links (not people, sources or media).');
+  const checked = familyEventNode('input'); checked.type = 'checkbox'; remove.prepend(checked);
+  const deleteButton = familyEventDetailButton('Delete Family Event', () => {
+    if (!checked.checked) throw new Error('Confirm deletion first.');
+    familyEventDelete(id, event.modifiedDate); dialog.close(); familyEventRefresh();
+  });
+  deleteButton.classList.add('dialog-button-danger');
+  body.append(remove, deleteButton); dialog.append(body); showModalFocused(dialog);
+}
+function openFamilyEventParticipants(id) {
+  const dialog = familyEventDialog('Family Event participants'); dialog.dataset.familyEventParticipants = id;
+  const tools = familyEventNode('div', 'family-event-actions'), body = familyEventNode('div');
+  const search = familyEventField(tools, 'participantSearch', 'Find linked person by name');
+  const additional = familyEventPersonField(tools, 'additionalPerson', 'Add participant (search by name)', '');
+  let page = 0;
+  const draw = () => {
+    const tree = familyEventsTree(), event = familyEventsIndex().byId.get(id);
+    if (!event) throw new Error('Family Event was deleted.');
+    const tuples = tree.links[id], query = search.value.trim().toLocaleLowerCase();
+    const rows = query ? tuples.filter((row) => (state.people.get(row[0])?.name || 'Unavailable person').toLocaleLowerCase().includes(query)) : tuples;
+    page = Math.max(0, Math.min(page, Math.ceil(rows.length / 100) - 1)); body.replaceChildren();
+    const breakdown = new Map();
+    for (const tuple of tuples) breakdown.set(familyEventRoles[tuple[1]], (breakdown.get(familyEventRoles[tuple[1]]) || 0) + 1);
+    body.append(familyEventNode('p', 'family-event-notice', `${tuples.length} linked people. ${[...breakdown].map(([role, count]) => `${role}: ${count}`).join('; ')}`));
+    const updateLink = (personId, update) => {
+      const current = familyEventsTree(), latest = current.events.find((item) => item.id === id);
+      if (!latest || latest.modifiedDate !== event.modifiedDate) throw new Error('Event changed; reopen participant management.');
+      const timestamp = familyEventModified(latest);
+      const updated = { ...latest, modifiedDate: timestamp, rules: { ...latest.rules } };
+      if (personId === latest.primaryPersonId && update?.relationshipType) updated.primaryRole = update.relationshipType;
+      let changed = current.links[id];
+      if (update === null) {
+        if (personId === latest.primaryPersonId) throw new Error('The primary person cannot be removed.');
+        changed = changed.filter((tuple) => tuple[0] !== personId);
+        updated.rules.excludedIds = [...new Set([...updated.rules.excludedIds, personId])];
+        updated.rules.manualIds = updated.rules.manualIds.filter((value) => value !== personId);
+      } else changed = changed.map((tuple) => tuple[0] === personId ? familyEventEncode({ ...familyEventDecode(latest, tuple), ...update, modifiedDate: timestamp }, updated) : tuple);
+      familyEventsPersist({ ...current, events: current.events.map((item) => item.id === id ? updated : item), links: { ...current.links, [id]: changed } });
+      draw(); familyEventRefresh();
+    };
+    for (const tuple of rows.slice(page * 100, (page + 1) * 100)) {
+      const link = familyEventDecode(event, tuple), row = familyEventNode('div', 'family-event-participant');
+      const heading = familyEventNode('strong', '', state.people.get(link.personId)?.name || 'Unavailable person');
+      const role = familyEventSelect(row, 'role', 'Relationship Type', familyEventRoles, link.relationshipType);
+      const status = familyEventSelect(row, 'status', 'Participation Status', familyEventStatuses, link.participationStatus);
+      const notes = familyEventField(row, 'notes', 'Link Notes', link.notes);
+      row.append(heading, familyEventButton('Save link', () => updateLink(link.personId, { relationshipType: role.value, participationStatus: status.value, notes: notes.value })),
+        familyEventButton('Remove participant', () => updateLink(link.personId, null)),
+        familyEventButton('Open Person', () => { if (!state.people.has(link.personId)) throw new Error('Person is unavailable.'); dialog.close(); setFocus(link.personId); }));
+      body.append(row);
+    }
+    body.append(familyEventNode('p', '', `${rows.length} matches; page ${page + 1}`),
+      familyEventButton('Previous page', () => { page--; draw(); }), familyEventButton('Next page', () => { page++; draw(); }));
+  };
+  tools.append(familyEventButton('Add participant', () => {
+    const tree = familyEventsTree(), event = familyEventsIndex().byId.get(id), personId = additional.personId;
+    if (!state.people.has(personId) || tree.links[id].some((row) => row[0] === personId)) throw new Error('Choose an existing person not already linked.');
+    if (!event) throw new Error('Family Event was deleted.');
+    const now = familyEventModified(event), updated = { ...event, modifiedDate: now, rules: { ...event.rules,
+      manualIds: [...new Set([...event.rules.manualIds, personId])], excludedIds: event.rules.excludedIds.filter((value) => value !== personId) } };
+    const tuple = familyEventEncode({ personId, relationshipType: 'Participant', participationStatus: 'Associated', notes: '', createdDate: now, modifiedDate: now }, updated);
+    familyEventsPersist({ ...tree, events: tree.events.map((item) => item.id === id ? updated : item), links: { ...tree.links, [id]: [...tree.links[id], tuple] } });
+    draw(); familyEventRefresh();
+  }), familyEventButton('Recalculate / Refresh Descendants', () => { dialog.close(); openFamilyEventEditor(state.selectedId, id); }));
+  search.addEventListener('input', () => familyEventRun(() => { page = 0; draw(); }));
+  dialog.append(tools, body); draw(); showModalFocused(dialog);
+}
+function familyEventDownload(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type })), anchor = familyEventNode('a');
+  anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function familyEventsPanel(report = false, personId = '', reportType = 'Family History') {
+  const panel = familyEventNode('section', 'administration-panel family-event-panel');
+  const notice = 'Private family research. Associations are references, not proof of personal involvement. Events are stored once; no GEDCOM life events are duplicated.';
+  if (report) panel.append(familyEventNode('h2', '', `${reportType} - Family Events`), familyEventNode('p', 'family-event-notice', notice));
+  else panel.append(administrationPanelHeading('Family Events', notice));
+  const tools = familyEventNode('div', 'family-event-actions'), body = familyEventNode('div');
+  const search = familyEventField(tools, 'eventSearch', 'Search Family Events');
+  const category = familyEventSelect(tools, 'eventCategory', 'Filter category', ['All', ...familyEventsTree().categories], 'All');
+  const type = report ? familyEventSelect(tools, 'reportType', 'Report view', ['Family History', 'Timeline', 'Research', 'Family Narrative', 'Ancestor Profiles'], reportType) : null;
+  let page = 0;
+  const draw = () => {
+    let entries = familyEventsTree().events;
+    const query = search.value.trim().toLocaleLowerCase();
+    if (personId) {
+      const ids = new Set([personId]);
+      if (type?.value === 'Ancestor Profiles') {
+        const graph = familyEventNetwork(), queue = [personId];
+        for (let cursor = 0; cursor < queue.length; cursor++) for (const parent of graph.parents.get(queue[cursor]) || []) if (!ids.has(parent)) { ids.add(parent); queue.push(parent); }
+      }
+      const linked = new Set();
+      for (const id of ids) for (const { event } of familyEventsFor(id)) linked.add(event.id);
+      entries = entries.filter((event) => linked.has(event.id));
+    }
+    entries = entries.filter((event) => (!query || `${event.title} ${event.description} ${event.location}`.toLocaleLowerCase().includes(query))
+      && (category.value === 'All' || event.category === category.value));
+    if (report) panel.querySelector('h2').textContent = `${type.value} - Family Events`;
+    entries = entries.slice().sort((a, b) => (a.startDate || '9999').localeCompare(b.startDate || '9999') || a.title.localeCompare(b.title));
+    if (!report) entries = administrationSorted('family-events', entries, {
+      title: (event) => event.title, category: (event) => event.category,
+      startDate: (event) => event.startDate, endDate: (event) => event.endDate,
+      primaryPerson: (event) => state.people.get(event.primaryPersonId)?.name || 'Unavailable person',
+      participants: (event) => familyEventsTree().links[event.id].length,
+      location: (event) => event.location, modifiedDate: (event) => event.modifiedDate
+    });
+    page = Math.max(0, Math.min(page, Math.ceil(entries.length / 100) - 1)); body.replaceChildren();
+    const table = familyEventNode('table', 'family-event-table'), head = familyEventNode('thead'), row = familyEventNode('tr');
+    if (!report) table.dataset.administrationSortGroup = 'family-events';
+    for (const [key, label] of [['title', 'Title'], ['category', 'Category'], ['startDate', 'Start Date'], ['endDate', 'End Date'],
+      ['primaryPerson', 'Primary Person'], ['participants', 'Participants'], ['location', 'Location'], ['modifiedDate', 'Modified Date'], ['', 'Actions']]) {
+      const cell = familyEventNode('th');
+      cell.scope = 'col';
+      if (!report && key) {
+        cell.append(administrationSortButton('family-events', key, label, () => { page = 0; draw(); }));
+        const selected = administrationSortStates.get('family-events');
+        if (selected?.column === key) cell.setAttribute('aria-sort', selected.direction > 0 ? 'ascending' : 'descending');
+      } else cell.textContent = label;
+      row.append(cell);
+    }
+    head.append(row); table.append(head); const tbody = familyEventNode('tbody');
+    for (const event of entries.slice(page * 100, (page + 1) * 100)) {
+      const row = familyEventNode('tr'); row.dataset.familyEventRow = event.id;
+      for (const value of [event.title, event.category, event.startDate || 'Undated', event.endDate,
+        state.people.get(event.primaryPersonId)?.name || 'Unavailable person', String(familyEventsTree().links[event.id].length), event.location, event.modifiedDate]) row.append(familyEventNode('td', '', value));
+      const actions = familyEventNode('td');
+      actions.append(familyEventButton('Open', () => openFamilyEventDetails(event.id)), familyEventButton('Participants / Linked People', () => openFamilyEventParticipants(event.id)));
+      if (!report) {
+        const remove = familyEventButton('Delete', () => openFamilyEventDetails(event.id));
+        remove.classList.add('delete-action');
+        actions.append(familyEventButton('Edit', () => openFamilyEventEditor(event.primaryPersonId, event.id)),
+          familyEventButton('Duplicate', () => openFamilyEventEditor(event.primaryPersonId, event.id, true)), remove);
+      }
+      row.append(actions); tbody.append(row);
+      if (report) {
+        const detailsRow = familyEventNode('tr'), cell = familyEventNode('td'); cell.colSpan = 9;
+        cell.append(familyEventNode('p', '', `${event.description || 'No description recorded.'} Primary role: ${event.primaryRole}. ${event.notes}`),
+          familyEventNode('p', '', `Sources: ${event.sources.map((id) => state.sources.get(id)?.title || 'Unavailable source').join('; ') || 'None'}. Attachments: ${event.media.map((path) => path.split(/[\\/]/).at(-1)).join('; ') || 'None'}.`));
+        const media = renderEventMedia({ mediaPaths: event.media }); if (media) cell.append(media);
+        detailsRow.append(cell); tbody.append(detailsRow);
+      }
+    }
+    table.append(tbody); const scroll = familyEventNode('div', 'family-event-table-scroll'); scroll.append(table); body.append(scroll);
+    if (!entries.length) body.append(familyEventNode('p', 'timeline-empty', 'No Family Events match.'));
+    body.append(familyEventNode('p', '', `${entries.length} events; page ${page + 1}`),
+      familyEventButton('Previous page', () => { page--; draw(); }), familyEventButton('Next page', () => { page++; draw(); }));
+  };
+  search.addEventListener('input', () => familyEventRun(() => { page = 0; draw(); }));
+  category.addEventListener('change', () => familyEventRun(() => { page = 0; draw(); }));
+  type?.addEventListener('change', () => familyEventRun(() => { page = 0; draw(); }));
+  if (!report) {
+    tools.append(familyEventButton('Add Family Event', () => openFamilyEventEditor()),
+      familyEventButton('Export Family Events (private backup)', () => familyEventDownload('family-events.json', JSON.stringify({ app: 'Kinship Atlas Family Events', version: 1, treeKey: familyEventTreeKey(), tree: familyEventsTree() }, null, 2), 'application/json')));
+    const file = familyEventNode('input'); file.type = 'file'; file.accept = '.json,application/json'; file.hidden = true;
+    file.addEventListener('change', async () => {
+      const selected = file.files[0]; file.value = '';
+      if (!selected) return;
+      try {
+        const raw = JSON.parse(await selected.text());
+        if (raw.app !== 'Kinship Atlas Family Events' || raw.version !== 1) throw new Error('Not a Family Events backup.');
+        const imported = familyEventValidateTree(raw.tree), key = familyEventTreeKey();
+        const review = familyEventDialog('Preview Family Event Import'), check = familyEventNode('input'); check.type = 'checkbox';
+        const label = familyEventNode('label', 'family-event-rule', 'I confirm importing these shared events with their original people references.'); label.prepend(check);
+        review.append(familyEventNode('p', 'family-event-notice', `${imported.events.length} events; ${
+          imported.events.reduce((sum, event) => sum + imported.links[event.id].length, 0)} links. Backup tree: ${raw.treeKey || 'Unknown'}. Destination: ${key}. People are not automatically matched or reassigned.`));
+        const unavailablePeople = imported.events.reduce((sum, event) => sum + imported.links[event.id].reduce((count, row) => count + Number(!state.people.has(row[0])), 0), 0);
+        const unavailableSources = imported.events.reduce((sum, event) => sum + event.sources.filter((id) => !state.sources.has(id)).length, 0);
+        review.append(familyEventNode('p', 'family-event-notice', `${unavailablePeople} person references are unavailable in this tree; ${
+          unavailableSources} source references are unavailable. They will be retained, not silently matched or removed.`));
+        for (const event of imported.events.slice(0, 100)) review.append(familyEventNode('p', '', event.title));
+        if (imported.events.length > 100) review.append(familyEventNode('p', '', 'First 100 event titles shown; confirmation imports all reviewed records. Browse all events and participants in paged lists after import.'));
+        const importButton = familyEventButton('Import reviewed backup', () => {
+          if (!check.checked || familyEventTreeKey() !== key) throw new Error('Confirm this import in the same tree.');
+          familyEventImport(raw, true); review.close(); familyEventRefresh();
+        });
+        importButton.disabled = true; check.addEventListener('change', () => importButton.disabled = !check.checked);
+        review.append(label, importButton); showModalFocused(review);
+      }
+      catch (error) { console.error('Family Event import failed.', error); showToast(error.message); }
+    });
+    tools.append(familyEventButton('Import Family Events', () => file.click()), file);
+    const custom = familyEventField(tools, 'customCategory', 'New category');
+    tools.append(familyEventButton('Add category', () => {
+      const tree = familyEventsTree(), value = custom.value.trim();
+      if (!value || tree.categories.some((name) => name.toLocaleLowerCase() === value.toLocaleLowerCase())) throw new Error('Choose a new nonempty category.');
+      familyEventsPersist({ ...tree, categories: [...tree.categories, value] }); familyEventRefresh();
+    }));
+    const removeCategory = familyEventButton('Remove custom category', () => {
+      const tree = familyEventsTree(), value = custom.value.trim();
+      if (!tree.categories.includes(value) || familyEventCategories.includes(value) || tree.events.some((event) => event.category === value)) throw new Error('Only unused custom categories can be removed.');
+      familyEventsPersist({ ...tree, categories: tree.categories.filter((name) => name !== value) }); familyEventRefresh();
+    });
+    removeCategory.classList.add('administration-danger');
+    tools.append(removeCategory);
+  }
+  panel.append(tools, body); draw(); return panel;
+}
+function openFamilyEventReport(personId = state.selectedId, type = 'Family History') {
+  const dialog = familyEventDialog('Private Family Event report');
+  dialog.append(familyEventsPanel(true, personId, type)); showModalFocused(dialog);
+}
+function openFamilyEventAnalysis() {
+  const result = familyEventAnalysis(), dialog = familyEventDialog('Family Event Analysis');
+  const body = familyEventNode('div', 'family-event-detail-body');
+  for (const [label, value] of [['Total Family Events', result.total], ['People Linked / Associated', result.linkedPeople],
+    ['Participant Links', result.links], ['Events Missing Sources', result.missingSources],
+    ['Average Participants Per Event', result.average.toFixed(1)], ['Unavailable Person References', result.unavailable]]) body.append(familyEventNode('p', '', `${label}: ${value}`));
+  for (const [label, rows] of [['Events By Category', result.categories], ['Events By Decade', result.decades]]) {
+    body.append(familyEventNode('h3', '', label));
+    for (const [name, count] of rows) body.append(familyEventNode('p', '', `${name}: ${count}`));
+  }
+  body.append(familyEventNode('h3', '', 'Largest / Most Referenced Family Events'));
+  for (const { event, count } of result.largest.slice(0, 100)) body.append(familyEventButton(`${event.title}: ${count} linked people`, () => openFamilyEventDetails(event.id)));
+  body.append(familyEventNode('p', 'family-event-notice', 'Linked people are not automatically proven to have been affected by the event.'));
+  dialog.append(body); showModalFocused(dialog);
+}
+function familyEventBiographyEntry(event, link) {
+  const birth = reportDateKey(state.people.get(link.personId)?.events.find((item) => item.type === 'BIRT')?.date)?.year;
+  const beforeBirth = birth && event.startDate && Number(event.startDate.slice(0, 4)) < birth;
+  return { title: event.title, date: familyEventDate(event), familyEvent: true, mediaPaths: event.media,
+    text: `${event.description || 'Shared family event recorded.'} Linked as ${link.relationshipType} (${link.participationStatus}). Primary person: ${
+      state.people.get(event.primaryPersonId)?.name || 'Unavailable person'}.${beforeBirth ? ' This event began before the recorded birth; the link does not establish personal participation or inherited influence.' : ''}${
+      event.notes ? ` Research notes: ${event.notes}` : ''}${link.notes ? ` Participant notes: ${link.notes}` : ''}${
+      event.primaryComments ? ` Primary person comments: ${event.primaryComments}` : ''} Sources: ${event.sources.map((id) => state.sources.get(id)?.title || 'Unavailable source').join('; ') || 'None recorded'}. Attachments: ${event.media.map((path) => path.split(/[\\/]/).at(-1)).join('; ') || 'None'}.` };
+}
+function familyEventTimelineDetails(row, panel) {
+  const event = row.event, fields = familyEventNode('dl', 'timeline-summary-grid');
+  panel.append(familyEventNode('h4', '', event.title), familyEventNode('span', 'family-event-badge', 'Family Event'));
+  for (const [label, value] of [['Date Range', familyEventDate(event)], ['Location', event.location], ['Category', event.category],
+    ['Description', event.description], ['Relationship Type', row.link.relationshipType], ['Participation Status', row.link.participationStatus],
+    ['Primary Person', state.people.get(event.primaryPersonId)?.name || 'Unavailable person'], ['Participants', familyEventsTree().links[event.id].length],
+    ['Notes', event.notes], ['Participant Notes', row.link.notes]]) {
+    const description = familyEventNode('dd', '', String(value || 'Not recorded'));
+    if (label === 'Location' && value) {
+      const map = makePlaceMapButton(String(value)); if (map) description.append(map);
+    }
+    fields.append(familyEventNode('dt', '', label), description);
+  }
+  panel.append(fields, familyEventNode('p', 'family-event-notice', 'Association with a shared event is not proof of personal participation or inherited influence.'));
+  for (const id of event.sources) panel.append(familyEventNode('p', '', `Source: ${state.sources.get(id)?.title || 'Unavailable source'}`));
+  if (!event.sources.length) panel.append(familyEventNode('p', '', 'No sources recorded.'));
+  const media = renderEventMedia({ mediaPaths: event.media }); if (media) panel.append(media);
+  panel.append(familyEventButton('Open Family Event', () => openFamilyEventDetails(event.id)),
+    familyEventButton('View Participants', () => openFamilyEventParticipants(event.id)),
+    familyEventButton('View Family Timeline', () => openFamilyEventReport(row.link.personId, 'Timeline')),
+    familyEventButton('Open Primary Person', () => { if (!state.people.has(event.primaryPersonId)) throw new Error('Primary person is unavailable.'); setFocus(event.primaryPersonId); }));
+}
 // ---------------------------------------------------------------------------
 // 24. Research Centre: the page (dashboard, opportunities, backlog, board)
 // ---------------------------------------------------------------------------
@@ -19731,15 +25289,14 @@ function researchPreferencesSet(key, value) {
 // list of people appears only when the researcher drills into a category,
 // searches, or opens the backlog.
 //
-//   Dashboard      summary tiles, the research backlog strip, statistics and
+//   Dashboard      recent work, the research backlog strip, statistics and
 //                  "What should I research next?"
-//   Opportunities  grouped counts of missing information; clicking a row lists
+//   Opportunities  opportunity cards with counts; clicking a card lists
 //                  the people affected, one page at a time.
 //   Backlog        only the people the researcher added, with filters and sorting.
 //   Board          a person-based kanban: one card per person, never per task.
 //   Brick walls    flagged ancestors with notes and a research strategy.
-//   Sources        the data-driven source library, with enable/disable and
-//                  priority overrides saved with the tree.
+//   Source settings live in Settings > Administration and share this catalogue.
 //   Workspace      everything about one person: scores, gaps, tasks, notes,
 //                  sources, links and history.
 //   Completed      finished research, kept for the record.
@@ -19872,7 +25429,9 @@ function researchNormalizeRecord(raw) {
         done: Boolean(task.done),
         createdDate: typeof task.createdDate === 'string' ? task.createdDate : '',
         doneDate: typeof task.doneDate === 'string' ? task.doneDate : '',
-        opportunity: typeof task.opportunity === 'string' ? task.opportunity : ''
+        opportunity: typeof task.opportunity === 'string' ? task.opportunity : '',
+        detail: typeof task.detail === 'string' ? task.detail : '',
+        eventType: typeof task.eventType === 'string' ? task.eventType : ''
       };
     })
     .filter(Boolean);
@@ -20094,6 +25653,16 @@ function researchRawCountryAlias(place) {
   return match ? match[2] || '' : '';
 }
 
+function researchHistoricalQueueBoost(person, facts) {
+  for (const { event } of historicalApprovedContext(person.id)) {
+    if (!biographyPossibleLifetimeOverlap(event, person.events)) continue;
+    const impacts = [event.category, ...event.impactTypes].join(' ');
+    if ((!facts.military && researchMilitaryApplies(facts) && /military|war/i.test(impacts))
+        || (!facts.immigration && researchImmigrationApplies(facts) && /migration/i.test(impacts))) return 5;
+  }
+  return 0;
+}
+
 // The whole-tree analysis the Research Centre draws from. Everything that needs
 // every person is computed here once and reused until the tree changes:
 //   scores      Map personId -> { research, queue, band, facts }
@@ -20108,6 +25677,15 @@ function researchAnalysis() {
   const scores = new Map();
   const counts = new Map(researchOpportunityTypes.map((type) => [type.id, 0]));
   const records = researchRecordsMap();
+  const historicalPeople = new Set();
+  if (typeof historicalLinksRead === 'function') {
+    const trees = historicalLinksRead().trees;
+    const key = researchJournalTreeKey();
+    const links = Object.prototype.hasOwnProperty.call(trees, key) ? trees[key] : {};
+    for (const [id, personLinks] of Object.entries(links)) {
+      if (personLinks.some((link) => link.status === 'approved')) historicalPeople.add(id);
+    }
+  }
   let scoreTotal = 0;
   let queueTotal = 0;
   let noSources = 0;
@@ -20130,6 +25708,7 @@ function researchAnalysis() {
     const recentActivity = record && record.updatedDate
       ? (Date.now() - Date.parse(record.updatedDate)) < 30 * 86400000
       : false;
+    const historicalBoost = historicalPeople.has(person.id) ? researchHistoricalQueueBoost(person, facts) : 0;
     const queue = researchQueueScoreFor(facts, {
       config,
       researchScore: score,
@@ -20138,9 +25717,9 @@ function researchAnalysis() {
       openTasks,
       priority: record?.priority || '',
       recentActivity,
-      status: record?.status || 'none'
+      status: record?.status || 'none', historicalBoost
     });
-    scores.set(person.id, { research: score, queue, band: researchScoreBand(score), facts, record, living });
+    scores.set(person.id, { research: score, queue, historicalBoost, band: researchScoreBand(score), facts, record, living });
     scoreTotal += score;
     queueTotal += queue;
     if (living) livingCount += 1;
@@ -20422,12 +26001,13 @@ function researchAddTask(personId, label, opportunity = '') {
     || (key && researchTaskKey(task.label) === key && !task.done));
   if (duplicate) return false;
   const type = opportunity ? researchOpportunityTypes.find((entry) => entry.id === opportunity) : null;
+  const conflicts = opportunity === 'conflicting-facts' ? conflictsFor(personId) : [];
   record.researchTasks.push({
     id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     label: text, done: false, createdDate: new Date().toISOString(), doneDate: '',
     opportunity: opportunity || '',
-    detail: type?.task || '',
-    eventType: type?.sourceEvent || ''
+    detail: conflicts.length ? conflicts.map(researchConflictDescription).join('\n') : type?.task || '',
+    eventType: conflicts[0]?.values[0]?.events[0]?.type || type?.sourceEvent || ''
   });
   researchLog(record, `Added task: ${text}.`);
   if (typeof activityResearch === 'function') activityResearch('task-added', personId, text);
@@ -20530,13 +26110,55 @@ function researchTaskCard(task, personId, facts) {
     const meta = document.createElement('p');
     meta.className = 'research-task-meta';
     meta.textContent = `Gap: ${researchOpportunityLabel(task.opportunity)}`;
-    if (task.detail) meta.textContent += ` — ${task.detail}`;
+    if (task.detail && task.opportunity !== 'conflicting-facts') meta.textContent += ` — ${task.detail}`;
     item.append(meta);
   }
 
   // Suggested sources and pre-filled links for this task's record type.
   const eventType = researchTaskEventType(task);
-  const sources = researchSourcesForTask(task, eventType);
+  const conflicts = task.opportunity === 'conflicting-facts' ? conflictsFor(personId, { includeClosed: true }) : [];
+  if (task.opportunity === 'conflicting-facts') {
+    const conflictDetails = document.createElement('div');
+    conflictDetails.className = 'research-task-conflicts';
+    for (const conflict of conflicts) {
+      const description = document.createElement('p');
+      description.textContent = researchConflictDescription(conflict);
+      conflictDetails.append(description);
+      const event = conflict.values[0]?.events[0];
+      if (event) conflictDetails.append(researchButton('Open Relevant Event', {
+        className: 'button button-secondary research-task-open-event',
+        title: `Open ${conflict.label}`,
+        data: {
+          researchOpenEvent: task.id, personId, eventType: event.type,
+          eventOrdinal: Number.isInteger(event.ordinal) ? String(event.ordinal) : '',
+          familyId: event.familyId || ''
+        }
+      }));
+    }
+    if (!conflicts.length) {
+      const description = document.createElement('p');
+      description.textContent = task.detail || 'No current conflicting values were found. Review the person record and previous research notes.';
+      conflictDetails.append(description);
+    }
+    item.append(conflictDetails);
+  }
+  const guidance = researchTaskGuidance(task, personId, eventType);
+  const guidanceBlock = document.createElement('div');
+  guidanceBlock.className = 'research-task-guidance';
+  for (const row of guidance) {
+    const reason = document.createElement('p');
+    reason.textContent = `${row.title} — ${row.reason}`;
+    const records = document.createElement('p');
+    records.textContent = `Suggested record types: ${row.recordTypes.join(', ')}`;
+    guidanceBlock.append(reason, records);
+  }
+  if (!guidance.length) {
+    const context = document.createElement('p');
+    context.textContent = `${state.people.get(personId)?.name || personId}: ${task.detail || task.label}. Review existing events, citations and journal entries before searching; record the coverage and outcome in the Research Journal.`;
+    guidanceBlock.append(context);
+  }
+  item.append(guidanceBlock);
+  const sources = researchSourcesForTask(task, eventType, personId);
   if (sources.length) {
     const sourceBlock = document.createElement('div');
     sourceBlock.className = 'research-task-sources';
@@ -20560,7 +26182,7 @@ function researchTaskCard(task, personId, facts) {
   const actions = document.createElement('div');
   actions.className = 'research-task-actions';
   // The button label is part of the specification, so it keeps its title case.
-  if (eventType) {
+  if (eventType && !conflicts.length) {
     actions.append(researchButton('Open Relevant Event', {
       className: 'button button-secondary research-task-open-event',
       title: researchTaskEventTitle(task, eventType),
@@ -20574,6 +26196,31 @@ function researchTaskCard(task, personId, facts) {
   }));
   item.append(actions);
   return item;
+}
+
+function researchConflictDescription(conflict) {
+  return `${conflict.label}: ${conflict.values.map((value) => value.value).join(' vs ')}`;
+}
+
+function researchTaskGuidance(task, personId, eventType) {
+  const rows = recommendationsFor(personId);
+  const type = analyticsFactTypes[eventType]
+    || lifeEventTypes.find((entry) => entry.key === eventType || entry.tag === eventType)?.key || eventType;
+  const suffixes = {
+    immigration: ['migration', 'naturalisation', 'journey-records'],
+    emigration: ['migration', 'naturalisation', 'journey-records'],
+    naturalisation: ['migration', 'naturalisation', 'journey-records'],
+    travel: ['migration', 'journey-records'], occupation: ['occupation-records'],
+    military: ['military'], census: ['timeline-records'],
+    residence: ['timeline-records', 'migration']
+  };
+  const wanted = task.opportunity === 'timeline-gaps' ? ['timeline-records']
+    : task.opportunity === 'missing-sources' || task.opportunity === 'conflicting-facts' ? ['sources', 'event-citations', 'hypothesis-evidence']
+      : suffixes[type] || [];
+  const matching = rows.filter((row) => wanted.includes(row.id.slice(personId.length + 1)));
+  if (matching.length) return matching;
+  return rows.filter((row) => ['sources', 'event-citations', 'journal-review', 'hypothesis-evidence']
+    .includes(row.id.slice(personId.length + 1)));
 }
 
 // The human name of an opportunity id.
@@ -20628,8 +26275,8 @@ function researchTaskEventTitle(task, eventType) {
 
 // The sources worth trying for one task, by record type and the person's country.
 // Falls back to the general recommendation list when the task names no event.
-function researchSourcesForTask(task, eventType) {
-  const person = state.people.get(researchWorkspaceId);
+function researchSourcesForTask(task, eventType, personId = researchWorkspaceId) {
+  const person = state.people.get(personId);
   if (!person) return [];
   const facts = researchFactsFor(person, kinshipGraph());
   const country = researchCountryForFacts(facts);
@@ -20637,7 +26284,7 @@ function researchSourcesForTask(task, eventType) {
   // "all" is a wildcard in the source catalogue, so asking for it would return
   // the general list for tasks that do name a record type. Pass the event only
   // when there is one; otherwise undefined keeps the mixed recommendation.
-  return researchRecommendSources(person, facts, { sources, country, eventType: eventType || undefined, limit: 4 });
+  return researchRecommendSources(person, facts, { sources, country, eventType: analyticsFactTypes[eventType] || eventType || undefined, limit: 4 });
 }
 
 // ---------- Rendering helpers ----------
@@ -20828,7 +26475,7 @@ function researchPersonCard(person, { showActions = true } = {}) {
 // Paged list: the drill-down shows one page of people, never the whole tree.
 const researchPageSize = 40;
 
-function researchPagedList(container, people, { emptyTitle, emptyNote, shown } = {}) {
+function researchPagedList(container, people, { emptyTitle, emptyNote, shown, decorateCard } = {}) {
   if (!people.length) {
     container.append(researchEmptyState(emptyTitle || 'Nobody found', emptyNote || 'No people match this category in the open tree.'));
     return;
@@ -20837,7 +26484,11 @@ function researchPagedList(container, people, { emptyTitle, emptyNote, shown } =
   const visible = people.slice(0, limit);
   const grid = document.createElement('div');
   grid.className = 'research-person-grid';
-  for (const person of visible) grid.append(researchPersonCard(person));
+  for (const person of visible) {
+    const card = researchPersonCard(person);
+    if (decorateCard) decorateCard(card, person);
+    grid.append(card);
+  }
   container.append(grid);
   if (people.length > visible.length) {
     const more = document.createElement('div');
@@ -20857,13 +26508,12 @@ function researchPagedList(container, people, { emptyTitle, emptyNote, shown } =
 
 // ---------- Dashboard ----------
 
-function renderResearchDashboard(container) {
+function renderResearchOpportunityCards(container) {
   const analysis = researchAnalysis();
-  const stats = analysis.statistics;
   const heading = researchSection('Research Opportunities', 'Counts only: open a category to see the people it affects.');
   const opportunityGrid = document.createElement('div');
   opportunityGrid.className = 'research-opportunity-grid';
-  const shownOpportunities = researchOpportunityTypes.filter((type) => (analysis.counts.get(type.id) || 0) > 0);
+  const shownOpportunities = researchOpportunityTypes.filter((type) => type.group === 'Intelligence' || (analysis.counts.get(type.id) || 0) > 0);
   if (!shownOpportunities.length) {
     opportunityGrid.append(researchEmptyState('No gaps found', 'Every person in this tree has the recorded facts the Research Centre looks for.', 'saved'));
   }
@@ -20885,9 +26535,12 @@ function renderResearchDashboard(container) {
   }
   heading.append(opportunityGrid);
   container.append(heading);
+}
 
-  // Research intelligence: conflicts, timeline gaps and recommendations, all from
-  // the shared analytics cache so this panel costs the same pass as any other.
+function renderResearchDashboard(container) {
+  const analysis = researchAnalysis();
+  const stats = analysis.statistics;
+  // Only developer diagnostics are shown here; findings live in Opportunities.
   container.append(researchIntelligencePanels());
 
   // Recent journal entries: work already done, newest first.
@@ -20996,6 +26649,8 @@ function renderResearchDashboard(container) {
     const meta = document.createElement('span');
     meta.className = 'research-next-meta';
     meta.textContent = `${researchPriorityRecommendation(entry.queue, researchConfig.urgentThreshold)} · Queue ${entry.queue} · Research ${entry.research}%`;
+    const boost = analysis.scores.get(entry.personId)?.historicalBoost || 0;
+    if (boost) meta.textContent += ` · Historical research lead +${boost}`;
     body.append(name, meta);
     const ring = researchScoreRing(entry.research, { size: 40 });
     item.append(rank, body, ring);
@@ -21042,8 +26697,6 @@ function researchStatisticsSection(analysis) {
 // ---------- Opportunities (drill-down) ----------
 
 function renderResearchOpportunities(container) {
-  container.append(researchIntelligencePanels());
-  const analysis = researchAnalysis();
   if (researchDrill.typeId) {
     const type = researchOpportunityTypes.find((entry) => entry.id === researchDrill.typeId);
     if (type) {
@@ -21052,7 +26705,13 @@ function renderResearchOpportunities(container) {
         className: 'button button-secondary research-back-inline',
         data: { researchDrillBack: 'true' }
       });
+      back.prepend(createButtonIcon('backCircle'));
       section.querySelector('.research-section-heading').append(back);
+      if (type.id === 'conflicting-facts' || type.id === 'timeline-gaps') {
+        section.append(researchIntelligencePanels(type.id === 'conflicting-facts' ? 'conflicts' : 'gaps'));
+        container.append(section);
+        return;
+      }
       const people = researchOpportunityPeople(type.id);
       researchPagedList(section, people, {
         shown: researchDrill.shown,
@@ -21064,38 +26723,7 @@ function renderResearchOpportunities(container) {
     }
     researchDrill = { typeId: '', shown: 0 };
   }
-  const section = researchSection('Research Opportunities', 'Click a category to see the people it affects.');
-  const groups = new Map();
-  for (const type of researchOpportunityTypes) {
-    if (!groups.has(type.group)) groups.set(type.group, []);
-    groups.get(type.group).push(type);
-  }
-  for (const [group, types] of groups) {
-    const groupBox = document.createElement('div');
-    groupBox.className = 'research-opportunity-group';
-    const h = document.createElement('h3');
-    h.textContent = group;
-    groupBox.append(h);
-    const list = document.createElement('div');
-    list.className = 'research-opportunity-list';
-    for (const type of types) {
-      const count = analysis.counts.get(type.id) || 0;
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'research-opportunity-row';
-      row.dataset.researchDrill = type.id;
-      row.disabled = count === 0;
-      const label = document.createElement('span');
-      label.textContent = type.label;
-      const value = document.createElement('strong');
-      value.textContent = count.toLocaleString();
-      row.append(label, value);
-      list.append(row);
-    }
-    groupBox.append(list);
-    section.append(groupBox);
-  }
-  container.append(section);
+  renderResearchOpportunityCards(container);
 }
 
 // ---------- Backlog ----------
@@ -21552,7 +27180,7 @@ function renderResearchWorkspace(container) {
   const sources = researchSection('Suggested Sources', 'Recommended from the source library for this person’s country and missing records.');
   const recommended = researchSourcesForPerson(person.id);
   if (!recommended.length) {
-    sources.append(researchEmptyState('No recommendation', 'Open the Sources tab and add a source for this country, or check the library is loaded.', 'book'));
+    sources.append(researchEmptyState('No recommendation', 'Open Settings > Administration > Research Sources and add a source for this country, or check the library is loaded.', 'book'));
   } else {
     const list = document.createElement('ul');
     list.className = 'research-source-list';
@@ -21729,10 +27357,13 @@ function renderResearchPreview(container) {
   renderResearchWorkspace(container);
 }
 
-// ---------- Sources tab ----------
+// ---------- Source settings (shown in Administration) ----------
 
 function renderResearchSources(container) {
-  const section = researchSection('Research Sources', 'A data-driven library: add, disable or re-prioritise a source without changing the application.');
+  const section = document.createElement('section');
+  section.className = 'administration-panel';
+  section.dataset.administrationSortGroup = 'research-sources';
+  section.append(administrationPanelHeading('Research Sources', 'A data-driven library: add, disable or re-prioritise a source without changing the application.'));
   const sources = researchSources();
   if (!sources.length) {
     section.append(researchEmptyState('No sources loaded', 'The source catalogue (data/research-sources.js) could not be read, so no recommendations can be made.'));
@@ -21746,6 +27377,27 @@ function renderResearchSources(container) {
   section.append(summary);
   const table = document.createElement('div');
   table.className = 'research-source-table';
+  const rendered = [];
+  const sortRows = () => {
+    const values = {
+      name: (item) => item.source.name, access: (item) => item.source.access,
+      description: (item) => item.source.description || '',
+      countries: (item) => (item.source.countries || []).join(', ') || 'Global',
+      eventTypes: (item) => (item.source.eventTypes || []).join(', '),
+      priority: (item) => item.source.priority, enabled: (item) => Number(!item.source.disabled)
+    };
+    for (const item of administrationSorted('research-sources', rendered, values)) table.append(item.row);
+  };
+  const sortBar = document.createElement('div');
+  sortBar.className = 'administration-sort-bar';
+  const sortLabel = document.createElement('span');
+  sortLabel.textContent = 'Sort by:';
+  sortBar.append(sortLabel);
+  for (const [key, label] of [['name', 'Name'], ['access', 'Access'], ['description', 'Description'], ['countries', 'Countries'],
+    ['eventTypes', 'Event types'], ['priority', 'Priority'], ['enabled', 'Enabled']]) {
+    sortBar.append(administrationSortButton('research-sources', key, label, sortRows));
+  }
+  section.append(sortBar);
   for (const source of sources) {
     const row = document.createElement('article');
     row.className = `research-source-row${source.disabled ? ' is-disabled' : ''}`;
@@ -21784,7 +27436,7 @@ function renderResearchSources(container) {
     const actions = document.createElement('div');
     actions.className = 'research-source-actions';
     actions.append(researchButton(source.disabled ? 'Enable' : 'Disable', {
-      className: 'button button-secondary research-card-action',
+      className: 'button button-secondary administration-small research-card-action',
       data: { researchSourceToggle: source.id }
     }));
     const priority = document.createElement('input');
@@ -21798,18 +27450,23 @@ function renderResearchSources(container) {
     actions.append(priority);
     if (source.custom) {
       actions.append(researchButton('Remove', {
-        className: 'button button-secondary research-card-action',
+        className: 'button button-secondary administration-small administration-danger research-card-action',
         data: { researchSourceRemove: source.id }
       }));
     }
     row.append(actions);
     table.append(row);
+    rendered.push({ source, row });
   }
+  sortRows();
   section.append(table);
 
   const addForm = document.createElement('form');
-  addForm.className = 'research-source-add';
+  addForm.className = 'research-source-add administration-rule-form';
   addForm.addEventListener('submit', (event) => event.preventDefault());
+  const formHeading = document.createElement('h3');
+  formHeading.textContent = 'Add a source';
+  addForm.append(formHeading);
   const fields = [
     ['id', 'Source ID', 'text', 'my-archive'],
     ['name', 'Name', 'text', 'My local archive'],
@@ -21821,7 +27478,7 @@ function renderResearchSources(container) {
   ];
   for (const [key, label, type, placeholder] of fields) {
     const field = document.createElement('label');
-    field.className = 'research-source-field';
+    field.className = 'research-source-field administration-field';
     field.append(document.createTextNode(label));
     const input = document.createElement('input');
     input.type = type;
@@ -21831,9 +27488,17 @@ function renderResearchSources(container) {
     field.append(input);
     addForm.append(field);
   }
-  addForm.append(researchButton('Add source', { className: 'button button-primary', data: { researchSourceAdd: 'true' } }));
+  const actions = document.createElement('div');
+  actions.className = 'administration-form-actions';
+  actions.append(researchButton('Add source', { className: 'button button-primary', data: { researchSourceAdd: 'true' } }));
+  addForm.append(actions);
   section.append(addForm);
   container.append(section);
+}
+
+function refreshResearchSourceSettings() {
+  if (administrationModeIsOn()) renderAdministration();
+  if (researchMode) renderResearchCentre();
 }
 
 function researchAddSourceFromForm(form) {
@@ -21847,7 +27512,7 @@ function researchAddSourceFromForm(form) {
     countries: String(data.get('countries') || '').split(',').map((entry) => entry.trim()).filter(Boolean),
     eventTypes: String(data.get('eventTypes') || '').split(',').map((entry) => entry.trim()).filter(Boolean),
     priority: Number(data.get('priority')) || 50,
-    description: 'Added from the Research Centre.'
+    description: 'Added from Administration.'
   });
   if (!source) { showToast('A source needs an ID and a name.'); return false; }
   if (researchCustomSources.some((entry) => entry.id === source.id)) {
@@ -21856,7 +27521,7 @@ function researchAddSourceFromForm(form) {
   }
   researchCustomSources.push(source);
   saveResearchCentre();
-  renderResearchCentre();
+  refreshResearchSourceSettings();
   showToast(`${source.name} added to the source library.`);
   return true;
 }
@@ -21864,7 +27529,7 @@ function researchAddSourceFromForm(form) {
 // "Open Relevant Event": goes to the tree with the person selected and opens the
 // editor for the event the task is about. A profile-image task opens the media
 // section of that person instead, since there is no event to edit.
-function researchOpenEvent(personId, eventType) {
+function researchOpenEvent(personId, eventType, { ordinal = null, familyId = '' } = {}) {
   const id = researchCleanId(personId);
   const person = state.people.get(id);
   if (!person) return false;
@@ -21872,7 +27537,10 @@ function researchOpenEvent(personId, eventType) {
   if (researchMode) setResearchCentreMode(false);
   setFocus(id, false);
   const config = lifeEventTypes.find((entry) => entry.key === eventType || entry.tag === eventType) || null;
-  const match = eventType === 'profile-image' ? null : person.events.find((entry) => entry.type === eventType || (config && entry.type === config.tag));
+  const match = familyId ? marriageEventsFor(person).find((event) => event.familyId === familyId && event.type === eventType)
+    : eventType === 'profile-image' ? null
+      : person.events.find((entry) => (ordinal === null || entry.ordinal === ordinal)
+        && (entry.type === eventType || (config && entry.type === config.tag)));
   if (match) {
     openLifeEventEditor(person, match);
     return true;
@@ -21895,7 +27563,6 @@ const researchTabs = [
   { id: 'backlog', label: 'Backlog' },
   { id: 'board', label: 'Research Board' },
   { id: 'brick-walls', label: 'Brick Walls' },
-  { id: 'sources', label: 'Sources' },
   { id: 'workspace', label: 'Workspace' },
   { id: 'preview', label: 'Person' },
   { id: 'completed', label: 'Completed' },
@@ -22029,27 +27696,25 @@ function notableEventThumbnail(row) {
   return thumb;
 }
 
-// The research-intelligence panels: conflicting facts, timeline gaps and
-// recommendations, each with a count and a drill-down list of the people affected.
-// All three read the shared analytics cache; nothing is recomputed per panel.
-let researchIntelligenceDrill = '';
-let researchIntelligenceShown = 50;
+// Intelligence drill-downs use the same paged person cards as other categories.
 let researchIntelligenceClosed = false;
 
-function researchIntelligencePanels() {
+function researchIntelligencePanels(category = '') {
   const fragment = document.createDocumentFragment();
   if (typeof researchIntelligenceSummary !== 'function') return fragment;
 
   const groups = [
-    { key: 'conflicts', title: 'Conflicting Facts', note: 'Potentially contradictory values; review the source evidence before drawing conclusions.', rows: () => researchIntelligenceRows('conflicts', { includeClosed: researchIntelligenceDrill === 'conflicts' && researchIntelligenceClosed }) },
-    { key: 'gaps', title: 'Timeline Gaps', note: `More than ${researchGapThreshold()} years between recorded life events. Approximate date ranges are respected.`, rows: () => researchIntelligenceRows('gaps') },
-    { key: 'recommendations', title: 'Research Recommendations', note: 'Suggestions from recorded events, gaps, citations, journals and open hypotheses. No searches run automatically.', rows: () => researchIntelligenceRows('recommendations') }
+    { key: 'conflicts', title: 'Conflicting Facts', note: 'Potentially contradictory values; review the source evidence before drawing conclusions. Occupations are excluded.', rows: () => researchIntelligenceRows('conflicts', { includeClosed: researchIntelligenceClosed }) },
+    { key: 'gaps', title: 'Timeline Gaps', note: `At least ${researchGapThreshold()} years between recorded life events. Approximate date ranges are respected.`, rows: () => researchIntelligenceRows('gaps') }
   ];
 
   for (const group of groups) {
-    if (researchIntelligenceDrill && researchIntelligenceDrill !== group.key) continue;
+    if (category !== group.key) continue;
     const rows = group.rows();
-    const section = researchSection(`${group.title}${rows.length ? ` (${rows.length.toLocaleString()})` : ''}`, group.note);
+    const section = document.createElement('div');
+    const note = document.createElement('p');
+    note.textContent = group.note;
+    section.append(note);
     section.dataset.intelligenceCategory = group.key;
     if (group.key === 'gaps') {
       const label = document.createElement('label');
@@ -22064,98 +27729,51 @@ function researchIntelligencePanels() {
       });
       label.append(input); section.append(label);
     }
-    const action = (label, handler) => {
-      const button = document.createElement('button');
-      button.type = 'button'; button.className = 'button button-secondary';
-      button.textContent = label; button.addEventListener('click', handler);
-      return button;
-    };
-    if (researchIntelligenceDrill) {
-      section.append(action('All intelligence opportunities', () => { researchIntelligenceDrill = ''; renderResearchCentre(); }));
-      if (group.key === 'conflicts') {
-        const label = document.createElement('label');
-        const toggle = document.createElement('input');
-        toggle.type = 'checkbox'; toggle.checked = researchIntelligenceClosed;
-        toggle.addEventListener('change', () => { researchIntelligenceClosed = toggle.checked; renderResearchCentre(); });
-        label.append(toggle, document.createTextNode(' Include resolved and ignored conflicts'));
-        section.append(label);
-      }
+    if (group.key === 'conflicts') {
+      const label = document.createElement('label');
+      const toggle = document.createElement('input');
+      toggle.type = 'checkbox'; toggle.checked = researchIntelligenceClosed;
+      toggle.addEventListener('change', () => { researchIntelligenceClosed = toggle.checked; renderResearchCentre(); });
+      label.append(toggle, document.createTextNode(' Include resolved and ignored conflicts'));
+      section.append(label);
     }
     if (!rows.length) {
       section.append(researchEmptyState('Nothing to review', 'No ' + group.title.toLocaleLowerCase() + ' found in this tree.'));
-      if (!researchIntelligenceDrill && group.key === 'conflicts') section.append(action('Review Conflicting Facts', () => {
-        researchIntelligenceDrill = 'conflicts'; researchIntelligenceShown = 50; renderResearchCentre();
-      }));
       fragment.append(section);
       continue;
     }
-    const list = document.createElement('ul');
-    list.className = 'research-intel-list';
-    for (const row of rows.slice(0, researchIntelligenceDrill ? researchIntelligenceShown : 25)) {
-      const item = document.createElement('li');
-      item.className = 'research-intel-item';
-      const who = document.createElement('button');
-      who.type = 'button';
-      who.className = 'research-notable-person';
-      who.textContent = row.personName || row.personId;
-      who.addEventListener('click', () => setFocus(row.personId, false));
-      const detail = document.createElement('span');
-      detail.className = 'research-intel-detail';
-      if (group.key === 'conflicts') detail.textContent = `${row.label}: ${row.values.map((v) => v.value).join(' vs ')}`;
-      else if (group.key === 'gaps') detail.textContent = `${row.years} year gap: ${row.from.year} → ${row.to.year} · try ${row.suggestions.slice(0, 3).join(', ')}`;
-      else detail.textContent = `${row.title} — ${row.reason}`;
-      item.append(who, detail);
-      if (researchIntelligenceDrill && group.key === 'gaps') {
-        const context = document.createElement('p');
-        context.textContent = `Start event: ${row.from.label} (${row.from.year}) ${row.from.place || ''} · End event: ${row.to.label} (${row.to.year}) ${row.to.place || ''} · Suggested missing records: ${row.suggestions.join(', ')}`;
-        item.append(context);
-      }
-      if (researchIntelligenceDrill && group.key === 'recommendations') {
-        const records = document.createElement('p');
-        records.textContent = `Suggested record types: ${row.recordTypes.join(', ')}`;
-        const sources = document.createElement('p');
-        sources.append(document.createTextNode('Suggested sources: '));
-        if (!row.suggestedSources.length) sources.append(document.createTextNode('Use existing notes and citations, or consult the source library.'));
-        for (const [index, source] of row.suggestedSources.entries()) {
-          if (index) sources.append(document.createTextNode(', '));
-          const link = document.createElement('a');
-          link.textContent = source.name;
-          if (/^https?:\/\//i.test(source.url)) {
-            link.href = source.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
-          }
-          sources.append(link);
-        }
-        item.append(records, sources);
-      }
-      if (researchIntelligenceDrill && group.key === 'conflicts') {
-        for (const value of row.values) {
-          const evidence = document.createElement('p');
-          evidence.textContent = `${value.value} · Sources: ${value.sources.length ? value.sources.map((id) => `${id}: ${state.sources.get(id)?.title || 'Untitled source'}`).join('; ') : 'No cited sources'} · Events: ${value.events.map((event) => `${event.type} ${event.date || 'Undated'} ${event.place || ''}${event.familyId ? ` [${event.familyId}]` : ''}`).join('; ')}`;
-          item.append(evidence);
-        }
-        const status = document.createElement('select');
-        status.setAttribute('aria-label', `Conflict status for ${row.personName}: ${row.label}`);
-        for (const value of conflictStatuses) status.append(new Option(value[0].toUpperCase() + value.slice(1), value));
-        status.value = row.status;
-        status.addEventListener('change', () => {
-          if (!conflictStatusSet(row.id, status.value)) { status.value = row.status; return; }
-          renderDetails();
-          renderResearchCentre();
-        });
-        item.append(status);
-      }
-      list.append(item);
+    const byPerson = new Map();
+    for (const row of rows) {
+      if (!state.people.has(row.personId)) continue;
+      if (!byPerson.has(row.personId)) byPerson.set(row.personId, []);
+      byPerson.get(row.personId).push(row);
     }
-    section.append(list);
-    if (!researchIntelligenceDrill) section.append(action(`Review ${group.title}`, () => {
-      researchIntelligenceDrill = group.key; researchIntelligenceShown = 50; renderResearchCentre();
-    }));
-    else if (rows.length > researchIntelligenceShown) section.append(action('Show 50 more findings', () => {
-      researchIntelligenceShown += 50; renderResearchCentre();
-    }));
+    researchPagedList(section, [...byPerson.keys()].map((id) => state.people.get(id)), {
+      shown: researchDrill.shown,
+      decorateCard: (card, person) => {
+        const findings = document.createElement('ul');
+        findings.className = 'research-intel-list';
+        for (const row of byPerson.get(person.id)) {
+          const item = document.createElement('li');
+          item.className = 'research-intel-item';
+          const detail = document.createElement('span');
+          detail.className = 'research-intel-detail';
+          if (group.key === 'conflicts') detail.textContent = researchConflictDescription(row);
+          else detail.textContent = `${row.years} year gap: ${row.from.year} → ${row.to.year} · try ${row.suggestions.slice(0, 3).join(', ')}`;
+          item.append(detail);
+          if (group.key === 'gaps') {
+            const context = document.createElement('p');
+            context.textContent = `Start event: ${row.from.label} (${row.from.year}) ${row.from.place || ''} · End event: ${row.to.label} (${row.to.year}) ${row.to.place || ''} · Suggested missing records: ${row.suggestions.join(', ')}`;
+            item.append(context);
+          }
+          findings.append(item);
+        }
+        card.insertBefore(findings, card.querySelector('.research-person-actions'));
+      }
+    });
     fragment.append(section);
   }
-  if (window.KINSHIP_ANALYTICS_DEBUG === true) {
+  if (!category && window.KINSHIP_ANALYTICS_DEBUG === true) {
     const diagnostics = researchSection('Analytics diagnostics', 'Developer-only cache metrics; enable with window.KINSHIP_ANALYTICS_DEBUG = true.');
     const stats = analyticsStatsSnapshot();
     const metrics = document.createElement('p');
@@ -22385,7 +28003,6 @@ function renderResearchCentre() {
       case 'opportunities': renderResearchOpportunities(container); break;
       case 'backlog': case 'completed': case 'brick-walls': renderResearchBacklog(container); break;
       case 'board': renderResearchBoard(container); break;
-      case 'sources': renderResearchSources(container); break;
       case 'workspace': renderResearchWorkspace(container); break;
       case 'preview': renderResearchPreview(container); break;
       case 'statistics': container.append(researchStatisticsSection(researchAnalysis())); break;
@@ -22417,6 +28034,7 @@ function researchSetTab(tab) {
 // ---------- Page mode ----------
 
 function setResearchCentreMode(on) {
+  if (on && state.timelineMode) setTimelineMode(false);
   const ui = researchElements();
   if (!ui.view) return;
   if (on && !state.people.size) {
@@ -22454,7 +28072,11 @@ function researchCentreModeIsOn() {
 function syncResearchCentreControls() {
   const count = researchRecordsMap().size;
   const option = document.querySelector('#viewSwitch option[value="research"]');
-  if (option) option.textContent = count ? `Research Centre (${count.toLocaleString()})` : 'Research Centre';
+  if (option) {
+    option.textContent = count ? `Research Centre (${count.toLocaleString()})` : 'Research Centre';
+    const label = document.querySelector('#viewPanel [data-view="research"] span');
+    if (label) label.textContent = option.textContent;
+  }
   for (const button of document.querySelectorAll('[data-research-backlog-toggle]')) {
     const personId = button.dataset.researchBacklogToggle;
     const on = researchIsInBacklog(personId);
@@ -22651,7 +28273,10 @@ document.addEventListener('click', (event) => {
   const openEvent = target.closest?.('[data-research-open-event]');
   if (openEvent) {
     event.preventDefault();
-    researchOpenEvent(openEvent.dataset.personId, openEvent.dataset.eventType);
+    researchOpenEvent(openEvent.dataset.personId, openEvent.dataset.eventType, {
+      ordinal: openEvent.dataset.eventOrdinal ? Number(openEvent.dataset.eventOrdinal) : null,
+      familyId: openEvent.dataset.familyId || ''
+    });
     return;
   }
   const sourceToggle = target.closest?.('[data-research-source-toggle]');
@@ -22661,7 +28286,7 @@ document.addEventListener('click', (event) => {
     if (researchDisabledSources.has(id)) researchDisabledSources.delete(id);
     else researchDisabledSources.add(id);
     saveResearchCentre();
-    renderResearchCentre();
+    refreshResearchSourceSettings();
     return;
   }
   const sourceRemove = target.closest?.('[data-research-source-remove]');
@@ -22670,7 +28295,7 @@ document.addEventListener('click', (event) => {
     const id = String(sourceRemove.dataset.researchSourceRemove).toLowerCase();
     researchCustomSources = researchCustomSources.filter((source) => source.id !== id);
     saveResearchCentre();
-    renderResearchCentre();
+    refreshResearchSourceSettings();
     return;
   }
   const sourceAdd = target.closest?.('[data-research-source-add]');
@@ -22727,7 +28352,7 @@ document.addEventListener('change', (event) => {
     if (Number.isFinite(value)) {
       researchPriorityOverrides.set(id, researchClamp(value, 0, 100));
       saveResearchCentre();
-      renderResearchCentre();
+      refreshResearchSourceSettings();
     }
   }
 });
@@ -23426,12 +29051,11 @@ function mediaClassificationRequestUndo() {
 // ---------------------------------------------------------------------------
 // Settings > Administration gathers the configuration tools that are not about
 // the tree's data: the keyword rules behind media classification, the Historic
-// City Names List, and changing the media folder.
+// City Names List, research source settings, and changing the media folder.
 //
 // It replaces the two Settings menu entries those tools used to have
 // (Historic City Names List and Select Media Folder). The menu entries and their
-// click handlers are gone; each tool still opens exactly the dialog it always
-// did, so nothing about the tools themselves changed.
+// click handlers are gone; the city names manager is embedded in this page.
 //
 // Layout follows Tree Maintenance: the page replaces the contents of the main
 // panel, beside the directory and person record, rather than hiding the shell.
@@ -23441,6 +29065,52 @@ let administrationMode = false;
 let administrationSection = 'keywords';
 // The rule being edited, or null when the form adds a new one.
 let administrationEditingRuleId = '';
+const administrationSortStates = new Map();
+const administrationSortCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+function administrationSorted(key, rows, values) {
+  const sort = administrationSortStates.get(key);
+  if (!sort) return rows.slice();
+  const getValue = values[sort.column];
+  return rows.map((row, index) => ({ row, index, value: getValue(row) }))
+    .sort((a, b) => {
+      const aEmpty = a.value == null || a.value === '';
+      const bEmpty = b.value == null || b.value === '';
+      if (aEmpty !== bEmpty) return aEmpty ? 1 : -1;
+      const order = typeof a.value === 'number' && typeof b.value === 'number'
+        ? a.value - b.value : administrationSortCollator.compare(String(a.value ?? ''), String(b.value ?? ''));
+      return order * sort.direction || a.index - b.index;
+    }).map((item) => item.row);
+}
+
+function administrationSortButton(key, column, label, onSort) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'administration-sort-button';
+  button.dataset.sortColumn = column;
+  button.dataset.sortLabel = label;
+  const update = (item) => {
+    const active = administrationSortStates.get(key);
+    const selected = active?.column === item.dataset.sortColumn;
+    const direction = selected ? active.direction : 0;
+    item.textContent = `${item.dataset.sortLabel} ${direction > 0 ? '↑' : direction < 0 ? '↓' : '↕'}`;
+    item.setAttribute('aria-pressed', String(selected));
+    item.setAttribute('aria-label', `Sort by ${item.dataset.sortLabel} ${direction > 0 ? 'descending' : 'ascending'}`);
+    if (item.parentElement?.tagName === 'TH') {
+      if (selected) item.parentElement.setAttribute('aria-sort', direction > 0 ? 'ascending' : 'descending');
+      else item.parentElement.removeAttribute('aria-sort');
+    }
+  };
+  update(button);
+  button.addEventListener('click', () => {
+    const active = administrationSortStates.get(key);
+    administrationSortStates.set(key, { column, direction: active?.column === column ? -active.direction : 1 });
+    const group = button.closest('[data-administration-sort-group]');
+    if (group) group.querySelectorAll('.administration-sort-button').forEach(update);
+    onSort();
+  });
+  return button;
+}
 
 function administrationElements() {
   return {
@@ -23455,6 +29125,9 @@ function administrationElements() {
 const administrationSections = [
   { id: 'keywords', label: 'Keyword Classification Rules', icon: 'sliders' },
   { id: 'gazetteer', label: 'Historic City Names List', icon: 'map' },
+  { id: 'research-sources', label: 'Research Sources', icon: 'book' },
+  { id: 'historical-events', label: 'Historical Events', icon: 'book' },
+  { id: 'family-events', label: 'Family Events', icon: 'tree' },
   { id: 'media-folder', label: 'Change Media Folder', icon: 'folder' }
 ];
 
@@ -23480,23 +29153,35 @@ function renderAdministration() {
   renderAdministrationNav();
   ui.content.replaceChildren();
   if (administrationSection === 'gazetteer') ui.content.append(administrationGazetteerPanel());
+  else if (administrationSection === 'research-sources') renderResearchSources(ui.content);
+  else if (administrationSection === 'historical-events') ui.content.append(historicalEventsPanel());
+  else if (administrationSection === 'family-events') {
+    try { ui.content.append(familyEventsPanel()); }
+    catch (error) { console.error('Family Event administration failed.', error); ui.content.append(familyEventNode('p', 'form-error', error.message)); }
+  }
   else if (administrationSection === 'media-folder') ui.content.append(administrationMediaFolderPanel());
   else ui.content.append(administrationKeywordsPanel());
 }
 
 // ---------- Keyword rules ----------
 
-function administrationKeywordsPanel() {
-  const panel = document.createElement('section');
-  panel.className = 'administration-panel';
+function administrationPanelHeading(title, description, actions = null) {
   const heading = document.createElement('div');
   heading.className = 'administration-panel-head';
   const text = document.createElement('div');
   const h = document.createElement('h2');
-  h.textContent = 'Keyword Classification Rules';
+  h.textContent = title;
   const p = document.createElement('p');
-  p.textContent = 'Each rule maps a keyword or phrase found in a source title or text to a media classification. When several rules match, the highest priority wins.';
+  p.textContent = description;
   text.append(h, p);
+  heading.append(text);
+  if (actions) heading.append(actions);
+  return heading;
+}
+
+function administrationKeywordsPanel() {
+  const panel = document.createElement('section');
+  panel.className = 'administration-panel';
   const actions = document.createElement('div');
   actions.className = 'administration-panel-actions';
   actions.append(
@@ -23504,17 +29189,27 @@ function administrationKeywordsPanel() {
     administrationButton('Import rules', 'import', { administrationImportRules: 'true' }),
     administrationButton('Export rules', 'save', { administrationExportRules: 'true' })
   );
-  heading.append(text, actions);
-  panel.append(heading);
+  panel.append(administrationPanelHeading('Keyword Classification Rules', 'Each rule maps a keyword or phrase found in a source title or text to a media classification. When several rules match, the highest priority wins.', actions));
 
   const rules = mediaClassificationAllRules();
   const table = document.createElement('div');
   table.className = 'administration-rule-table';
+  table.dataset.administrationSortGroup = 'keywords';
   const head = document.createElement('div');
   head.className = 'administration-rule-row administration-rule-head';
-  for (const label of ['Keyword', 'Classification', 'Priority', 'Enabled', 'Description', '']) {
+  const values = {
+    keyword: (rule) => rule.keyword, classification: (rule) => mediaTypeLabelOf(rule.classification),
+    priority: (rule) => rule.priority, enabled: (rule) => Number(rule.enabled !== false),
+    description: (rule) => rule.description || ''
+  };
+  const rendered = [];
+  const sortRows = () => {
+    for (const item of administrationSorted('keywords', rendered, Object.fromEntries(
+      Object.entries(values).map(([key, get]) => [key, (item) => get(item.rule)])))) table.append(item.row);
+  };
+  for (const [key, label] of [['keyword', 'Keyword'], ['classification', 'Classification'], ['priority', 'Priority'], ['enabled', 'Enabled'], ['description', 'Description'], ['', '']]) {
     const cell = document.createElement('span');
-    cell.textContent = label;
+    if (key) cell.append(administrationSortButton('keywords', key, label, sortRows));
     head.append(cell);
   }
   table.append(head);
@@ -23563,7 +29258,9 @@ function administrationKeywordsPanel() {
 
     row.append(keyword, classification, priority, enabled, description, actionsCell);
     table.append(row);
+    rendered.push({ rule, row });
   }
+  sortRows();
   panel.append(table);
 
   const editing = administrationEditingRuleId
@@ -23696,17 +29393,7 @@ async function administrationImportRules(file) {
 // ---------- Historic City Names List ----------
 
 function administrationGazetteerPanel() {
-  const panel = document.createElement('section');
-  panel.className = 'administration-panel';
-  const h = document.createElement('h2');
-  h.textContent = 'Historic City Names List';
-  const p = document.createElement('p');
-  p.textContent = 'Search, add, edit, test-resolve and import or export the historic-to-modern place name translations that every place link in the app uses.';
-  const actions = document.createElement('div');
-  actions.className = 'administration-panel-actions';
-  actions.append(administrationButton('Open the list', 'map', { administrationOpenGazetteer: 'true' }, 'button button-primary'));
-  panel.append(h, p, actions);
-  return panel;
+  return createHistoricalGazetteerPanel();
 }
 
 // ---------- Change Media Folder ----------
@@ -23714,19 +29401,16 @@ function administrationGazetteerPanel() {
 function administrationMediaFolderPanel() {
   const panel = document.createElement('section');
   panel.className = 'administration-panel';
-  const h = document.createElement('h2');
-  h.textContent = 'Change Media Folder';
-  const p = document.createElement('p');
   const folder = state.mediaDirectoryHandle?.name || state.mediaHelper?.folder || '';
-  p.textContent = folder
+  const description = folder
     ? `This tree's media folder is "${folder}". Choosing a different folder re-matches the files the GEDCOM references.`
     : 'No media folder is linked to this tree yet. Choose the folder that holds its photos and documents.';
   const actions = document.createElement('div');
   actions.className = 'administration-panel-actions';
-  const button = administrationButton(folder ? 'Change media folder' : 'Select media folder', 'folder', { administrationChooseMediaFolder: 'true' }, 'button button-primary');
+  const button = administrationButton(folder ? 'Change media folder' : 'Select media folder', 'folder', { administrationChooseMediaFolder: 'true' });
   button.disabled = Boolean(elements?.mediaButton?.disabled) && !folder;
   actions.append(button);
-  panel.append(h, p, actions);
+  panel.append(administrationPanelHeading('Change Media Folder', description, actions));
   return panel;
 }
 
@@ -23735,6 +29419,7 @@ function administrationMediaFolderPanel() {
 // and leaves the directory and person record usable beside it.
 
 function setAdministrationMode(on) {
+  if (on && state.timelineMode) setTimelineMode(false);
   if (on && !state.people.size) {
     showToast('Open a GEDCOM first: administration works on the tree that is open.');
     return;
@@ -23848,11 +29533,6 @@ document.addEventListener('click', (event) => {
     if (input) { input.value = ''; input.click(); }
     return;
   }
-  if (event.target.closest?.('[data-administration-open-gazetteer]')) {
-    event.preventDefault();
-    window.KinshipHistoricalGazetteer?.openDialog?.();
-    return;
-  }
   if (event.target.closest?.('[data-administration-choose-media-folder]')) {
     event.preventDefault();
     // The existing media-folder picker does all the work; it is simply reached
@@ -23898,8 +29578,8 @@ window.KinshipAdministration = {
   // Austro-Hungarian, Russian-empire and British-isles spellings — onto modern
   // coordinates. Data comes from data/historical-gazetteer.js (window.
   // KINSHIP_HISTORICAL_GAZETTEER), curated from the World Historical Gazetteer,
-  // Getty TGN and GeoNames alternate names, and stays editable from the Tools >
-  // Historical Gazetteer screen. Everything runs offline; each lookup is one
+  // Getty TGN and GeoNames alternate names, and stays editable in Administration.
+  // Everything runs offline; each lookup is one
   // map read after the index is built.
 
   const historicalGazetteerData = () => window.KINSHIP_HISTORICAL_GAZETTEER || { places: {}, aliases: {}, regions: {} };
@@ -23923,7 +29603,7 @@ window.KinshipAdministration = {
   let historicalLookupCache = new Map();
   let historicalUserAliases = {};
 
-  // The user's own aliases (added in Tools > Historical Gazetteer) ride in the
+  // The user's own aliases (added in Administration) ride in the
   // selections store so they survive restarts like every other preference.
   function loadUserAliases() {
     try { historicalUserAliases = readSelection('kinship-atlas:historical-aliases') || {}; } catch { historicalUserAliases = {}; }
@@ -24101,31 +29781,34 @@ window.KinshipAdministration = {
     return true;
   }
 
-  // --- Tools > Historical Gazetteer -----------------------------------------
+  // --- Administration > Historic City Names List ----------------------------
   // Search, add, edit, test-resolve and import/export the gazetteer tables.
-  function openHistoricalGazetteerDialog() {
+  function createHistoricalGazetteerPanel() {
+    const panel = document.createElement('section');
+    panel.className = 'administration-panel gazetteer-panel';
     if (!window.KINSHIP_HISTORICAL_GAZETTEER) {
-      showToast('The historical gazetteer data file was not found next to the app.');
-      return;
+      const error = document.createElement('p');
+      error.className = 'form-error';
+      error.setAttribute('role', 'alert');
+      error.textContent = 'The historical gazetteer data file was not found next to the app.';
+      panel.append(error);
+      return panel;
     }
     loadUserAliases();
-    const dialog = document.createElement('dialog');
-    dialog.className = 'app-dialog gazetteer-dialog';
-    dialog.innerHTML = `
-      <header class="gazetteer-header">
+    panel.innerHTML = `
+      <div class="administration-panel-head"><div>
         <h2>Historic City Names List</h2>
-        <button type="button" class="dialog-close" aria-label="Close">&times;</button>
-      </header>
-      <p class="gazetteer-hint">Resolves historic place names (1700-1970) — former Prussian, Austro-Hungarian, Russian and British-isles spellings — onto modern map coordinates. Everything is stored and resolved on this device.</p>
+        <p>Resolves historic place names (1700-1970) — former Prussian, Austro-Hungarian, Russian and British-isles spellings — onto modern map coordinates. Everything is stored and resolved on this device.</p>
+      </div></div>
       <div class="gazetteer-search-row">
         <input type="search" class="gazetteer-search" placeholder="Test resolve a place, e.g. Königsberg, East Prussia" aria-label="Place to resolve">
-        <button type="button" class="dialog-button dialog-button-primary gazetteer-test">Test resolve</button>
+        <button type="button" class="button button-secondary gazetteer-test">Test resolve</button>
       </div>
       <div class="gazetteer-result" hidden></div>
       <div class="gazetteer-tabs" role="tablist">
-        <button type="button" class="dialog-button gazetteer-tab is-current" data-gazetteer-tab="places" role="tab" aria-selected="true">Historic places</button>
-        <button type="button" class="dialog-button gazetteer-tab" data-gazetteer-tab="aliases" role="tab" aria-selected="false">Aliases</button>
-        <button type="button" class="dialog-button gazetteer-tab" data-gazetteer-tab="regions" role="tab" aria-selected="false">Historic regions</button>
+        <button type="button" class="administration-nav-item gazetteer-tab is-current" data-gazetteer-tab="places" role="tab" aria-selected="true">Historic places</button>
+        <button type="button" class="administration-nav-item gazetteer-tab" data-gazetteer-tab="aliases" role="tab" aria-selected="false">Aliases</button>
+        <button type="button" class="administration-nav-item gazetteer-tab" data-gazetteer-tab="regions" role="tab" aria-selected="false">Historic regions</button>
       </div>
       <div class="gazetteer-add-row">
         <input type="text" class="gazetteer-add-name" placeholder="Historic name (e.g. Lyck)" aria-label="Historic name">
@@ -24133,40 +29816,52 @@ window.KinshipAdministration = {
         <input type="number" class="gazetteer-add-lat" step="any" placeholder="Latitude" aria-label="Latitude">
         <input type="number" class="gazetteer-add-lon" step="any" placeholder="Longitude" aria-label="Longitude">
         <input type="text" class="gazetteer-add-region" placeholder="Region" aria-label="Historical region">
-        <button type="button" class="dialog-button dialog-button-primary gazetteer-add">Add</button>
+        <button type="button" class="button button-secondary gazetteer-add">Add</button>
       </div>
       <p class="gazetteer-add-hint">Two names filled: adds an alias from the first to the second. Name plus coordinates: adds a historic place.</p>
       <div class="gazetteer-list" role="tabpanel"></div>
-      <div class="dialog-actions">
-        <button type="button" class="dialog-button gazetteer-export">Export JSON</button>
-        <label class="dialog-button gazetteer-import-label" for="gazetteerImportInput">Import JSON
-          <input id="gazetteerImportInput" type="file" accept=".json,application/json" hidden>
+      <div class="administration-panel-actions">
+        <button type="button" class="button button-secondary gazetteer-export">Export JSON</button>
+        <label class="button button-secondary gazetteer-import-label" for="gazetteerImportInput">Import JSON
+          <input id="gazetteerImportInput" type="file" accept=".json,application/json" aria-label="Import city names JSON">
         </label>
-        <button type="button" class="dialog-button dialog-button-quiet gazetteer-reload">Reload from data file</button>
+        <button type="button" class="button button-secondary gazetteer-reload">Reload from data file</button>
       </div>
       <p id="gazetteerError" class="form-error" role="alert" hidden></p>
     `;
     const showError = (message) => {
-      const box = dialog.querySelector('#gazetteerError');
+      const box = panel.querySelector('#gazetteerError');
       box.textContent = message;
       box.hidden = false;
     };
-    const clearError = () => { dialog.querySelector('#gazetteerError').hidden = true; };
-    const close = () => { dialog.close(); dialog.remove(); };
-    dialog.querySelector('.dialog-close').addEventListener('click', close);
-    dialog.addEventListener('click', (event) => { if (event.target === dialog) close(); });
-
+    const clearError = () => { panel.querySelector('#gazetteerError').hidden = true; };
     let currentTab = 'places';
-    const list = dialog.querySelector('.gazetteer-list');
-    const searchInput = dialog.querySelector('.gazetteer-search');
-    const resultBox = dialog.querySelector('.gazetteer-result');
+    const list = panel.querySelector('.gazetteer-list');
+    list.dataset.administrationSortGroup = 'gazetteer';
+    const searchInput = panel.querySelector('.gazetteer-search');
+    const resultBox = panel.querySelector('.gazetteer-result');
 
     const renderList = () => {
       const tables = historicalGazetteerTables();
       const filter = searchInput.value.trim().toLocaleLowerCase();
-      const entries = Object.entries(tables[currentTab] || {})
-        .filter(([name]) => !filter || name.toLocaleLowerCase().includes(filter) || JSON.stringify(tables[currentTab][name]).toLocaleLowerCase().includes(filter));
+      const detailFor = (entry) => currentTab === 'aliases'
+        ? `→ ${typeof entry === 'string' ? entry : JSON.stringify(entry)}`
+        : `${entry.modernName || entry.historicalRegion || ''} · ${entry.latitude}, ${entry.longitude}${entry.country ? ` · ${entry.country}` : ''}`;
+      const sortKey = `gazetteer-${currentTab}`;
+      const entries = administrationSorted(sortKey, Object.entries(tables[currentTab] || {})
+        .filter(([name]) => !filter || name.toLocaleLowerCase().includes(filter) || JSON.stringify(tables[currentTab][name]).toLocaleLowerCase().includes(filter)),
+      { name: (entry) => entry[0], detail: (entry) => detailFor(entry[1]) });
       list.replaceChildren();
+      const header = document.createElement('div');
+      header.className = 'gazetteer-sort-head';
+      const nameHeader = document.createElement('span');
+      nameHeader.className = 'gazetteer-row-name';
+      nameHeader.append(administrationSortButton(sortKey, 'name', currentTab === 'aliases' ? 'Alias' : 'Historic name', renderList));
+      const detailHeader = document.createElement('span');
+      detailHeader.className = 'gazetteer-row-detail';
+      detailHeader.append(administrationSortButton(sortKey, 'detail', 'Details', renderList));
+      header.append(nameHeader, detailHeader);
+      list.append(header);
       if (!entries.length) {
         const empty = document.createElement('p');
         empty.className = 'gazetteer-empty';
@@ -24182,11 +29877,9 @@ window.KinshipAdministration = {
         label.textContent = name;
         const detail = document.createElement('span');
         detail.className = 'gazetteer-row-detail';
-        detail.textContent = currentTab === 'aliases'
-          ? `→ ${typeof entry === 'string' ? entry : JSON.stringify(entry)}`
-          : `${entry.modernName || entry.historicalRegion || ''} · ${entry.latitude}, ${entry.longitude}${entry.country ? ` · ${entry.country}` : ''}`;
+        detail.textContent = detailFor(entry);
         const coordsButton = currentTab === 'aliases' ? null : (() => {
-          const button = makeButton('', 'gazetteer-map');
+          const button = makeButton('', 'button button-secondary administration-small gazetteer-map');
           button.type = 'button';
           button.title = `Show "${name}" on the map site`;
           button.setAttribute('aria-label', button.title);
@@ -24196,7 +29889,7 @@ window.KinshipAdministration = {
           });
           return button;
         })();
-        const editButton = makeButton('Edit', 'gazetteer-edit');
+        const editButton = makeButton('Edit', 'button button-secondary administration-small gazetteer-edit');
         editButton.type = 'button';
         editButton.addEventListener('click', () => {
           const nextLat = window.prompt(`New latitude for ${name}`, entry.latitude);
@@ -24222,10 +29915,10 @@ window.KinshipAdministration = {
       }
     };
 
-    for (const tab of dialog.querySelectorAll('.gazetteer-tab')) {
+    for (const tab of panel.querySelectorAll('.gazetteer-tab')) {
       tab.addEventListener('click', () => {
         currentTab = tab.dataset.gazetteerTab;
-        for (const other of dialog.querySelectorAll('.gazetteer-tab')) {
+        for (const other of panel.querySelectorAll('.gazetteer-tab')) {
           other.classList.toggle('is-current', other === tab);
           other.setAttribute('aria-selected', String(other === tab));
         }
@@ -24234,7 +29927,7 @@ window.KinshipAdministration = {
     }
     searchInput.addEventListener('input', renderList);
 
-    dialog.querySelector('.gazetteer-test').addEventListener('click', () => {
+    panel.querySelector('.gazetteer-test').addEventListener('click', () => {
       const place = searchInput.value.trim();
       clearError();
       resultBox.hidden = true;
@@ -24257,15 +29950,15 @@ window.KinshipAdministration = {
       resultBox.append(line, timing);
     });
     searchInput.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') { event.preventDefault(); dialog.querySelector('.gazetteer-test').click(); }
+      if (event.key === 'Enter') { event.preventDefault(); panel.querySelector('.gazetteer-test').click(); }
     });
 
-    dialog.querySelector('.gazetteer-add').addEventListener('click', () => {
-      const name = dialog.querySelector('.gazetteer-add-name').value.trim();
-      const target = dialog.querySelector('.gazetteer-add-target').value.trim();
-      const lat = dialog.querySelector('.gazetteer-add-lat').value.trim();
-      const lon = dialog.querySelector('.gazetteer-add-lon').value.trim();
-      const region = dialog.querySelector('.gazetteer-add-region').value.trim();
+    panel.querySelector('.gazetteer-add').addEventListener('click', () => {
+      const name = panel.querySelector('.gazetteer-add-name').value.trim();
+      const target = panel.querySelector('.gazetteer-add-target').value.trim();
+      const lat = panel.querySelector('.gazetteer-add-lat').value.trim();
+      const lon = panel.querySelector('.gazetteer-add-lon').value.trim();
+      const region = panel.querySelector('.gazetteer-add-region').value.trim();
       clearError();
       if (!name) { showError('Enter the historic name to add.'); return; }
       if (lat && lon) {
@@ -24279,12 +29972,12 @@ window.KinshipAdministration = {
         showError('Fill the modern name (for an alias) or both coordinates (for a historic place).');
         return;
       }
-      for (const input of dialog.querySelectorAll('.gazetteer-add-row input')) input.value = '';
+      for (const input of panel.querySelectorAll('.gazetteer-add-row input')) input.value = '';
       renderList();
     });
 
     // Export writes the merged tables (built-in + user aliases + session edits).
-    dialog.querySelector('.gazetteer-export').addEventListener('click', () => {
+    panel.querySelector('.gazetteer-export').addEventListener('click', () => {
       const tables = historicalGazetteerTables();
       if (window.KINSHIP_GAZETTEER_EDITS) {
         for (const [name, edit] of Object.entries(window.KINSHIP_GAZETTEER_EDITS)) {
@@ -24304,7 +29997,7 @@ window.KinshipAdministration = {
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
 
-    dialog.querySelector('#gazetteerImportInput').addEventListener('change', async (event) => {
+    panel.querySelector('#gazetteerImportInput').addEventListener('change', async (event) => {
       const file = event.target.files?.[0];
       event.target.value = '';
       if (!file) return;
@@ -24340,7 +30033,7 @@ window.KinshipAdministration = {
       }
     });
 
-    dialog.querySelector('.gazetteer-reload').addEventListener('click', () => {
+    panel.querySelector('.gazetteer-reload').addEventListener('click', () => {
       // Reloading the script tag is not possible offline in a loaded page; the
       // honest reset is clearing user aliases and session edits.
       historicalUserAliases = {};
@@ -24352,8 +30045,7 @@ window.KinshipAdministration = {
     });
 
     renderList();
-    document.body.append(dialog);
-    dialog.showModal();
+    return panel;
   }
 
   // Public surface: map.js and future screens call these without reaching into
@@ -24364,7 +30056,6 @@ window.KinshipAdministration = {
     addAlias: addHistoricalAlias,
     addPlace: addHistoricalPlace,
     editPlace: editHistoricalPlace,
-    openDialog: openHistoricalGazetteerDialog,
     setProvider: setPreferredMapProvider
   };
   loadUserAliases();

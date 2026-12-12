@@ -364,10 +364,6 @@
   // Card image, extra media and primary person choices live in localStorage, which is tied to the exact
   // origin (http://127.0.0.1:<port>) and browser. The local helper mirrors them to kinship-selections.json
   // beside the app so they survive moving or copying the app folder and switching browsers.
-  const selectionKeyPrefixes = [
-    'kinship-atlas:primary-media:v1:', 'kinship-atlas:primary-person:v1:',
-    'kinship-atlas:media-types:v1:', 'kinship-atlas:hero-frame:'
-  ];
   let helperSelections = null;
   const loadedSelectionKeys = new Set();
   let selectionSyncQueue = Promise.resolve(true);

@@ -134,23 +134,28 @@
   // Marriage is a family event: it is saved as MARR inside the FAM record that links HUSB and WIFE.
   // Military has no individual-level GEDCOM tag, so it is stored as EVEN with a TYPE.
   const lifeEventTypes = [
-    { key: 'RESI', label: 'Residence', tag: 'RESI', descLabel: 'Address / notes', mode: 'note' },
-    { key: 'MARR', label: 'Marriage', tag: 'MARR', family: true, descLabel: '', mode: 'family' },
+    { key: 'RESI', label: 'Residence', tag: 'RESI', aliases: ['Address'], descLabel: 'Address / notes', mode: 'note' },
+    { key: 'MARR', label: 'Marriage', tag: 'MARR', aliases: ['Marrage'], family: true, descLabel: '', mode: 'family' },
     { key: 'DIV', label: 'Divorce', tag: 'DIV', family: true, descLabel: '', mode: 'family' },
-    { key: 'NATU', label: 'Naturalization', tag: 'NATU', descLabel: 'Notes', mode: 'note' },
+    { key: 'NATU', label: 'Naturalization', tag: 'NATU', aliases: ['NaturalizationCertificate', 'NaturalizationDeclaration', 'NaturalizationPetition'], descLabel: 'Notes', mode: 'note' },
     { key: 'BAPM', label: 'Baptism', tag: 'BAPM', descLabel: 'Church / notes', mode: 'note' },
     { key: 'EDUC', label: 'Education', tag: 'EDUC', descLabel: 'School or qualification', mode: 'value' },
     { key: 'OCCU', label: 'Occupation', tag: 'OCCU', descLabel: 'Occupation', mode: 'value' },
-    { key: 'MILT', label: 'Military', tag: 'EVEN', type: 'Military Service', descLabel: 'Unit / rank / notes', mode: 'value' },
+    { key: 'EMPLOYMENT', label: 'Employment', tag: 'EVEN', type: 'Employment', descLabel: 'Employer / role / details', mode: 'value' },
+    { key: 'NAME', label: 'Name', tag: 'EVEN', type: 'Name', aliases: ['Name Change'], descLabel: 'Name / change details', mode: 'value' },
+    { key: 'MILT', label: 'Military', tag: 'EVEN', type: 'Military Service', aliases: ['MilitaryId', 'Enlistment', 'Internment'], descLabel: 'Unit / rank / notes', mode: 'value' },
     { key: 'MEMBERSHIP', label: 'Membership', tag: 'EVEN', type: 'Membership', descLabel: 'Organisation / membership details', mode: 'value' },
+    { key: 'PROPERTY', label: 'Property', tag: 'EVEN', type: 'Property', aliases: ['Property Audit'], descLabel: 'Property / details', mode: 'value' },
+    { key: 'POLICE', label: 'Police Record/Court Papers', tag: 'EVEN', type: 'Police Record/Court Papers', aliases: ['Police Record'], descLabel: 'Record / court details', mode: 'value' },
     { key: 'RELI', label: 'Religious', tag: 'EVEN', type: 'Religious', descLabel: 'Description / notes', mode: 'value' },
     { key: 'EMIG', label: 'Departure', tag: 'EMIG', type: 'Departure', descLabel: 'Notes', mode: 'note' },
     { key: 'IMMI', label: 'Arrival', tag: 'IMMI', type: 'Arrival', descLabel: 'Notes', mode: 'note' },
-    { key: 'TRAVEL', label: 'Travel', tag: 'EVEN', type: 'Travel', descLabel: 'Details', mode: 'value' },
+    { key: 'TRAVEL', label: 'Travel', tag: 'EVEN', type: 'Travel', aliases: ['Destination', 'Origin'], descLabel: 'Details', mode: 'value' },
+    { key: 'OBIT', label: 'Obituary', tag: 'EVEN', type: 'Obituary', aliases: ['Obituary - The Chemist and Druggist', 'Newspaper Report of death - The Advocate'], titled: true, notes: true, descLabel: 'Description', mode: 'value' },
     { key: 'BURI', label: 'Burial', tag: 'BURI', descLabel: 'Cemetery / notes', mode: 'note' },
     { key: 'CREM', label: 'Cremation', tag: 'CREM', descLabel: 'Cemetery / notes', mode: 'note' },
     { key: 'BIRT', label: 'Birth', tag: 'BIRT', descLabel: 'Notes', mode: 'note' },
-    { key: 'DEAT', label: 'Death', tag: 'DEAT', descLabel: 'Notes', mode: 'note' },
+    { key: 'DEAT', label: 'Death', tag: 'DEAT', aliases: ['CauseOfDeath'], descLabel: 'Notes', mode: 'note' },
     { key: 'ADOP', label: 'Adoption', tag: 'ADOP', descLabel: 'Family / notes', mode: 'note' },
     { key: 'BARM', label: 'Bar Mitzvah', tag: 'BARM', descLabel: 'Synagogue / notes', mode: 'note' },
     { key: 'BASM', label: 'Bas Mitzvah', tag: 'BASM', descLabel: 'Synagogue / notes', mode: 'note' },
@@ -171,7 +176,7 @@
     // biographyEventLines). The editor shows a multi-line text area for it.
     { key: 'BIO', label: 'Biography', tag: 'EVEN', type: 'Biography', descLabel: 'Biography', mode: 'longtext' },
     // Honours and awards have no standard GEDCOM tag, so they are typed EVENs.
-    { key: 'AWARD', label: 'Award/Certificate/Honour/Medal', tag: 'EVEN', type: 'Award/Certificate/Honour/Medal', descLabel: 'Description', mode: 'value' },
+    { key: 'AWARD', label: 'Award/Certificate/Honour/Medal', tag: 'EVEN', type: 'Award/Certificate/Honour/Medal', aliases: ['Medal', 'Honour'], descLabel: 'Description', mode: 'value' },
     { key: 'OTHER', label: 'Other', tag: 'EVEN', custom: true, descLabel: 'Description / notes', mode: 'value' }
   ];
 
@@ -613,6 +618,7 @@
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'life-event-media-remove';
+      if (dataKey === 'deleteEventMedia') button.classList.add('delete-action');
       button.dataset[dataKey] = String(index);
       button.textContent = icon;
       button.title = label;
@@ -708,12 +714,14 @@
     const config = pending.ordinal === null
       ? lifeEventTypes.find((entry) => entry.key === fields.type.value) || lifeEventTypes[0]
       : pending.config;
-    if (config.family) {
-      if (pending.familyId) return '';
+    if (config.family || (pending.individualMarriage && fields.type.value === 'MARR' && fields.spouse.value)) {
       const spouseId = fields.spouse.value;
-      if (!spouseId && !clean(fields.newGiven.value).replaceAll('/', ' ').trim()) return 'Choose a spouse from the list, or enter the new spouse\'s given name.';
+      if (spouseId === '__new__' && !clean(fields.newGiven.value).replaceAll('/', ' ').trim()) return 'Enter the new spouse\'s given name.';
+      if (!spouseId && config.tag !== 'MARR' && !pending.familyId) return 'Choose a spouse from the list, or enter a new spouse.';
+      if (pending.familyId && (config.tag !== 'MARR' || spouseId === pending.originalSpouseId)) return '';
+      if (spouseId && spouseId !== '__new__' && !state.people.has(spouseId)) return 'The selected spouse could not be found.';
       const familyKey = config.tag === 'DIV' ? 'divorce' : 'marriage';
-      const existingFamily = spouseId && [...state.families.values()].find((family) =>
+      const existingFamily = spouseId && spouseId !== '__new__' && [...state.families.values()].find((family) =>
         (family.husbandId === pending.personId && family.wifeId === spouseId) ||
         (family.wifeId === pending.personId && family.husbandId === spouseId));
       if (existingFamily?.[familyKey]) return `A ${config.label.toLocaleLowerCase()} with this person is already recorded. Click it in the Life events list to edit it.`;
@@ -721,6 +729,8 @@
     }
     if (config.custom && !clean(fields.custom.value)) return 'Enter a name for this event, such as Census or Probate.';
     if (pending.ordinal === null && !clean(fields.date.value) && !clean(fields.place.value) && !clean(fields.desc.value)
+      && !((config.mode === 'longtext' || config.notes) && String(fields.longText?.value || '').trim())
+      && !((config.mode === 'longtext' || config.titled) && clean(fields.titleText?.value || ''))
       && !(config.key === 'TRAVEL' && clean(fields.departure.value))) {
       return config.key === 'TRAVEL' ? 'Enter a date, departure, arrival or details for this event.'
         : 'Enter a date, place or description for this event.';
@@ -855,7 +865,7 @@
 
   function syncNewSpouseFields() {
     const fields = lifeEventFields();
-    const isNew = !fields.spouseField.hidden && !fields.spouse.disabled && fields.spouse.value === '';
+    const isNew = !fields.spouseField.hidden && !fields.spouse.disabled && fields.spouse.value === '__new__';
     fields.newGivenField.hidden = !isNew;
     fields.newSurnameField.hidden = !isNew;
   }
@@ -973,7 +983,7 @@
     // Biography, Award…), or the old custom name when the target is "Other".
     const typeLine = toConfig.custom ? clean(kept.TYPE) : (toConfig.tag === 'EVEN' ? toConfig.type : '');
     if (typeLine) out.push(`2 TYPE ${typeLine}`);
-    if (toConfig.mode === 'longtext' && kept.TITL) out.push(`2 TITL ${kept.TITL}`);
+    if ((toConfig.mode === 'longtext' || toConfig.titled) && kept.TITL) out.push(`2 TITL ${kept.TITL}`);
     if (kept.DATE) out.push(`2 DATE ${kept.DATE}`);
     if (kept.PLAC) out.push(`2 PLAC ${kept.PLAC}`);
     if (toConfig.mode === 'note' && originalDesc) out.push(`2 NOTE ${originalDesc}`);
@@ -993,6 +1003,177 @@
     return out;
   }
 
+  function normalizeLifeEventName(value) {
+    return String(value || '').trim().replace(/\s+/g, ' ').replace(/[\u2010-\u2015]/g, '-').toLocaleLowerCase();
+  }
+
+  function planOtherLifeEventMigrations(records, configs = lifeEventTypes, options = {}) {
+    const normalize = normalizeLifeEventName;
+    const targets = new Map();
+    for (const config of configs.filter((entry) => !entry.custom)) {
+      for (const name of [config.label, config.type, config.key, ...(config.aliases || [])].filter(Boolean)) {
+        const key = normalize(name);
+        if (!targets.has(key)) targets.set(key, new Set());
+        targets.get(key).add(config);
+      }
+    }
+    const plan = { changes: [], matched: 0, unmatched: 0, ambiguous: 0, familyReview: 0 };
+    for (const record of records) {
+      if (record.tag !== 'INDI' && !(options.reclassify && record.tag === 'FAM')) continue;
+      const lines = [...record.lines];
+      const conversions = [];
+      for (let start = 1; start < lines.length; start += 1) {
+        const first = parseGedcomField(lines[start]);
+        if (first?.level !== 1 || first.tag !== 'EVEN') continue;
+        const end = lifeEventBlockEnd(lines, start);
+        const typeIndexes = [];
+        for (let index = start + 1; index < end; index += 1) {
+          const field = parseGedcomField(lines[index]);
+          if (field?.level === 2 && field.tag === 'TYPE') typeIndexes.push(index);
+        }
+        if (typeIndexes.length !== 1) {
+          if (typeIndexes.length > 1) plan.ambiguous += 1;
+          else plan.unmatched += 1;
+          start = end - 1;
+          continue;
+        }
+        const typeIndex = typeIndexes[0];
+        const name = parseGedcomField(lines[typeIndex]).value;
+        const current = lifeEventConfigFor({ type: 'EVEN', detail: name });
+        const webAddress = options.reclassify && ['webaddress', 'web address'].includes(normalize(name)) && name !== 'Web Address';
+        if (current?.key !== 'OTHER' && !(options.reclassify && current?.tag !== 'EVEN')) {
+          start = end - 1;
+          continue;
+        }
+        const matches = webAddress ? [lifeEventTypes.find((entry) => entry.custom)] : [...(targets.get(normalize(name)) || [])];
+        const typeContinued = (parseGedcomField(lines[typeIndex + 1] || '')?.level ?? 0) > 2;
+        if (matches.length !== 1 || typeContinued) {
+          if (matches.length > 1 || typeContinued) plan.ambiguous += 1;
+          else plan.unmatched += 1;
+          start = end - 1;
+          continue;
+        }
+        const config = matches[0];
+        const individualMarriageTypo = options.reclassify && config.key === 'MARR' && normalize(name) === 'marrage' && record.tag === 'INDI';
+        const familyMarriage = options.reclassify && record.tag === 'FAM' && config.family
+          && !lines.some((line) => { const field = parseGedcomField(line); return field?.level === 1 && field.tag === config.tag; });
+        if ((config.family && !individualMarriageTypo && !familyMarriage) || (record.tag === 'FAM' && !familyMarriage)) {
+          plan.familyReview += 1;
+          start = end - 1;
+          continue;
+        }
+        const originalBlock = lines.slice(start, end);
+        const block = [...originalBlock];
+        const carryValue = first.value && config.mode !== 'value';
+        if (carryValue && block.slice(1).some((line) => {
+          const field = parseGedcomField(line);
+          return field?.level === 2 && ['CONC', 'CONT'].includes(field.tag);
+        })) {
+          plan.ambiguous += 1;
+          start = end - 1;
+          continue;
+        }
+        if (config.tag === 'EVEN') block[typeIndex - start] = `2 TYPE ${webAddress ? 'Web Address' : config.type}`;
+        else block.splice(typeIndex - start, 1);
+        block[0] = `1 ${config.tag}${!carryValue && first.value ? ` ${first.value}` : ''}`;
+        if (carryValue) block.push(`2 NOTE ${first.value}`);
+        if (options.reclassify && !webAddress && normalize(name) !== normalize(config.type || config.label)) {
+          if (config.titled && !block.some((line) => { const field = parseGedcomField(line); return field?.level === 2 && field.tag === 'TITL'; })) {
+            block.push(`2 TITL ${name}`);
+          } else block.push(`2 NOTE Original event name: ${name}`);
+        }
+        if (options.reclassify && config.key === 'TRAVEL' && normalize(name) === 'origin'
+            && !block.some((line) => parseGedcomField(line)?.tag === '_DEPARTURE')) {
+          const placeIndex = block.findIndex((line) => { const field = parseGedcomField(line); return field?.level === 2 && field.tag === 'PLAC'; });
+          if (placeIndex >= 0) block[placeIndex] = block[placeIndex].replace(/^2\s+PLAC\b/, '2 _DEPARTURE');
+        }
+        lines.splice(start, end - start, ...block);
+        conversions.push({ from: name, to: webAddress ? 'Other: Web Address' : config.label, key: config.key, start, before: originalBlock, after: [...block] });
+        plan.matched += 1;
+        start += block.length - 1;
+      }
+      if (conversions.length) plan.changes.push({
+        record, original: [...record.lines], lines, conversions
+      });
+    }
+    return plan;
+  }
+
+  function applyOtherLifeEventMigrations(plan, records) {
+    const current = new Set(records);
+    for (const change of plan.changes) {
+      if (!current.has(change.record) || change.record.lines.length !== change.original.length
+          || change.record.lines.some((line, index) => line !== change.original[index])) {
+        throw new Error('The GEDCOM changed after the scan. Close this review and scan again.');
+      }
+    }
+    for (const change of plan.changes) change.record.lines = [...change.lines];
+    return plan.matched;
+  }
+
+  function planLifeEventReclassification(records) {
+    return planOtherLifeEventMigrations(records, lifeEventTypes, { reclassify: true });
+  }
+
+  function lifeEventRecordPeople(record) {
+    if (record.tag === 'INDI') return [record.xref];
+    return [...new Set(record.lines.map(parseGedcomField)
+      .filter((field) => field?.level === 1 && ['HUSB', 'WIFE'].includes(field.tag))
+      .map((field) => gedcomPointer(field.value)).filter(Boolean))];
+  }
+
+  function analyzeLifeEventTypes(records, configs = lifeEventTypes) {
+    const nativeTags = new Set(Object.keys(eventNames));
+    const types = new Map();
+    const unknown = new Map();
+    const people = new Set();
+    const result = { totalEvents: 0, individualEvents: 0, familyEvents: 0, otherEvents: 0 };
+    const resolve = (tag, detail) => tag === 'EVEN'
+      ? configs.find((config) => config.type && normalizeLifeEventName(config.type) === normalizeLifeEventName(detail)) || configs.find((config) => config.custom)
+      : configs.find((config) => config.tag === tag && tag !== 'EVEN') || { key: tag, label: eventNames[tag] || tag };
+    const suggestions = new Map();
+    for (const config of configs.filter((entry) => !entry.custom)) {
+      for (const label of [config.label, config.key, config.type, ...(config.aliases || [])].filter(Boolean)) {
+        const key = normalizeLifeEventName(label);
+        if (!suggestions.has(key)) suggestions.set(key, new Set());
+        suggestions.get(key).add(config.label);
+      }
+    }
+    for (const record of records) {
+      if (!['INDI', 'FAM'].includes(record.tag)) continue;
+      const owners = lifeEventRecordPeople(record);
+      for (let start = 1; start < record.lines.length; start += 1) {
+        const first = parseGedcomField(record.lines[start]);
+        if (first?.level !== 1 || !nativeTags.has(first.tag)) continue;
+        const end = lifeEventBlockEnd(record.lines, start);
+        const fields = record.lines.slice(start + 1, end).map(parseGedcomField).filter((field) => field?.level === 2 && field.tag === 'TYPE');
+        const detail = fields.length === 1 ? fields[0].value : '';
+        const config = resolve(first.tag, detail);
+        result.totalEvents += 1;
+        result[record.tag === 'INDI' ? 'individualEvents' : 'familyEvents'] += 1;
+        types.set(config.label, (types.get(config.label) || 0) + 1);
+        if (config.custom) {
+          result.otherEvents += 1;
+          owners.forEach((id) => people.add(id));
+          const name = fields.length > 1 ? '(multiple TYPE fields)' : detail || '(no TYPE given)';
+          if (!unknown.has(name)) unknown.set(name, { name, count: 0, people: new Set() });
+          const group = unknown.get(name);
+          group.count += 1;
+          owners.forEach((id) => group.people.add(id));
+        }
+        start = end - 1;
+      }
+    }
+    return { ...result, otherPeople: people.size,
+      eventsByType: [...types].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+      unknown: [...unknown.values()].map((group) => {
+        const matches = [...(suggestions.get(normalizeLifeEventName(group.name)) || [])];
+        return { name: group.name, count: group.count, people: group.people.size,
+          suggested: ['webaddress', 'web address'].includes(normalizeLifeEventName(group.name)) ? 'Other: Web Address'
+            : matches.length === 1 ? matches[0] : 'Keep as Other / manual review' };
+      }).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)) };
+  }
+
   function applyLifeEventConfig(config) {
     const fields = lifeEventFields();
     const longText = config.mode === 'longtext';
@@ -1000,10 +1181,12 @@
     // A long-text event (Biography) uses a multi-line area and an optional title,
     // and keeps place/date available for the dates a life story spans.
     fields.descField.hidden = Boolean(config.family) || longText;
-    if (fields.longTextField) fields.longTextField.hidden = !longText;
-    if (fields.titleField) fields.titleField.hidden = !longText;
+    if (fields.longTextField) fields.longTextField.hidden = !(longText || config.notes);
+    if (fields.longTextLabel) fields.longTextLabel.textContent = config.notes ? 'Notes' : 'Biography';
+    if (fields.titleField) fields.titleField.hidden = !(longText || config.titled);
+    if (fields.titleLabel) fields.titleLabel.textContent = config.titled ? 'Event name (optional)' : 'Title';
     fields.customField.hidden = !config.custom;
-    fields.spouseField.hidden = !config.family;
+    fields.spouseField.hidden = !config.family && !(state.pendingLifeEvent?.individualMarriage && config.tag === 'MARR');
     fields.marriageTypeField.hidden = config.tag !== 'MARR';
     fields.religionField.hidden = config.key !== 'RELI';
     fields.departureField.hidden = config.key !== 'TRAVEL';
@@ -1015,13 +1198,17 @@
   // Spouse list for a new family event. People the person is already married to
   // (an existing spouse family) are listed first so their marriage can be dated
   // on the family that already links them, instead of creating a second family.
-  function populateSpouseOptions(person) {
+  function populateSpouseOptions(person, allowNew = true) {
     const fields = lifeEventFields();
     fields.spouse.replaceChildren();
+    const unknown = document.createElement('option');
+    unknown.value = '';
+    unknown.textContent = 'Unknown / not recorded';
+    fields.spouse.append(unknown);
     const create = document.createElement('option');
-    create.value = '';
+    create.value = '__new__';
     create.textContent = '＋ New person…';
-    fields.spouse.append(create);
+    if (allowNew) fields.spouse.append(create);
     const existingSpouses = existingSpousesOf(person.id);
     const existingIds = new Set(existingSpouses.map((entry) => entry.id));
     if (existingSpouses.length) {
@@ -1083,6 +1270,7 @@
       personId: person.id, ordinal: editing ? event.ordinal : null, familyId: event?.familyId || null, original: null,
       existingMedia: editing ? [...(event.mediaPaths || [])] : [], newMedia: [], linkedMedia: [], typeChangeConfirmed: false,
       notable: Boolean(editing && event.notable),
+      individualMarriage: Boolean(editing && !event.familyId && event.type === 'MARR'),
       // The type the event had when the editor opened. It must be kept separately
       // from `config`, which the selector overwrites on every change: the type
       // change is detected by comparing the selection with this original.
@@ -1137,8 +1325,8 @@
         date: event.date, place: event.place, departure: event.departure || '',
         desc: config.mode === 'value' ? event.value : event.notes.join(' '),
         // A long-text event keeps its story separately from the one-line note.
-        longText: longText ? event.notes.join('\n') : '',
-        title: longText ? event.title || '' : '',
+        longText: longText || config.notes ? event.notes.join('\n') : '',
+        title: longText || config.titled ? event.title || '' : '',
         custom: config.custom ? event.detail : '',
         marriageType: config.tag === 'MARR' ? event.detail : '',
         religion: event.religion || '',
@@ -1148,19 +1336,23 @@
       fields.date.value = original.date;
       fields.place.value = original.place;
       fields.desc.value = longText ? '' : original.desc;
-      if (longText) {
+      if (longText || config.notes || config.titled) {
         if (fields.longText) fields.longText.value = original.longText;
         if (fields.titleText) fields.titleText.value = original.title;
       }
       fields.custom.value = original.custom;
       fields.marriageType.value = original.marriageType;
       if (config.family) {
-        fields.spouse.replaceChildren();
-        const spouseOption = document.createElement('option');
-        spouseOption.value = event.spouseId || '';
-        spouseOption.textContent = event.spouseId ? personName(event.spouseId) : 'Spouse not identified';
-        fields.spouse.append(spouseOption);
-        fields.spouse.disabled = true;
+        populateSpouseOptions(person, false);
+        if (event.spouseId && !state.people.has(event.spouseId)) {
+          fields.spouse.add(new Option('Recorded spouse unavailable', event.spouseId));
+        }
+        fields.spouse.value = event.spouseId || '';
+        state.pendingLifeEvent.originalSpouseId = event.spouseId || '';
+        fields.spouse.disabled = config.tag !== 'MARR';
+      } else if (state.pendingLifeEvent.individualMarriage) {
+        populateSpouseOptions(person, false);
+        state.pendingLifeEvent.originalSpouseId = '';
       }
       applyLifeEventConfig(config);
     } else {
@@ -1210,11 +1402,42 @@
       return [...lines, ...citations.lines, ...eventMediaLines(mediaNames)];
     };
 
-    if (pending.familyId) {
-      const familyRecord = findRecord('FAM', pending.familyId);
+    if (pending.familyId || pending.individualMarriage) {
+      const familyRecord = pending.familyId ? findRecord('FAM', pending.familyId) : findRecord('INDI', pending.personId);
       const lines = familyRecord ? [...familyRecord.lines] : [];
-      const start = gedcomLineIndexOf(lines, tag);
+      const start = pending.familyId ? gedcomLineIndexOf(lines, tag) : findLifeEventStart(lines, pending.ordinal);
       if (start < 0) return showError(`This ${noun} could not be found in the GEDCOM.`);
+      const spouseId = fields.spouse.value;
+      const moving = !deleteEvent && tag === 'MARR' && spouseId !== pending.originalSpouseId;
+      let destination = null;
+      let selectedRecord = null;
+      let spouseRecord = null;
+      let familyId = '';
+      let selectedRole = '';
+      if (moving) {
+        const selected = state.people.get(pending.personId);
+        selectedRecord = findRecord('INDI', pending.personId);
+        if (!selected || !selectedRecord) return showError('This person record could not be found in the current GEDCOM.');
+        if (spouseId) {
+          const spouse = state.people.get(spouseId);
+          spouseRecord = findRecord('INDI', spouseId);
+          if (!spouse || !spouseRecord || spouseId === selected.id) return showError('The selected spouse record could not be found.');
+          const family = [...state.families.values()].find((item) =>
+            (item.husbandId === selected.id && item.wifeId === spouseId) ||
+            (item.wifeId === selected.id && item.husbandId === spouseId));
+          if (family?.marriage) return showError('A marriage with this person is already recorded. Click it in the Life events list to edit it.');
+          if (family) {
+            destination = findRecord('FAM', family.id);
+            if (!destination) return showError('The existing family record could not be found.');
+            familyId = family.id;
+          }
+        }
+        if (!destination) {
+          familyId = nextGedcomXref('F', 'FAM');
+          const spouseSex = spouseId ? state.people.get(spouseId).sex : '';
+          selectedRole = selected.sex === 'F' ? 'WIFE' : selected.sex === 'M' ? 'HUSB' : spouseSex === 'M' ? 'WIFE' : 'HUSB';
+        }
+      }
       if (deleteEvent) {
         lines.splice(start, lifeEventBlockEnd(lines, start) - start);
       } else {
@@ -1223,9 +1446,33 @@
         if (place !== original.place) setLifeEventSubfield(lines, start, 'PLAC', place);
         if (citations.changed) replaceEventCitations(lines, start, citations.lines);
         if (marriageType !== original.marriageType) setLifeEventSubfield(lines, start, 'TYPE', marriageType);
+        if (pending.individualMarriage) {
+          const description = clean(fields.desc.value);
+          if (description !== original.desc) setLifeEventNote(lines, start, description);
+          const notable = lifeEventNotableOn();
+          if (notable !== Boolean(original.notable)) setLifeEventSubfield(lines, start, '_NOTABLE', notable ? 'Y' : '');
+        }
         lines.splice(lifeEventBlockEnd(lines, start), 0, ...eventMediaLines(mediaNames));
       }
-      familyRecord.lines = lines;
+      if (moving) {
+        const block = lines.splice(start, lifeEventBlockEnd(lines, start) - start);
+        if (destination) {
+          destination.lines = [...destination.lines, ...block];
+        } else {
+          addRecordBeforeTrailer({ xref: familyId, tag: 'FAM',
+            lines: [`0 @${familyId}@ FAM`, `1 ${selectedRole} @${pending.personId}@`,
+              ...(spouseId ? [`1 ${selectedRole === 'HUSB' ? 'WIFE' : 'HUSB'} @${spouseId}@`] : []), ...block] });
+        }
+        familyRecord.lines = lines;
+        for (const record of [selectedRecord, spouseRecord].filter(Boolean)) {
+          const linked = record.lines.some((line) => {
+            const entry = parseGedcomField(line);
+            return entry?.level === 1 && entry.tag === 'FAMS' && splitXref(entry.value) === familyId;
+          });
+          if (!linked) record.lines = [...record.lines, `1 FAMS @${familyId}@`];
+        }
+      }
+      if (!moving) familyRecord.lines = lines;
     } else {
       const selected = state.people.get(pending.personId);
       const selectedRecord = findRecord('INDI', pending.personId);
@@ -1233,7 +1480,11 @@
       let spouseId = fields.spouse.value;
       const newGiven = clean(fields.newGiven.value).replaceAll('/', ' ').trim();
       const newSurname = clean(fields.newSurname.value).replaceAll('/', ' ').trim();
-      if (!spouseId && !newGiven) return showError('Choose a spouse from the list, or enter the new spouse\'s given name.');
+      const creatingSpouse = spouseId === '__new__';
+      if (creatingSpouse && !newGiven) return showError('Enter the new spouse\'s given name.');
+      if (!spouseId && tag !== 'MARR') return showError('Choose a spouse from the list, or enter a new spouse.');
+      if (creatingSpouse) spouseId = '';
+      if (spouseId && !state.people.has(spouseId)) return showError('The selected spouse could not be found.');
       const spouseSex = spouseId ? state.people.get(spouseId)?.sex : '';
       const selectedRole = selected.sex === 'F' ? 'WIFE' : selected.sex === 'M' ? 'HUSB' : spouseSex === 'M' ? 'WIFE' : 'HUSB';
 
@@ -1262,7 +1513,7 @@
           showToast(`${config.label} recorded on the family that already links ${selected.name} and ${personName(spouseId)}.${mediaLinkedText(mediaNames)}${sourcesChangedText(citations)}`);
           return true;
         }
-      } else {
+      } else if (creatingSpouse) {
         spouseId = nextGedcomXref('I', 'INDI');
         addRecordBeforeTrailer({
           xref: spouseId, tag: 'INDI',
@@ -1271,15 +1522,16 @@
         // New people get their media subfolder immediately as well.
         await ensurePersonMediaFolders();
       }
-      const spouseRecord = findRecord('INDI', spouseId);
-      if (!spouseRecord) return showError('The spouse record could not be found.');
+      const spouseRecord = spouseId ? findRecord('INDI', spouseId) : null;
+      if (spouseId && !spouseRecord) return showError('The spouse record could not be found.');
       const familyId = nextGedcomXref('F', 'FAM');
       addRecordBeforeTrailer({
         xref: familyId, tag: 'FAM',
-        lines: [`0 @${familyId}@ FAM`, `1 HUSB @${selectedRole === 'HUSB' ? pending.personId : spouseId}@`, `1 WIFE @${selectedRole === 'WIFE' ? pending.personId : spouseId}@`, ...marriageLines()]
+        lines: [`0 @${familyId}@ FAM`, `1 ${selectedRole} @${pending.personId}@`,
+          ...(spouseId ? [`1 ${selectedRole === 'HUSB' ? 'WIFE' : 'HUSB'} @${spouseId}@`] : []), ...marriageLines()]
       });
       selectedRecord.lines = [...selectedRecord.lines, `1 FAMS @${familyId}@`];
-      spouseRecord.lines = [...spouseRecord.lines, `1 FAMS @${familyId}@`];
+      if (spouseRecord) spouseRecord.lines = [...spouseRecord.lines, `1 FAMS @${familyId}@`];
     }
     commitNewSources(citations.newSources);
     refreshAfterGedcomMutation(pending.personId);
@@ -1420,12 +1672,15 @@
     const citations = deleteEvent ? { lines: [], newSources: [], changed: false } : collectLifeEventCitations();
     if (citations.error) return showError(citations.error);
     if (config.family && !typeChange) return await saveMarriage(deleteEvent, config, mediaNames, citations);
+    if (!deleteEvent && !typeChange && pending.individualMarriage && config.tag === 'MARR' && fields.spouse.value) {
+      return await saveMarriage(false, config, mediaNames, citations);
+    }
     const date = clean(fields.date.value);
     const place = clean(fields.place.value);
     const longText = config.mode === 'longtext';
     // A biography keeps its line breaks; everything else is folded to one line.
-    const longValue = longText ? String(fields.longText?.value || '').replace(/\r\n?/g, '\n').trim() : '';
-    const titleValue = longText ? clean(fields.titleText?.value || '') : '';
+    const longValue = longText || config.notes ? String(fields.longText?.value || '').replace(/\r\n?/g, '\n').trim() : '';
+    const titleValue = longText || config.titled ? clean(fields.titleText?.value || '') : '';
     const description = longText ? '' : clean(fields.desc.value);
     const customType = clean(fields.custom.value);
     const religion = config.key === 'RELI' ? clean(fields.religion.value) : '';
@@ -1439,7 +1694,7 @@
       lines.splice(start, lifeEventBlockEnd(lines, start) - start);
     } else if (pending.ordinal === null) {
       if (config.custom && !customType) return showError('Enter a name for this event, such as Census or Probate.');
-      if (!date && !place && !description && !longValue && !religion && !departure) {
+      if (!date && !place && !description && !longValue && !titleValue && !religion && !departure) {
         return showError(config.key === 'RELI' ? 'Select a religion or enter a date, place or description for this event.'
           : config.key === 'TRAVEL' ? 'Enter a date, departure, arrival or details for this event.'
           : 'Enter a date, place or description for this event.');
@@ -1449,13 +1704,13 @@
       const typeText = config.custom ? customType : config.tag === 'EVEN' ? config.type : '';
       if (typeText) eventLines.push(`2 TYPE ${typeText}`);
       if (religion) eventLines.push(`2 RELI ${religion}`);
-      if (longText && titleValue) eventLines.push(`2 TITL ${titleValue}`);
+      if (titleValue) eventLines.push(`2 TITL ${titleValue}`);
       if (date) eventLines.push(`2 DATE ${date}`);
       if (place) eventLines.push(`2 PLAC ${place}`);
       if (departure) eventLines.push(`2 _DEPARTURE ${departure}`);
       if (notable) eventLines.push('2 _NOTABLE Y');
       if (config.mode === 'note' && description) eventLines.push(`2 NOTE ${description}`);
-      if (longText && longValue) eventLines.push(...longTextNoteLines(longValue));
+      if ((longText || config.notes) && longValue) eventLines.push(...longTextNoteLines(longValue));
       lines.push(...eventLines, ...citations.lines, ...eventMediaLines(mediaNames));
     } else {
       if (config.custom && !customType && config.key !== 'OTHER') return showError('Enter a name for this event, such as Census or Probate.');
@@ -1488,8 +1743,10 @@
         if (newType.mode === 'value' && description !== original.desc) {
           lines[newStart] = `1 ${parseGedcomField(lines[newStart]).tag}${description ? ` ${description}` : ''}`;
         }
-        if (longText) {
+        if (longText || config.titled) {
           if (titleValue !== original.title) setLifeEventSubfield(lines, newStart, 'TITL', titleValue);
+        }
+        if (longText || config.notes) {
           if (longValue !== original.longText) setLifeEventLongNote(lines, newStart, longValue);
         }
         personRecord.lines = lines;
@@ -1513,8 +1770,10 @@
       if (config.key === 'TRAVEL' && departure !== original.departure) setLifeEventSubfield(lines, start, '_DEPARTURE', departure);
     if (notable !== Boolean(original.notable)) setLifeEventSubfield(lines, start, '_NOTABLE', notable ? 'Y' : '');
       if (config.mode === 'note' && description !== original.desc) setLifeEventNote(lines, start, description);
-      if (longText) {
+      if (longText || config.titled) {
         if (titleValue !== original.title) setLifeEventSubfield(lines, start, 'TITL', titleValue);
+      }
+      if (longText || config.notes) {
         if (longValue !== original.longText) setLifeEventLongNote(lines, start, longValue);
       }
       lines.splice(lifeEventBlockEnd(lines, start), 0, ...eventMediaLines(mediaNames));

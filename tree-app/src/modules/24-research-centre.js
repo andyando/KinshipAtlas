@@ -6,15 +6,14 @@
 // list of people appears only when the researcher drills into a category,
 // searches, or opens the backlog.
 //
-//   Dashboard      summary tiles, the research backlog strip, statistics and
+//   Dashboard      recent work, the research backlog strip, statistics and
 //                  "What should I research next?"
-//   Opportunities  grouped counts of missing information; clicking a row lists
+//   Opportunities  opportunity cards with counts; clicking a card lists
 //                  the people affected, one page at a time.
 //   Backlog        only the people the researcher added, with filters and sorting.
 //   Board          a person-based kanban: one card per person, never per task.
 //   Brick walls    flagged ancestors with notes and a research strategy.
-//   Sources        the data-driven source library, with enable/disable and
-//                  priority overrides saved with the tree.
+//   Source settings live in Settings > Administration and share this catalogue.
 //   Workspace      everything about one person: scores, gaps, tasks, notes,
 //                  sources, links and history.
 //   Completed      finished research, kept for the record.
@@ -147,7 +146,9 @@ function researchNormalizeRecord(raw) {
         done: Boolean(task.done),
         createdDate: typeof task.createdDate === 'string' ? task.createdDate : '',
         doneDate: typeof task.doneDate === 'string' ? task.doneDate : '',
-        opportunity: typeof task.opportunity === 'string' ? task.opportunity : ''
+        opportunity: typeof task.opportunity === 'string' ? task.opportunity : '',
+        detail: typeof task.detail === 'string' ? task.detail : '',
+        eventType: typeof task.eventType === 'string' ? task.eventType : ''
       };
     })
     .filter(Boolean);
@@ -369,6 +370,16 @@ function researchRawCountryAlias(place) {
   return match ? match[2] || '' : '';
 }
 
+function researchHistoricalQueueBoost(person, facts) {
+  for (const { event } of historicalApprovedContext(person.id)) {
+    if (!biographyPossibleLifetimeOverlap(event, person.events)) continue;
+    const impacts = [event.category, ...event.impactTypes].join(' ');
+    if ((!facts.military && researchMilitaryApplies(facts) && /military|war/i.test(impacts))
+        || (!facts.immigration && researchImmigrationApplies(facts) && /migration/i.test(impacts))) return 5;
+  }
+  return 0;
+}
+
 // The whole-tree analysis the Research Centre draws from. Everything that needs
 // every person is computed here once and reused until the tree changes:
 //   scores      Map personId -> { research, queue, band, facts }
@@ -383,6 +394,15 @@ function researchAnalysis() {
   const scores = new Map();
   const counts = new Map(researchOpportunityTypes.map((type) => [type.id, 0]));
   const records = researchRecordsMap();
+  const historicalPeople = new Set();
+  if (typeof historicalLinksRead === 'function') {
+    const trees = historicalLinksRead().trees;
+    const key = researchJournalTreeKey();
+    const links = Object.prototype.hasOwnProperty.call(trees, key) ? trees[key] : {};
+    for (const [id, personLinks] of Object.entries(links)) {
+      if (personLinks.some((link) => link.status === 'approved')) historicalPeople.add(id);
+    }
+  }
   let scoreTotal = 0;
   let queueTotal = 0;
   let noSources = 0;
@@ -405,6 +425,7 @@ function researchAnalysis() {
     const recentActivity = record && record.updatedDate
       ? (Date.now() - Date.parse(record.updatedDate)) < 30 * 86400000
       : false;
+    const historicalBoost = historicalPeople.has(person.id) ? researchHistoricalQueueBoost(person, facts) : 0;
     const queue = researchQueueScoreFor(facts, {
       config,
       researchScore: score,
@@ -413,9 +434,9 @@ function researchAnalysis() {
       openTasks,
       priority: record?.priority || '',
       recentActivity,
-      status: record?.status || 'none'
+      status: record?.status || 'none', historicalBoost
     });
-    scores.set(person.id, { research: score, queue, band: researchScoreBand(score), facts, record, living });
+    scores.set(person.id, { research: score, queue, historicalBoost, band: researchScoreBand(score), facts, record, living });
     scoreTotal += score;
     queueTotal += queue;
     if (living) livingCount += 1;
@@ -697,12 +718,13 @@ function researchAddTask(personId, label, opportunity = '') {
     || (key && researchTaskKey(task.label) === key && !task.done));
   if (duplicate) return false;
   const type = opportunity ? researchOpportunityTypes.find((entry) => entry.id === opportunity) : null;
+  const conflicts = opportunity === 'conflicting-facts' ? conflictsFor(personId) : [];
   record.researchTasks.push({
     id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     label: text, done: false, createdDate: new Date().toISOString(), doneDate: '',
     opportunity: opportunity || '',
-    detail: type?.task || '',
-    eventType: type?.sourceEvent || ''
+    detail: conflicts.length ? conflicts.map(researchConflictDescription).join('\n') : type?.task || '',
+    eventType: conflicts[0]?.values[0]?.events[0]?.type || type?.sourceEvent || ''
   });
   researchLog(record, `Added task: ${text}.`);
   if (typeof activityResearch === 'function') activityResearch('task-added', personId, text);
@@ -805,13 +827,55 @@ function researchTaskCard(task, personId, facts) {
     const meta = document.createElement('p');
     meta.className = 'research-task-meta';
     meta.textContent = `Gap: ${researchOpportunityLabel(task.opportunity)}`;
-    if (task.detail) meta.textContent += ` — ${task.detail}`;
+    if (task.detail && task.opportunity !== 'conflicting-facts') meta.textContent += ` — ${task.detail}`;
     item.append(meta);
   }
 
   // Suggested sources and pre-filled links for this task's record type.
   const eventType = researchTaskEventType(task);
-  const sources = researchSourcesForTask(task, eventType);
+  const conflicts = task.opportunity === 'conflicting-facts' ? conflictsFor(personId, { includeClosed: true }) : [];
+  if (task.opportunity === 'conflicting-facts') {
+    const conflictDetails = document.createElement('div');
+    conflictDetails.className = 'research-task-conflicts';
+    for (const conflict of conflicts) {
+      const description = document.createElement('p');
+      description.textContent = researchConflictDescription(conflict);
+      conflictDetails.append(description);
+      const event = conflict.values[0]?.events[0];
+      if (event) conflictDetails.append(researchButton('Open Relevant Event', {
+        className: 'button button-secondary research-task-open-event',
+        title: `Open ${conflict.label}`,
+        data: {
+          researchOpenEvent: task.id, personId, eventType: event.type,
+          eventOrdinal: Number.isInteger(event.ordinal) ? String(event.ordinal) : '',
+          familyId: event.familyId || ''
+        }
+      }));
+    }
+    if (!conflicts.length) {
+      const description = document.createElement('p');
+      description.textContent = task.detail || 'No current conflicting values were found. Review the person record and previous research notes.';
+      conflictDetails.append(description);
+    }
+    item.append(conflictDetails);
+  }
+  const guidance = researchTaskGuidance(task, personId, eventType);
+  const guidanceBlock = document.createElement('div');
+  guidanceBlock.className = 'research-task-guidance';
+  for (const row of guidance) {
+    const reason = document.createElement('p');
+    reason.textContent = `${row.title} — ${row.reason}`;
+    const records = document.createElement('p');
+    records.textContent = `Suggested record types: ${row.recordTypes.join(', ')}`;
+    guidanceBlock.append(reason, records);
+  }
+  if (!guidance.length) {
+    const context = document.createElement('p');
+    context.textContent = `${state.people.get(personId)?.name || personId}: ${task.detail || task.label}. Review existing events, citations and journal entries before searching; record the coverage and outcome in the Research Journal.`;
+    guidanceBlock.append(context);
+  }
+  item.append(guidanceBlock);
+  const sources = researchSourcesForTask(task, eventType, personId);
   if (sources.length) {
     const sourceBlock = document.createElement('div');
     sourceBlock.className = 'research-task-sources';
@@ -835,7 +899,7 @@ function researchTaskCard(task, personId, facts) {
   const actions = document.createElement('div');
   actions.className = 'research-task-actions';
   // The button label is part of the specification, so it keeps its title case.
-  if (eventType) {
+  if (eventType && !conflicts.length) {
     actions.append(researchButton('Open Relevant Event', {
       className: 'button button-secondary research-task-open-event',
       title: researchTaskEventTitle(task, eventType),
@@ -849,6 +913,31 @@ function researchTaskCard(task, personId, facts) {
   }));
   item.append(actions);
   return item;
+}
+
+function researchConflictDescription(conflict) {
+  return `${conflict.label}: ${conflict.values.map((value) => value.value).join(' vs ')}`;
+}
+
+function researchTaskGuidance(task, personId, eventType) {
+  const rows = recommendationsFor(personId);
+  const type = analyticsFactTypes[eventType]
+    || lifeEventTypes.find((entry) => entry.key === eventType || entry.tag === eventType)?.key || eventType;
+  const suffixes = {
+    immigration: ['migration', 'naturalisation', 'journey-records'],
+    emigration: ['migration', 'naturalisation', 'journey-records'],
+    naturalisation: ['migration', 'naturalisation', 'journey-records'],
+    travel: ['migration', 'journey-records'], occupation: ['occupation-records'],
+    military: ['military'], census: ['timeline-records'],
+    residence: ['timeline-records', 'migration']
+  };
+  const wanted = task.opportunity === 'timeline-gaps' ? ['timeline-records']
+    : task.opportunity === 'missing-sources' || task.opportunity === 'conflicting-facts' ? ['sources', 'event-citations', 'hypothesis-evidence']
+      : suffixes[type] || [];
+  const matching = rows.filter((row) => wanted.includes(row.id.slice(personId.length + 1)));
+  if (matching.length) return matching;
+  return rows.filter((row) => ['sources', 'event-citations', 'journal-review', 'hypothesis-evidence']
+    .includes(row.id.slice(personId.length + 1)));
 }
 
 // The human name of an opportunity id.
@@ -903,8 +992,8 @@ function researchTaskEventTitle(task, eventType) {
 
 // The sources worth trying for one task, by record type and the person's country.
 // Falls back to the general recommendation list when the task names no event.
-function researchSourcesForTask(task, eventType) {
-  const person = state.people.get(researchWorkspaceId);
+function researchSourcesForTask(task, eventType, personId = researchWorkspaceId) {
+  const person = state.people.get(personId);
   if (!person) return [];
   const facts = researchFactsFor(person, kinshipGraph());
   const country = researchCountryForFacts(facts);
@@ -912,7 +1001,7 @@ function researchSourcesForTask(task, eventType) {
   // "all" is a wildcard in the source catalogue, so asking for it would return
   // the general list for tasks that do name a record type. Pass the event only
   // when there is one; otherwise undefined keeps the mixed recommendation.
-  return researchRecommendSources(person, facts, { sources, country, eventType: eventType || undefined, limit: 4 });
+  return researchRecommendSources(person, facts, { sources, country, eventType: analyticsFactTypes[eventType] || eventType || undefined, limit: 4 });
 }
 
 // ---------- Rendering helpers ----------
@@ -1103,7 +1192,7 @@ function researchPersonCard(person, { showActions = true } = {}) {
 // Paged list: the drill-down shows one page of people, never the whole tree.
 const researchPageSize = 40;
 
-function researchPagedList(container, people, { emptyTitle, emptyNote, shown } = {}) {
+function researchPagedList(container, people, { emptyTitle, emptyNote, shown, decorateCard } = {}) {
   if (!people.length) {
     container.append(researchEmptyState(emptyTitle || 'Nobody found', emptyNote || 'No people match this category in the open tree.'));
     return;
@@ -1112,7 +1201,11 @@ function researchPagedList(container, people, { emptyTitle, emptyNote, shown } =
   const visible = people.slice(0, limit);
   const grid = document.createElement('div');
   grid.className = 'research-person-grid';
-  for (const person of visible) grid.append(researchPersonCard(person));
+  for (const person of visible) {
+    const card = researchPersonCard(person);
+    if (decorateCard) decorateCard(card, person);
+    grid.append(card);
+  }
   container.append(grid);
   if (people.length > visible.length) {
     const more = document.createElement('div');
@@ -1132,13 +1225,12 @@ function researchPagedList(container, people, { emptyTitle, emptyNote, shown } =
 
 // ---------- Dashboard ----------
 
-function renderResearchDashboard(container) {
+function renderResearchOpportunityCards(container) {
   const analysis = researchAnalysis();
-  const stats = analysis.statistics;
   const heading = researchSection('Research Opportunities', 'Counts only: open a category to see the people it affects.');
   const opportunityGrid = document.createElement('div');
   opportunityGrid.className = 'research-opportunity-grid';
-  const shownOpportunities = researchOpportunityTypes.filter((type) => (analysis.counts.get(type.id) || 0) > 0);
+  const shownOpportunities = researchOpportunityTypes.filter((type) => type.group === 'Intelligence' || (analysis.counts.get(type.id) || 0) > 0);
   if (!shownOpportunities.length) {
     opportunityGrid.append(researchEmptyState('No gaps found', 'Every person in this tree has the recorded facts the Research Centre looks for.', 'saved'));
   }
@@ -1160,9 +1252,12 @@ function renderResearchDashboard(container) {
   }
   heading.append(opportunityGrid);
   container.append(heading);
+}
 
-  // Research intelligence: conflicts, timeline gaps and recommendations, all from
-  // the shared analytics cache so this panel costs the same pass as any other.
+function renderResearchDashboard(container) {
+  const analysis = researchAnalysis();
+  const stats = analysis.statistics;
+  // Only developer diagnostics are shown here; findings live in Opportunities.
   container.append(researchIntelligencePanels());
 
   // Recent journal entries: work already done, newest first.
@@ -1271,6 +1366,8 @@ function renderResearchDashboard(container) {
     const meta = document.createElement('span');
     meta.className = 'research-next-meta';
     meta.textContent = `${researchPriorityRecommendation(entry.queue, researchConfig.urgentThreshold)} · Queue ${entry.queue} · Research ${entry.research}%`;
+    const boost = analysis.scores.get(entry.personId)?.historicalBoost || 0;
+    if (boost) meta.textContent += ` · Historical research lead +${boost}`;
     body.append(name, meta);
     const ring = researchScoreRing(entry.research, { size: 40 });
     item.append(rank, body, ring);
@@ -1317,8 +1414,6 @@ function researchStatisticsSection(analysis) {
 // ---------- Opportunities (drill-down) ----------
 
 function renderResearchOpportunities(container) {
-  container.append(researchIntelligencePanels());
-  const analysis = researchAnalysis();
   if (researchDrill.typeId) {
     const type = researchOpportunityTypes.find((entry) => entry.id === researchDrill.typeId);
     if (type) {
@@ -1327,7 +1422,13 @@ function renderResearchOpportunities(container) {
         className: 'button button-secondary research-back-inline',
         data: { researchDrillBack: 'true' }
       });
+      back.prepend(createButtonIcon('backCircle'));
       section.querySelector('.research-section-heading').append(back);
+      if (type.id === 'conflicting-facts' || type.id === 'timeline-gaps') {
+        section.append(researchIntelligencePanels(type.id === 'conflicting-facts' ? 'conflicts' : 'gaps'));
+        container.append(section);
+        return;
+      }
       const people = researchOpportunityPeople(type.id);
       researchPagedList(section, people, {
         shown: researchDrill.shown,
@@ -1339,38 +1440,7 @@ function renderResearchOpportunities(container) {
     }
     researchDrill = { typeId: '', shown: 0 };
   }
-  const section = researchSection('Research Opportunities', 'Click a category to see the people it affects.');
-  const groups = new Map();
-  for (const type of researchOpportunityTypes) {
-    if (!groups.has(type.group)) groups.set(type.group, []);
-    groups.get(type.group).push(type);
-  }
-  for (const [group, types] of groups) {
-    const groupBox = document.createElement('div');
-    groupBox.className = 'research-opportunity-group';
-    const h = document.createElement('h3');
-    h.textContent = group;
-    groupBox.append(h);
-    const list = document.createElement('div');
-    list.className = 'research-opportunity-list';
-    for (const type of types) {
-      const count = analysis.counts.get(type.id) || 0;
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'research-opportunity-row';
-      row.dataset.researchDrill = type.id;
-      row.disabled = count === 0;
-      const label = document.createElement('span');
-      label.textContent = type.label;
-      const value = document.createElement('strong');
-      value.textContent = count.toLocaleString();
-      row.append(label, value);
-      list.append(row);
-    }
-    groupBox.append(list);
-    section.append(groupBox);
-  }
-  container.append(section);
+  renderResearchOpportunityCards(container);
 }
 
 // ---------- Backlog ----------
@@ -1827,7 +1897,7 @@ function renderResearchWorkspace(container) {
   const sources = researchSection('Suggested Sources', 'Recommended from the source library for this person’s country and missing records.');
   const recommended = researchSourcesForPerson(person.id);
   if (!recommended.length) {
-    sources.append(researchEmptyState('No recommendation', 'Open the Sources tab and add a source for this country, or check the library is loaded.', 'book'));
+    sources.append(researchEmptyState('No recommendation', 'Open Settings > Administration > Research Sources and add a source for this country, or check the library is loaded.', 'book'));
   } else {
     const list = document.createElement('ul');
     list.className = 'research-source-list';
@@ -2004,10 +2074,13 @@ function renderResearchPreview(container) {
   renderResearchWorkspace(container);
 }
 
-// ---------- Sources tab ----------
+// ---------- Source settings (shown in Administration) ----------
 
 function renderResearchSources(container) {
-  const section = researchSection('Research Sources', 'A data-driven library: add, disable or re-prioritise a source without changing the application.');
+  const section = document.createElement('section');
+  section.className = 'administration-panel';
+  section.dataset.administrationSortGroup = 'research-sources';
+  section.append(administrationPanelHeading('Research Sources', 'A data-driven library: add, disable or re-prioritise a source without changing the application.'));
   const sources = researchSources();
   if (!sources.length) {
     section.append(researchEmptyState('No sources loaded', 'The source catalogue (data/research-sources.js) could not be read, so no recommendations can be made.'));
@@ -2021,6 +2094,27 @@ function renderResearchSources(container) {
   section.append(summary);
   const table = document.createElement('div');
   table.className = 'research-source-table';
+  const rendered = [];
+  const sortRows = () => {
+    const values = {
+      name: (item) => item.source.name, access: (item) => item.source.access,
+      description: (item) => item.source.description || '',
+      countries: (item) => (item.source.countries || []).join(', ') || 'Global',
+      eventTypes: (item) => (item.source.eventTypes || []).join(', '),
+      priority: (item) => item.source.priority, enabled: (item) => Number(!item.source.disabled)
+    };
+    for (const item of administrationSorted('research-sources', rendered, values)) table.append(item.row);
+  };
+  const sortBar = document.createElement('div');
+  sortBar.className = 'administration-sort-bar';
+  const sortLabel = document.createElement('span');
+  sortLabel.textContent = 'Sort by:';
+  sortBar.append(sortLabel);
+  for (const [key, label] of [['name', 'Name'], ['access', 'Access'], ['description', 'Description'], ['countries', 'Countries'],
+    ['eventTypes', 'Event types'], ['priority', 'Priority'], ['enabled', 'Enabled']]) {
+    sortBar.append(administrationSortButton('research-sources', key, label, sortRows));
+  }
+  section.append(sortBar);
   for (const source of sources) {
     const row = document.createElement('article');
     row.className = `research-source-row${source.disabled ? ' is-disabled' : ''}`;
@@ -2059,7 +2153,7 @@ function renderResearchSources(container) {
     const actions = document.createElement('div');
     actions.className = 'research-source-actions';
     actions.append(researchButton(source.disabled ? 'Enable' : 'Disable', {
-      className: 'button button-secondary research-card-action',
+      className: 'button button-secondary administration-small research-card-action',
       data: { researchSourceToggle: source.id }
     }));
     const priority = document.createElement('input');
@@ -2073,18 +2167,23 @@ function renderResearchSources(container) {
     actions.append(priority);
     if (source.custom) {
       actions.append(researchButton('Remove', {
-        className: 'button button-secondary research-card-action',
+        className: 'button button-secondary administration-small administration-danger research-card-action',
         data: { researchSourceRemove: source.id }
       }));
     }
     row.append(actions);
     table.append(row);
+    rendered.push({ source, row });
   }
+  sortRows();
   section.append(table);
 
   const addForm = document.createElement('form');
-  addForm.className = 'research-source-add';
+  addForm.className = 'research-source-add administration-rule-form';
   addForm.addEventListener('submit', (event) => event.preventDefault());
+  const formHeading = document.createElement('h3');
+  formHeading.textContent = 'Add a source';
+  addForm.append(formHeading);
   const fields = [
     ['id', 'Source ID', 'text', 'my-archive'],
     ['name', 'Name', 'text', 'My local archive'],
@@ -2096,7 +2195,7 @@ function renderResearchSources(container) {
   ];
   for (const [key, label, type, placeholder] of fields) {
     const field = document.createElement('label');
-    field.className = 'research-source-field';
+    field.className = 'research-source-field administration-field';
     field.append(document.createTextNode(label));
     const input = document.createElement('input');
     input.type = type;
@@ -2106,9 +2205,17 @@ function renderResearchSources(container) {
     field.append(input);
     addForm.append(field);
   }
-  addForm.append(researchButton('Add source', { className: 'button button-primary', data: { researchSourceAdd: 'true' } }));
+  const actions = document.createElement('div');
+  actions.className = 'administration-form-actions';
+  actions.append(researchButton('Add source', { className: 'button button-primary', data: { researchSourceAdd: 'true' } }));
+  addForm.append(actions);
   section.append(addForm);
   container.append(section);
+}
+
+function refreshResearchSourceSettings() {
+  if (administrationModeIsOn()) renderAdministration();
+  if (researchMode) renderResearchCentre();
 }
 
 function researchAddSourceFromForm(form) {
@@ -2122,7 +2229,7 @@ function researchAddSourceFromForm(form) {
     countries: String(data.get('countries') || '').split(',').map((entry) => entry.trim()).filter(Boolean),
     eventTypes: String(data.get('eventTypes') || '').split(',').map((entry) => entry.trim()).filter(Boolean),
     priority: Number(data.get('priority')) || 50,
-    description: 'Added from the Research Centre.'
+    description: 'Added from Administration.'
   });
   if (!source) { showToast('A source needs an ID and a name.'); return false; }
   if (researchCustomSources.some((entry) => entry.id === source.id)) {
@@ -2131,7 +2238,7 @@ function researchAddSourceFromForm(form) {
   }
   researchCustomSources.push(source);
   saveResearchCentre();
-  renderResearchCentre();
+  refreshResearchSourceSettings();
   showToast(`${source.name} added to the source library.`);
   return true;
 }
@@ -2139,7 +2246,7 @@ function researchAddSourceFromForm(form) {
 // "Open Relevant Event": goes to the tree with the person selected and opens the
 // editor for the event the task is about. A profile-image task opens the media
 // section of that person instead, since there is no event to edit.
-function researchOpenEvent(personId, eventType) {
+function researchOpenEvent(personId, eventType, { ordinal = null, familyId = '' } = {}) {
   const id = researchCleanId(personId);
   const person = state.people.get(id);
   if (!person) return false;
@@ -2147,7 +2254,10 @@ function researchOpenEvent(personId, eventType) {
   if (researchMode) setResearchCentreMode(false);
   setFocus(id, false);
   const config = lifeEventTypes.find((entry) => entry.key === eventType || entry.tag === eventType) || null;
-  const match = eventType === 'profile-image' ? null : person.events.find((entry) => entry.type === eventType || (config && entry.type === config.tag));
+  const match = familyId ? marriageEventsFor(person).find((event) => event.familyId === familyId && event.type === eventType)
+    : eventType === 'profile-image' ? null
+      : person.events.find((entry) => (ordinal === null || entry.ordinal === ordinal)
+        && (entry.type === eventType || (config && entry.type === config.tag)));
   if (match) {
     openLifeEventEditor(person, match);
     return true;
@@ -2170,7 +2280,6 @@ const researchTabs = [
   { id: 'backlog', label: 'Backlog' },
   { id: 'board', label: 'Research Board' },
   { id: 'brick-walls', label: 'Brick Walls' },
-  { id: 'sources', label: 'Sources' },
   { id: 'workspace', label: 'Workspace' },
   { id: 'preview', label: 'Person' },
   { id: 'completed', label: 'Completed' },
@@ -2304,27 +2413,25 @@ function notableEventThumbnail(row) {
   return thumb;
 }
 
-// The research-intelligence panels: conflicting facts, timeline gaps and
-// recommendations, each with a count and a drill-down list of the people affected.
-// All three read the shared analytics cache; nothing is recomputed per panel.
-let researchIntelligenceDrill = '';
-let researchIntelligenceShown = 50;
+// Intelligence drill-downs use the same paged person cards as other categories.
 let researchIntelligenceClosed = false;
 
-function researchIntelligencePanels() {
+function researchIntelligencePanels(category = '') {
   const fragment = document.createDocumentFragment();
   if (typeof researchIntelligenceSummary !== 'function') return fragment;
 
   const groups = [
-    { key: 'conflicts', title: 'Conflicting Facts', note: 'Potentially contradictory values; review the source evidence before drawing conclusions.', rows: () => researchIntelligenceRows('conflicts', { includeClosed: researchIntelligenceDrill === 'conflicts' && researchIntelligenceClosed }) },
-    { key: 'gaps', title: 'Timeline Gaps', note: `More than ${researchGapThreshold()} years between recorded life events. Approximate date ranges are respected.`, rows: () => researchIntelligenceRows('gaps') },
-    { key: 'recommendations', title: 'Research Recommendations', note: 'Suggestions from recorded events, gaps, citations, journals and open hypotheses. No searches run automatically.', rows: () => researchIntelligenceRows('recommendations') }
+    { key: 'conflicts', title: 'Conflicting Facts', note: 'Potentially contradictory values; review the source evidence before drawing conclusions. Occupations are excluded.', rows: () => researchIntelligenceRows('conflicts', { includeClosed: researchIntelligenceClosed }) },
+    { key: 'gaps', title: 'Timeline Gaps', note: `At least ${researchGapThreshold()} years between recorded life events. Approximate date ranges are respected.`, rows: () => researchIntelligenceRows('gaps') }
   ];
 
   for (const group of groups) {
-    if (researchIntelligenceDrill && researchIntelligenceDrill !== group.key) continue;
+    if (category !== group.key) continue;
     const rows = group.rows();
-    const section = researchSection(`${group.title}${rows.length ? ` (${rows.length.toLocaleString()})` : ''}`, group.note);
+    const section = document.createElement('div');
+    const note = document.createElement('p');
+    note.textContent = group.note;
+    section.append(note);
     section.dataset.intelligenceCategory = group.key;
     if (group.key === 'gaps') {
       const label = document.createElement('label');
@@ -2339,98 +2446,51 @@ function researchIntelligencePanels() {
       });
       label.append(input); section.append(label);
     }
-    const action = (label, handler) => {
-      const button = document.createElement('button');
-      button.type = 'button'; button.className = 'button button-secondary';
-      button.textContent = label; button.addEventListener('click', handler);
-      return button;
-    };
-    if (researchIntelligenceDrill) {
-      section.append(action('All intelligence opportunities', () => { researchIntelligenceDrill = ''; renderResearchCentre(); }));
-      if (group.key === 'conflicts') {
-        const label = document.createElement('label');
-        const toggle = document.createElement('input');
-        toggle.type = 'checkbox'; toggle.checked = researchIntelligenceClosed;
-        toggle.addEventListener('change', () => { researchIntelligenceClosed = toggle.checked; renderResearchCentre(); });
-        label.append(toggle, document.createTextNode(' Include resolved and ignored conflicts'));
-        section.append(label);
-      }
+    if (group.key === 'conflicts') {
+      const label = document.createElement('label');
+      const toggle = document.createElement('input');
+      toggle.type = 'checkbox'; toggle.checked = researchIntelligenceClosed;
+      toggle.addEventListener('change', () => { researchIntelligenceClosed = toggle.checked; renderResearchCentre(); });
+      label.append(toggle, document.createTextNode(' Include resolved and ignored conflicts'));
+      section.append(label);
     }
     if (!rows.length) {
       section.append(researchEmptyState('Nothing to review', 'No ' + group.title.toLocaleLowerCase() + ' found in this tree.'));
-      if (!researchIntelligenceDrill && group.key === 'conflicts') section.append(action('Review Conflicting Facts', () => {
-        researchIntelligenceDrill = 'conflicts'; researchIntelligenceShown = 50; renderResearchCentre();
-      }));
       fragment.append(section);
       continue;
     }
-    const list = document.createElement('ul');
-    list.className = 'research-intel-list';
-    for (const row of rows.slice(0, researchIntelligenceDrill ? researchIntelligenceShown : 25)) {
-      const item = document.createElement('li');
-      item.className = 'research-intel-item';
-      const who = document.createElement('button');
-      who.type = 'button';
-      who.className = 'research-notable-person';
-      who.textContent = row.personName || row.personId;
-      who.addEventListener('click', () => setFocus(row.personId, false));
-      const detail = document.createElement('span');
-      detail.className = 'research-intel-detail';
-      if (group.key === 'conflicts') detail.textContent = `${row.label}: ${row.values.map((v) => v.value).join(' vs ')}`;
-      else if (group.key === 'gaps') detail.textContent = `${row.years} year gap: ${row.from.year} → ${row.to.year} · try ${row.suggestions.slice(0, 3).join(', ')}`;
-      else detail.textContent = `${row.title} — ${row.reason}`;
-      item.append(who, detail);
-      if (researchIntelligenceDrill && group.key === 'gaps') {
-        const context = document.createElement('p');
-        context.textContent = `Start event: ${row.from.label} (${row.from.year}) ${row.from.place || ''} · End event: ${row.to.label} (${row.to.year}) ${row.to.place || ''} · Suggested missing records: ${row.suggestions.join(', ')}`;
-        item.append(context);
-      }
-      if (researchIntelligenceDrill && group.key === 'recommendations') {
-        const records = document.createElement('p');
-        records.textContent = `Suggested record types: ${row.recordTypes.join(', ')}`;
-        const sources = document.createElement('p');
-        sources.append(document.createTextNode('Suggested sources: '));
-        if (!row.suggestedSources.length) sources.append(document.createTextNode('Use existing notes and citations, or consult the source library.'));
-        for (const [index, source] of row.suggestedSources.entries()) {
-          if (index) sources.append(document.createTextNode(', '));
-          const link = document.createElement('a');
-          link.textContent = source.name;
-          if (/^https?:\/\//i.test(source.url)) {
-            link.href = source.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
-          }
-          sources.append(link);
-        }
-        item.append(records, sources);
-      }
-      if (researchIntelligenceDrill && group.key === 'conflicts') {
-        for (const value of row.values) {
-          const evidence = document.createElement('p');
-          evidence.textContent = `${value.value} · Sources: ${value.sources.length ? value.sources.map((id) => `${id}: ${state.sources.get(id)?.title || 'Untitled source'}`).join('; ') : 'No cited sources'} · Events: ${value.events.map((event) => `${event.type} ${event.date || 'Undated'} ${event.place || ''}${event.familyId ? ` [${event.familyId}]` : ''}`).join('; ')}`;
-          item.append(evidence);
-        }
-        const status = document.createElement('select');
-        status.setAttribute('aria-label', `Conflict status for ${row.personName}: ${row.label}`);
-        for (const value of conflictStatuses) status.append(new Option(value[0].toUpperCase() + value.slice(1), value));
-        status.value = row.status;
-        status.addEventListener('change', () => {
-          if (!conflictStatusSet(row.id, status.value)) { status.value = row.status; return; }
-          renderDetails();
-          renderResearchCentre();
-        });
-        item.append(status);
-      }
-      list.append(item);
+    const byPerson = new Map();
+    for (const row of rows) {
+      if (!state.people.has(row.personId)) continue;
+      if (!byPerson.has(row.personId)) byPerson.set(row.personId, []);
+      byPerson.get(row.personId).push(row);
     }
-    section.append(list);
-    if (!researchIntelligenceDrill) section.append(action(`Review ${group.title}`, () => {
-      researchIntelligenceDrill = group.key; researchIntelligenceShown = 50; renderResearchCentre();
-    }));
-    else if (rows.length > researchIntelligenceShown) section.append(action('Show 50 more findings', () => {
-      researchIntelligenceShown += 50; renderResearchCentre();
-    }));
+    researchPagedList(section, [...byPerson.keys()].map((id) => state.people.get(id)), {
+      shown: researchDrill.shown,
+      decorateCard: (card, person) => {
+        const findings = document.createElement('ul');
+        findings.className = 'research-intel-list';
+        for (const row of byPerson.get(person.id)) {
+          const item = document.createElement('li');
+          item.className = 'research-intel-item';
+          const detail = document.createElement('span');
+          detail.className = 'research-intel-detail';
+          if (group.key === 'conflicts') detail.textContent = researchConflictDescription(row);
+          else detail.textContent = `${row.years} year gap: ${row.from.year} → ${row.to.year} · try ${row.suggestions.slice(0, 3).join(', ')}`;
+          item.append(detail);
+          if (group.key === 'gaps') {
+            const context = document.createElement('p');
+            context.textContent = `Start event: ${row.from.label} (${row.from.year}) ${row.from.place || ''} · End event: ${row.to.label} (${row.to.year}) ${row.to.place || ''} · Suggested missing records: ${row.suggestions.join(', ')}`;
+            item.append(context);
+          }
+          findings.append(item);
+        }
+        card.insertBefore(findings, card.querySelector('.research-person-actions'));
+      }
+    });
     fragment.append(section);
   }
-  if (window.KINSHIP_ANALYTICS_DEBUG === true) {
+  if (!category && window.KINSHIP_ANALYTICS_DEBUG === true) {
     const diagnostics = researchSection('Analytics diagnostics', 'Developer-only cache metrics; enable with window.KINSHIP_ANALYTICS_DEBUG = true.');
     const stats = analyticsStatsSnapshot();
     const metrics = document.createElement('p');
@@ -2660,7 +2720,6 @@ function renderResearchCentre() {
       case 'opportunities': renderResearchOpportunities(container); break;
       case 'backlog': case 'completed': case 'brick-walls': renderResearchBacklog(container); break;
       case 'board': renderResearchBoard(container); break;
-      case 'sources': renderResearchSources(container); break;
       case 'workspace': renderResearchWorkspace(container); break;
       case 'preview': renderResearchPreview(container); break;
       case 'statistics': container.append(researchStatisticsSection(researchAnalysis())); break;
@@ -2692,6 +2751,7 @@ function researchSetTab(tab) {
 // ---------- Page mode ----------
 
 function setResearchCentreMode(on) {
+  if (on && state.timelineMode) setTimelineMode(false);
   const ui = researchElements();
   if (!ui.view) return;
   if (on && !state.people.size) {
@@ -2729,7 +2789,11 @@ function researchCentreModeIsOn() {
 function syncResearchCentreControls() {
   const count = researchRecordsMap().size;
   const option = document.querySelector('#viewSwitch option[value="research"]');
-  if (option) option.textContent = count ? `Research Centre (${count.toLocaleString()})` : 'Research Centre';
+  if (option) {
+    option.textContent = count ? `Research Centre (${count.toLocaleString()})` : 'Research Centre';
+    const label = document.querySelector('#viewPanel [data-view="research"] span');
+    if (label) label.textContent = option.textContent;
+  }
   for (const button of document.querySelectorAll('[data-research-backlog-toggle]')) {
     const personId = button.dataset.researchBacklogToggle;
     const on = researchIsInBacklog(personId);
@@ -2926,7 +2990,10 @@ document.addEventListener('click', (event) => {
   const openEvent = target.closest?.('[data-research-open-event]');
   if (openEvent) {
     event.preventDefault();
-    researchOpenEvent(openEvent.dataset.personId, openEvent.dataset.eventType);
+    researchOpenEvent(openEvent.dataset.personId, openEvent.dataset.eventType, {
+      ordinal: openEvent.dataset.eventOrdinal ? Number(openEvent.dataset.eventOrdinal) : null,
+      familyId: openEvent.dataset.familyId || ''
+    });
     return;
   }
   const sourceToggle = target.closest?.('[data-research-source-toggle]');
@@ -2936,7 +3003,7 @@ document.addEventListener('click', (event) => {
     if (researchDisabledSources.has(id)) researchDisabledSources.delete(id);
     else researchDisabledSources.add(id);
     saveResearchCentre();
-    renderResearchCentre();
+    refreshResearchSourceSettings();
     return;
   }
   const sourceRemove = target.closest?.('[data-research-source-remove]');
@@ -2945,7 +3012,7 @@ document.addEventListener('click', (event) => {
     const id = String(sourceRemove.dataset.researchSourceRemove).toLowerCase();
     researchCustomSources = researchCustomSources.filter((source) => source.id !== id);
     saveResearchCentre();
-    renderResearchCentre();
+    refreshResearchSourceSettings();
     return;
   }
   const sourceAdd = target.closest?.('[data-research-source-add]');
@@ -3002,7 +3069,7 @@ document.addEventListener('change', (event) => {
     if (Number.isFinite(value)) {
       researchPriorityOverrides.set(id, researchClamp(value, 0, 100));
       saveResearchCentre();
-      renderResearchCentre();
+      refreshResearchSourceSettings();
     }
   }
 });

@@ -106,9 +106,10 @@ async function attachmentPreviewText(file) {
 
 // Shows one attachment. `file` may be null for a recorded path whose file is
 // missing, which still gets a card explaining the situation.
-async function openAttachmentPreview({ file, path, name, people = [], event = '' }) {
+async function openAttachmentPreview({ file, path, name, people = [], event = '', gallery = [], galleryIndex = 0 }) {
   const ui = attachmentPreviewElements();
   if (!ui) return;
+  ui.dialog.classList.toggle('is-event-image-gallery', gallery.length > 0);
   const current = { file, path, name };
   attachmentPreviewCurrent = current;
   const displayName = name || file?.name || String(path || '').split(/[\\/]/).pop() || 'Attachment';
@@ -124,6 +125,19 @@ async function openAttachmentPreview({ file, path, name, people = [], event = ''
   ui.locate.hidden = !path;
   ui.locate.dataset.attachmentPath = path || '';
   ui.external.hidden = !file;
+  const previous = ui.dialog.querySelector('#attachmentPreviewPrevious');
+  const next = ui.dialog.querySelector('#attachmentPreviewNext');
+  const position = ui.dialog.querySelector('#attachmentPreviewPosition');
+  if (previous && next && position) {
+    const showGallery = gallery.length > 1;
+    previous.hidden = next.hidden = position.hidden = !showGallery;
+    previous.disabled = galleryIndex <= 0;
+    next.disabled = galleryIndex >= gallery.length - 1;
+    position.textContent = showGallery ? `${galleryIndex + 1} of ${gallery.length}` : '';
+    const navigate = (index) => openAttachmentPreview({ ...gallery[index], gallery, galleryIndex: index });
+    previous.onclick = () => navigate(galleryIndex - 1);
+    next.onclick = () => navigate(galleryIndex + 1);
+  }
   ui.external.dataset.attachmentExternal = '';
   ui.external.onclick = () => {
     if (!file) return;

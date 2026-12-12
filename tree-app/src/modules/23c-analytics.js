@@ -112,6 +112,8 @@ function analyticsFingerprint(person, events) {
 }
 
 function analyticsInvalidate(personId) {
+  if (typeof familyEventGraph !== 'undefined') familyEventGraph = null;
+  if (typeof timelineInvalidate === 'function') timelineInvalidate();
   if (typeof researchSummaryInvalidate === 'function') researchSummaryInvalidate(personId ? `person:${personId}` : 'tree-change', personId);
   if (personId) {
     analyticsCache.delete(personId);

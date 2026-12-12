@@ -1,6 +1,6 @@
 {
   "eol": "lf",
-  "totalLines": 24372,
+  "totalLines": 30063,
   "orderRulesComment": "Order matters: app.js is assembled in this sequence. build-app.js refuses to build when a rule below is broken, and refuses to build at all when a module file exists that is not listed here. Add new modules explicitly, in the right place.",
   "orderRules": [
     {
@@ -95,183 +95,218 @@
     {
       "file": "08-media.js",
       "from": 1061,
-      "to": 1434,
-      "lines": 374,
+      "to": 1430,
+      "lines": 370,
       "name": "Media handling (index, storage, resolution)"
     },
     {
       "file": "09-selections.js",
-      "from": 1435,
-      "to": 2321,
-      "lines": 887,
+      "from": 1431,
+      "to": 2289,
+      "lines": 859,
       "name": "Selections and per-tree storage keys"
     },
     {
       "file": "10-rendering.js",
-      "from": 2322,
-      "to": 7469,
-      "lines": 5148,
+      "from": 2290,
+      "to": 7648,
+      "lines": 5359,
       "name": "Rendering (tree, roster, details, media library, reports)"
     },
     {
       "file": "11-editors.js",
-      "from": 7470,
-      "to": 9193,
-      "lines": 1724,
+      "from": 7649,
+      "to": 9631,
+      "lines": 1983,
       "name": "Editors and dialogs (person, life events, relationships, deletion)"
     },
     {
       "file": "12-directory.js",
-      "from": 9194,
-      "to": 10135,
+      "from": 9632,
+      "to": 10573,
       "lines": 942,
       "name": "Directory, duplicate finder and birth-country suggestions"
     },
     {
       "file": "13-import.js",
-      "from": 10136,
-      "to": 12958,
-      "lines": 2823,
+      "from": 10574,
+      "to": 13386,
+      "lines": 2813,
       "name": "GEDCOM import, merging and saving"
     },
     {
       "file": "14-map-print.js",
-      "from": 12959,
-      "to": 14039,
-      "lines": 1081,
+      "from": 13387,
+      "to": 14495,
+      "lines": 1109,
       "name": "Map, print, defaults, about/help and startup wiring"
     },
     {
       "file": "15-media-organise.js",
-      "from": 14040,
-      "to": 14763,
+      "from": 14496,
+      "to": 15219,
       "lines": 724,
       "name": "Media folder organisation (person folders, archive, GEDCOM rewrite)"
     },
     {
       "file": "16-duplicate-media.js",
-      "from": 14764,
-      "to": 15329,
+      "from": 15220,
+      "to": 15785,
       "lines": 566,
       "name": "Duplicate media files (exact copies, archive or delete)"
     },
     {
       "file": "17-orphan-records.js",
-      "from": 15330,
-      "to": 15591,
+      "from": 15786,
+      "to": 16047,
       "lines": 262,
       "name": "Orphan records (people with no family links)"
     },
     {
       "file": "19-tree-maintenance.js",
-      "from": 15592,
-      "to": 16203,
-      "lines": 612,
+      "from": 16048,
+      "to": 16814,
+      "lines": 767,
       "name": "Tree Maintenance (dashboard: data quality, media, repair, optimisation, statistics)"
     },
     {
+      "file": "19b-duplicate-life-events.js",
+      "from": 16815,
+      "to": 17228,
+      "lines": 414,
+      "name": "Duplicate life events (conservative matching, reviewed selective cleanup)"
+    },
+    {
       "file": "20-media-validation.js",
-      "from": 16204,
-      "to": 16677,
+      "from": 17229,
+      "to": 17702,
       "lines": 474,
       "name": "Media validation (missing files, invalid paths, broken links)"
     },
     {
       "file": "21-attachment-preview.js",
-      "from": 16678,
-      "to": 16927,
-      "lines": 250,
+      "from": 17703,
+      "to": 17966,
+      "lines": 264,
       "name": "Attachment preview (text, safe HTML, external documents)"
     },
     {
       "file": "22-smart-match.js",
-      "from": 16928,
-      "to": 17056,
+      "from": 17967,
+      "to": 18095,
       "lines": 129,
       "name": "Smart file matching (suggest a person for an unlinked file)"
     },
     {
       "file": "22-favourites.js",
-      "from": 17057,
-      "to": 17495,
-      "lines": 439,
+      "from": 18096,
+      "to": 18681,
+      "lines": 586,
       "name": "Favourites (bookmarked people and the Favourites page)"
     },
     {
       "file": "22b-activity.js",
       "name": "Recent GEDCOM activity (bounded change log for the Welcome dashboard)",
-      "from": 17496,
-      "to": 17733,
+      "from": 18682,
+      "to": 18919,
       "lines": 238
     },
     {
       "file": "23-research-core.js",
-      "from": 17734,
-      "to": 18325,
+      "from": 18920,
+      "to": 19511,
       "lines": 592,
       "name": "Research Centre core (research/queue scores, opportunities, source URL rules)"
     },
     {
       "file": "23b-research-journal.js",
       "name": "Research journal and hypotheses (per-person notes and theories, persisted per GEDCOM)",
-      "from": 18326,
-      "to": 18605,
+      "from": 19512,
+      "to": 19791,
       "lines": 280
     },
     {
       "file": "23c-analytics.js",
       "name": "Research analytics engine (cached per-person fact analysis for conflicts, gaps, recommendations)",
-      "from": 18606,
-      "to": 18899,
-      "lines": 294
+      "from": 19792,
+      "to": 20087,
+      "lines": 296
     },
     {
       "file": "23d-research-intelligence.js",
       "name": "Research intelligence (conflict, timeline-gap and recommendation detection over the analytics cache)",
-      "from": 18900,
-      "to": 19657,
-      "lines": 758
+      "from": 20088,
+      "to": 20866,
+      "lines": 779
     },
     {
       "file": "23e-research-preferences.js",
       "name": "Research Centre preferences (tab, quick filter, gap sort, status scope; persisted per GEDCOM)",
-      "from": 19658,
-      "to": 19725,
+      "from": 20867,
+      "to": 20934,
       "lines": 68
     },
     {
+      "file": "23f-biography.js",
+      "name": "Biography Builder (narrative biography generated from recorded facts, journal and hypotheses; printed, never written to the GEDCOM)",
+      "from": 20935,
+      "to": 22307,
+      "lines": 1373
+    },
+    {
+      "file": "23g-historical-events.js",
+      "name": "Historical event repository",
+      "from": 22308,
+      "to": 23962,
+      "lines": 1655
+    },
+    {
+      "file": "23h-timeline.js",
+      "name": "Selected-person timeline workspace",
+      "from": 23963,
+      "to": 24408,
+      "lines": 446
+    },
+    {
+      "file": "23i-family-events.js",
+      "name": "Shared Family Events and participant references",
+      "from": 24409,
+      "to": 25283,
+      "lines": 875
+    },
+    {
       "file": "24-research-centre.js",
-      "from": 19726,
-      "to": 22824,
-      "lines": 3099,
+      "from": 25284,
+      "to": 28449,
+      "lines": 3166,
       "name": "Research Centre page (dashboard, opportunities, backlog, board, sources, workspace)"
     },
     {
       "file": "25-media-classification.js",
-      "from": 22825,
-      "to": 23003,
+      "from": 28450,
+      "to": 28628,
       "lines": 179,
       "name": "25-media-classification.js"
     },
     {
       "file": "26-media-classification-tool.js",
-      "from": 23004,
-      "to": 23423,
+      "from": 28629,
+      "to": 29048,
       "lines": 420,
       "name": "26-media-classification-tool.js"
     },
     {
       "file": "27-administration.js",
-      "from": 23424,
-      "to": 23893,
-      "lines": 470,
+      "from": 29049,
+      "to": 29573,
+      "lines": 525,
       "name": "27-administration.js"
     },
     {
       "file": "18-historical-gazetteer.js",
-      "from": 23894,
-      "to": 24372,
-      "lines": 479,
+      "from": 29574,
+      "to": 30063,
+      "lines": 490,
       "name": "Historical gazetteer (offline historic place resolution, UI and admin tools; closes the app IIFE)"
     }
   ]

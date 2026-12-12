@@ -12,10 +12,10 @@ const read = (f) => fs.readFileSync(path.join(modules, f), 'utf8');
 const HEAD = '0 HEAD\n1 GEDC\n2 VERS 5.5.1\n2 FORM LINEAGE-LINKED\n1 CHAR UTF-8\n';
 const TRLR = '0 TRLR\n';
 
-function makeContext(gedcom) {
+function makeContext(gedcom, threshold = 15) {
   const storage = new Map();
   const ctx = vm.createContext({
-    state: {}, window: {}, console, Map, Set, JSON, Math, Date, String, Number, Object, Array, Boolean, Error,
+    state: {}, window: {}, console, Map, Set, JSON, Math, Date, String, Number, Object, Array, Boolean, Error, URL,
     readSelection: (k) => (storage.has(k) ? JSON.parse(storage.get(k)) : null),
     storeSelection: (k, v) => { storage.set(k, JSON.stringify(v)); return true; },
     showToast() { }, document: { querySelector: () => null, querySelectorAll: () => [] }
@@ -30,6 +30,7 @@ function makeContext(gedcom) {
   ctx.personName = (id) => ctx.state.people.get(id)?.name || '';
   ctx.state = vm.runInContext('parseGedcom', ctx)(gedcom);
   ctx.state.fileName = 'test.ged';
+  if (threshold !== null) ctx.researchGapThresholdSet(threshold);
   return ctx;
 }
 
@@ -64,6 +65,51 @@ test('recommendations reuse the source catalogue, journals and hypotheses withou
   const closed = ctx.recommendationsFor('I1');
   assert.ok(!closed.some((row) => /journal-review|hypothesis-evidence/.test(row.id)));
   assert.equal(ctx.analyticsStatsSnapshot().rebuilds, builds, 'research notes change recommendations, not the GEDCOM analytics');
+});
+
+test('approved historical context enriches existing recommendations and invalidates caches on edits', () => {
+  const ctx = makeContext(HEAD + '0 @I1@ INDI\n1 NAME Alex /Example/\n1 BIRT\n2 DATE 1740\n'
+    + '1 EVEN\n2 TYPE Military Service\n2 DATE 1759\n1 DEAT\n2 DATE 1800\n' + TRLR);
+  vm.runInContext(read('23g-historical-events.js'), ctx);
+  const link = { id: 'l1', personId: 'I1', eventId: 'seven-years-war', status: 'suggested',
+    commentary: '', researchNotes: '', journalIds: [], hypothesisIds: [] };
+  const reason = () => ctx.recommendationsFor('I1').find((row) => row.id === 'I1:military').reason;
+  const before = reason();
+  ctx.historicalLinkSave(link);
+  assert.equal(reason(), before, 'a suggestion does not contribute');
+  ctx.historicalLinkSave({ ...link, status: 'approved' });
+  assert.match(reason(), /Seven Years' War.*not evidence of personal impact/);
+  const event = ctx.historicalEventsList().find((item) => item.id === link.eventId);
+  ctx.historicalEventSave({ ...event, title: 'Edited example war' });
+  assert.match(reason(), /Edited example war/);
+  ctx.historicalLinkSave({ ...link, status: 'rejected' });
+  assert.equal(reason(), before);
+});
+
+test('historical recommendations scale with a large tree and sparse approved links', (t) => {
+  const ctx = makeContext(HEAD + '0 @I0@ INDI\n1 NAME Example /Fixture/\n' + TRLR);
+  for (let i = 0; i < 100000; i++) {
+    const id = `I${i}`;
+    ctx.state.people.set(id, { id, name: `Example ${i}`, events: [
+      { type: 'birth', date: '1880' }, { type: 'death', date: '1940' }, { type: 'occupation', date: '1900' }
+    ] });
+  }
+  const overrides = Object.fromEntries(Array.from({ length: 200 }, (_, i) =>
+    [`example-${i}`, { id: `example-${i}`, title: `Example event ${i}`, category: 'Economic', startDate: '1900' }]));
+  const links = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`I${i}`, [{
+    id: `link-${i}`, personId: `I${i}`, eventId: `example-${i % 200}`, status: 'approved',
+    commentary: '', researchNotes: '', journalIds: [], hypothesisIds: []
+  }]]));
+  ctx.storeSelection('kinship-atlas:historical-events:v1', { version: 1, overrides, deletedIds: [] });
+  ctx.storeSelection('kinship-atlas:historical-links:v1', { version: 1, trees: { 'test.ged': links } });
+  vm.runInContext(read('23g-historical-events.js'), ctx);
+  const start = performance.now();
+  const summary = ctx.researchSummary();
+  const elapsed = performance.now() - start;
+  assert.equal(summary.people, 100000);
+  assert.match(ctx.recommendationsFor('I500').find((row) => row.id === 'I500:occupation-records').reason, /Example event 100/);
+  assert.doesNotMatch(ctx.recommendationsFor('I99999').find((row) => row.id === 'I99999:occupation-records').reason, /Approved historical context/);
+  t.diagnostic(`Historical recommendations: 100,000 fictional people, 200 events and 1,000 approved links in ${elapsed.toFixed(1)} ms.`);
 });
 
 test('a 100000-person summary shares source queries and updates one edited profile without another tree walk', (t) => {
@@ -402,10 +448,11 @@ test('undated events never create a gap', () => {
   assert.equal(gaps[0].years, 30);
 });
 
-test('gaps exceed the threshold, respect date ranges and exclude post-death records', () => {
+test('gaps include the threshold, respect date ranges and exclude post-death records', () => {
   const ctx = makeContext(HEAD
     + '0 @I1@ INDI\n1 NAME Alex /Example/\n1 BIRT\n2 DATE BET 1880 AND 1890\n1 MARR\n2 DATE 1905\n1 DEAT\n2 DATE 1920\n1 BURI\n2 DATE 1940\n' + TRLR);
-  assert.equal(ctx.gapsFor('I1').length, 0, '15-year gaps and post-death burial are not life-event gaps');
+  assert.equal(ctx.gapsFor('I1', 16).length, 0, 'shorter gaps and post-death burial are not life-event gaps');
+  assert.equal(ctx.gapsFor('I1').length, 2, 'gaps equal to the threshold are included');
   assert.equal(ctx.gapsFor('I1', 14).length, 2);
   assert.equal(ctx.researchGapThresholdSet(14), true);
   assert.equal(ctx.gapsFor('I1').length, 2);
@@ -413,6 +460,35 @@ test('gaps exceed the threshold, respect date ranges and exclude post-death reco
   assert.equal(ctx.researchGapThreshold(), 14, 'the threshold survives reload');
   assert.equal(ctx.researchGapThresholdSet(0), false);
   assert.equal(ctx.researchGapThreshold(), 14);
+});
+
+test('the default gap cutoff includes exactly 80 years and excludes 79 years', () => {
+  const ctx = makeContext(HEAD
+    + '0 @I1@ INDI\n1 NAME Alex /Example/\n1 BIRT\n2 DATE 1800\n1 DEAT\n2 DATE 1880\n'
+    + '0 @I2@ INDI\n1 NAME Robin /Example/\n1 BIRT\n2 DATE 1800\n1 DEAT\n2 DATE 1879\n' + TRLR, null);
+  assert.equal(ctx.researchGapThreshold(), 80);
+  assert.equal(ctx.gapsFor('I1').length, 1);
+  assert.equal(ctx.gapsFor('I2').length, 0);
+});
+
+test('different occupations on the same date and place are never conflicts', () => {
+  const ctx = makeContext(HEAD + '0 @I1@ INDI\n1 NAME Alex /Example/\n'
+    + '1 OCCU Farmer\n2 DATE 1900\n2 PLAC Example town\n'
+    + '1 OCCU Teacher\n2 DATE 1900\n2 PLAC Example town\n' + TRLR);
+  assert.equal(ctx.conflictsFor('I1').length, 0);
+});
+
+test('different military events on the same date and place are never conflicts', () => {
+  const ctx = makeContext(HEAD + '0 @I1@ INDI\n1 NAME Alex /Example/\n'
+    + '1 EVEN Infantry\n2 TYPE Military Service\n2 DATE 1916\n2 PLAC Example town\n'
+    + '1 EVEN Navy\n2 TYPE Military Service\n2 DATE 1916\n2 PLAC Example town\n'
+    + '1 EVEN Enlistment\n2 TYPE Military\n2 DATE 1916\n2 PLAC Example town\n'
+    + '1 EVEN Discharge\n2 TYPE Military\n2 DATE 1916\n2 PLAC Example town\n'
+    + '1 MILT Army\n2 DATE 1916\n2 PLAC Example town\n'
+    + '1 MILT Reserve\n2 DATE 1916\n2 PLAC Example town\n'
+    + '1 BIRT\n2 DATE 1880\n1 BIRT\n2 DATE 1885\n' + TRLR);
+  assert.deepEqual(Array.from(ctx.conflictsFor('I1'), (row) => row.label), ['Birth date']);
+  assert.ok(ctx.recommendationsFor('I1').some((row) => /Military/.test(row.title)), 'military research guidance is retained');
 });
 
 // --- Checkpoint 4: recommendations ------------------------------------------

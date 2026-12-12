@@ -81,6 +81,29 @@ test('browser choices override matching file entries without dropping other save
   assert.equal(h.writes(), 0);
 });
 
+test('tree-scoped event selections use the newest whole snapshot instead of a stale browser copy', async () => {
+  for (const key of ['kinship-atlas:historical-links:v1', 'kinship-atlas:family-events:v1', 'kinship-atlas:event-favourites:v1']) {
+  const older = { version: 1, updatedAt: 10, trees: { old: {} } };
+  const newer = { version: 1, updatedAt: 20, trees: { newer: {} } };
+  const fromHelper = harness({ saved: { [key]: newer }, local: { [key]: older } });
+  await fromHelper.context.loadHelperSelections();
+  assert.deepEqual(JSON.parse(JSON.stringify(fromHelper.context.readSelection(key))), newer);
+  const fromBrowser = harness({ saved: { [key]: older }, local: { [key]: newer } });
+  await fromBrowser.context.loadHelperSelections();
+  assert.deepEqual(JSON.parse(JSON.stringify(fromBrowser.context.readSelection(key))), newer);
+  }
+});
+
+test('saving a selection preserves other records in the helper file', async () => {
+  const saved = { 'kinship-atlas:research-journal:v1': { trees: { example: { note: 'synthetic' } } }, 'future-setting': ['untouched'] };
+  const h = harness({ saved });
+  await h.context.loadHelperSelections();
+  h.context.storeSelection('kinship-atlas:event-favourites:v1', { version: 1, trees: {} });
+  await h.context.syncSelectionsToHelper();
+  assert.deepEqual(h.posts.at(-1).selections['kinship-atlas:research-journal:v1'], saved['kinship-atlas:research-journal:v1']);
+  assert.deepEqual(h.posts.at(-1).selections['future-setting'], saved['future-setting']);
+});
+
 test('a quota failure cannot make stale browser values override the latest file-backed choice', async () => {
   const h = harness({
     saved: { [oldKey]: { I1: 'portrait.jpg' } },

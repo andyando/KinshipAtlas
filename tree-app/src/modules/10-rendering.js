@@ -57,6 +57,7 @@
     elements.reportsButton.disabled = false;
     elements.mediaLibraryButton.disabled = false;
     document.querySelector('#viewSwitch').disabled = false;
+    document.querySelector('#viewMenuButton').disabled = false;
     document.querySelector('#mediaLibraryMenuButton').disabled = false;
     document.querySelector('#treeMaintenanceMenuButton').disabled = false;
     // A different tree may have different favourites, so the page and its count
@@ -773,7 +774,7 @@
         // View All: opens the screen that owns this kind of item.
         const viewAll = document.createElement('button');
         viewAll.type = 'button';
-        viewAll.className = 'dashboard-viewall';
+        viewAll.className = 'button button-secondary dashboard-viewall';
         viewAll.textContent = 'View All';
         viewAll.addEventListener('click', () => dashboardViewAll(group.view));
         block.append(viewAll);
@@ -854,6 +855,7 @@
   }
 
   function showTreeWelcome() {
+    if (state.timelineMode) setTimelineMode(false);
     if (state.reportsMode) setReportsMode(false);
     if (state.mediaLibraryMode) setMediaLibraryMode(false);
     if (state.pedigreeMode) setPedigreeMode(false);
@@ -863,11 +865,13 @@
     if (favouritesModeIsOn()) setFavouritesMode(false);
     if (researchCentreModeIsOn()) setResearchCentreMode(false);
     setTreeWelcomeMode(true);
+    document.querySelector('#viewSwitch').value = '';
     renderRoster();
     renderTreeWelcome();
   }
 
   function renderGraph() {
+    if (state.timelineMode) { renderTimelineView(); return; }
     const selected = state.people.get(state.selectedId);
     elements.canvas.replaceChildren();
     if (!selected) {
@@ -1446,7 +1450,7 @@
     return result;
   }
 
-  function renderEventMedia(lifeEvent) {
+  function renderEventMedia(lifeEvent, { imageGallery = false } = {}) {
     const paths = lifeEvent.mediaPaths || [];
     if (!paths.length) return null;
     const visibleLimit = 4;
@@ -1462,6 +1466,8 @@
     strip.className = 'event-media-strip';
     const items = [];
     let missing = 0;
+    const gallery = imageGallery ? paths.map((path) => ({ path, file: resolveMediaFile(path) }))
+      .filter(({ file }) => file && isImageFile(file) && isRenderableImage(file.name)) : [];
     for (const path of paths) {
       const file = resolveMediaFile(path);
       if (!file) { missing += 1; continue; }
@@ -1477,6 +1483,11 @@
         image.alt = file.name;
         image.loading = 'lazy';
         link.append(image);
+        const index = gallery.findIndex((entry) => entry.path === path);
+        if (index >= 0) link.addEventListener('click', (event) => {
+          event.preventDefault();
+          openAttachmentPreview({ ...gallery[index], gallery, galleryIndex: index });
+        });
       } else {
         link.className = 'event-media-file';
         link.textContent = file.name;
@@ -1600,13 +1611,68 @@
     return button;
   }
 
+  let showHistoricalLifeEvents = true;
+  let showRelationshipLifeEvents = true;
+  let showFamilyLifeEvents = true;
+
   function renderEvents(person) {
-    const events = [...person.events, ...marriageEventsFor(person)].sort((a, b) => {
-      const aYear = Number(yearFrom(a.date)) || 9999;
-      const bYear = Number(yearFrom(b.date)) || 9999;
-      return aYear - bYear;
+    const events = [...person.events, ...marriageEventsFor(person)].map((event) => {
+      const range = analyticsDateRange(event.date);
+      const year = Number(yearFrom(event.date));
+      return { event, sortDate: range && Number.isFinite(range.from) ? range.from : year ? Date.UTC(year, 0, 1) : Infinity };
     });
     const eventSection = section('Life events');
+    const toggles = document.createElement('div');
+    toggles.className = 'life-event-toggles';
+    const addToggle = (text, className, checked, update) => {
+      const label = document.createElement('label');
+      label.className = `siblings-toggle ${className}`;
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.setAttribute('role', 'switch');
+      input.checked = checked;
+      input.addEventListener('change', () => {
+        update(input.checked);
+        renderDetails();
+        document.querySelector(`.${className} input`)?.focus();
+      });
+      const caption = document.createElement('span');
+      caption.textContent = text;
+      const status = document.createElement('span');
+      status.className = 'siblings-toggle-state';
+      status.setAttribute('aria-hidden', 'true');
+      label.append(input, caption, status);
+      toggles.append(label);
+    };
+    addToggle('Historical Events', 'historical-events-toggle', showHistoricalLifeEvents, (checked) => { showHistoricalLifeEvents = checked; });
+    addToggle('Relationship Events', 'relationship-events-toggle', showRelationshipLifeEvents, (checked) => { showRelationshipLifeEvents = checked; });
+    addToggle('Family Events', 'family-events-toggle', showFamilyLifeEvents, (checked) => { showFamilyLifeEvents = checked; });
+    eventSection.body.append(toggles);
+    if (showRelationshipLifeEvents) {
+      for (const relationship of timelineRelationshipEvents(person)) events.push({ relationship, sortDate: relationship.sortDate });
+    }
+    if (showFamilyLifeEvents && typeof familyEventsFor === 'function') {
+      try {
+        const shared = familyEventsFor(person.id);
+        for (const entry of shared.slice(0, 100)) events.push({ sharedFamily: entry, sortDate: timelineDate(entry.event.startDate, true).range?.from ?? Infinity });
+        if (shared.length > 100) eventSection.body.append(familyEventButton(`View all ${shared.length} Family Events`, () => openFamilyEventReport(person.id, 'Timeline')));
+      } catch (error) {
+        console.error('Family life events could not be read.', error);
+        eventSection.body.append(familyEventNode('p', 'form-error', error.message));
+      }
+    }
+    if (showHistoricalLifeEvents) {
+      try {
+        for (const historical of historicalRelevantTimeline(person)) events.push({ historical, sortDate: Date.parse(historical.date) });
+      } catch (error) {
+        console.error('Historical life events could not be read.', error);
+        const message = document.createElement('p');
+        message.className = 'form-error';
+        message.textContent = 'Historical events could not be read.';
+        eventSection.body.append(message);
+      }
+    }
+    events.sort((a, b) => a.sortDate - b.sortDate);
     if (!events.length) {
       const empty = document.createElement('div');
       empty.className = 'event-detail';
@@ -1615,7 +1681,80 @@
     } else {
       const list = document.createElement('div');
       list.className = 'event-list';
-      for (const event of events) {
+      for (const row of events) {
+        if (row.relationship) {
+          const item = document.createElement('div');
+          item.className = 'event-item relationship-life-event';
+          const icon = document.createElement('span');
+          icon.className = 'event-icon';
+          icon.append(createButtonIcon(row.relationship.event.type === 'BIRT' ? 'birth' : 'death'));
+          const marker = document.createElement('span');
+          marker.className = 'event-marker other';
+          const body = document.createElement('span');
+          const label = document.createElement('span');
+          label.className = 'event-label';
+          label.textContent = row.relationship.title;
+          const detail = document.createElement('span');
+          detail.className = 'event-detail';
+          detail.textContent = [row.relationship.event.date, row.relationship.event.place].filter(Boolean).join(' — ');
+          body.append(label, detail);
+          item.append(icon, marker, body);
+          list.append(item);
+          continue;
+        }
+        if (row.sharedFamily) {
+          list.append(familyEventCard(row.sharedFamily.event));
+          continue;
+        }
+        if (row.historical) {
+          const historical = row.historical;
+          const item = document.createElement('button');
+          item.type = 'button';
+          item.className = 'event-item historical-life-event';
+          item.title = 'View historical event details';
+          item.addEventListener('click', () => openHistoricalEventDetails(historical.event.id));
+          const icon = document.createElement('span');
+          icon.className = 'event-icon';
+          icon.append(createButtonIcon('book'));
+          const marker = document.createElement('span');
+          marker.className = 'event-marker other';
+          const body = document.createElement('span');
+          const label = document.createElement('span');
+          label.className = 'event-label';
+          label.textContent = `${historical.event.title} — ${historical.boundary}`;
+          const detail = document.createElement('span');
+          detail.className = 'event-detail';
+          detail.textContent = historical.date;
+          body.append(label, detail);
+          if (historical.event.primaryImage) {
+            const file = resolveMediaFile(historical.event.primaryImage);
+            if (file && isImageFile(file)) {
+              const thumbnail = document.createElement('span');
+              thumbnail.className = 'event-media-thumb';
+              const image = document.createElement('img');
+              image.src = mediaUrl(file);
+              image.alt = `Primary card image: ${file.name}`;
+              image.loading = 'lazy';
+              image.addEventListener('error', () => {
+                const missing = document.createElement('span');
+                missing.className = 'event-media-missing';
+                missing.textContent = 'Primary card image could not be loaded.';
+                thumbnail.replaceWith(missing);
+              });
+              thumbnail.append(image);
+              body.append(thumbnail);
+            } else {
+              const missing = document.createElement('span');
+              missing.className = 'event-media-missing';
+              missing.textContent = 'Primary card image unavailable in the selected media folder.';
+              body.append(missing);
+            }
+          }
+          item.append(icon, marker, body);
+          list.append(item);
+          continue;
+        }
+        const event = row.event;
         const item = document.createElement('div');
         item.className = 'event-item';
         if (event.ordinal >= 0 || event.familyId) {
@@ -1659,6 +1798,12 @@
           MARR: 'marriage',
           DIV: 'targetClear',
           OCCU: 'occupation',
+          EMPLOYMENT: 'occupation',
+          MEMBERSHIP: 'membership',
+          PROPERTY: 'residence',
+          POLICE: 'document',
+          NAME: 'nameEvent',
+          OBIT: 'dove',
           EDUC: 'education',
           MILT: 'military',
           AWARD: 'award',
@@ -1682,7 +1827,10 @@
         label.textContent = eventTitle(event);
         const detail = document.createElement('div');
         detail.className = 'event-detail';
-        const nonPlaceParts = [event.date, event.religion, event.value, ...event.notes].map(cleanEventDisplayText).filter(Boolean);
+        const noteText = event.notes.map(cleanEventDisplayText).filter(Boolean).join(' · ');
+        const noteCharacters = Array.from(noteText);
+        const notePreview = noteCharacters.length > 60 ? `${noteCharacters.slice(0, 60).join('')}…` : noteText;
+        const nonPlaceParts = [event.date, event.religion, evenConfig?.titled ? event.title : '', event.value, notePreview].map(cleanEventDisplayText).filter(Boolean);
         const places = (evenConfig?.key === 'TRAVEL'
           ? [['Departure', event.departure], ['Arrival', event.place]]
           : [['', event.place]])
@@ -1729,16 +1877,6 @@
           detail.append(rest);
         }
         body.append(label, detail);
-        const sourceIds = [...new Set(event.sources)];
-        if (sourceIds.length) {
-          const source = document.createElement('span');
-          source.className = 'event-source';
-          source.textContent = sourceIds.map((id) => {
-            const title = cleanEventDisplayText(state.sources.get(id)?.title);
-            return title ? `${id}: ${title}` : id;
-          }).join(' · ');
-          body.append(source);
-        }
         const eventMedia = renderEventMedia(event);
         if (eventMedia) body.append(eventMedia);
         item.append(icon, marker, body);
@@ -2320,6 +2458,11 @@
     const addRelativeButton = iconButton('userPlus', 'Add relative');
     addRelativeButton.dataset.addRelative = person.id;
     personActions.append(summaryEditButton, addEventButton, addRelativeButton);
+    if (typeof openFamilyEventEditor === 'function') {
+      const addFamilyEvent = iconButton('calendarPlus', 'Add Family Event');
+      addFamilyEvent.addEventListener('click', () => familyEventRun(() => openFamilyEventEditor(person.id)));
+      personActions.append(addFamilyEvent);
+    }
     const isPrimaryPerson = state.primaryPersonId === person.id;
     const primaryPersonButton = iconButton(isPrimaryPerson ? 'targetClear' : 'target', isPrimaryPerson ? 'Clear primary person' : 'Set as primary person', `research-button primary-person-toggle${isPrimaryPerson ? ' is-primary' : ''}`);
     primaryPersonButton.dataset.primaryPerson = person.id;
@@ -2356,6 +2499,10 @@
     researchBacklogLabel.textContent = inResearchBacklog ? 'Remove From Research Backlog' : 'Add To Research Backlog';
     researchBacklogButton.append(researchBacklogLabel);
     personActions.append(researchBacklogButton);
+    const biographyButton = iconButton('book', 'Biography Builder');
+    biographyButton.dataset.biographyBuilder = person.id;
+    biographyButton.title = 'Generate a narrative biography from the recorded facts (nothing is written to the GEDCOM)';
+    personActions.append(biographyButton);
     const printButton = iconButton('print', 'Print record');
     printButton.dataset.printPerson = person.id;
     printButton.title = 'Print this person record on A4 (attached media is left out)';
@@ -2395,6 +2542,7 @@
     const scroll = document.createElement('div');
     scroll.className = 'details-scroll';
     while (elements.details.childNodes.length > 1) scroll.append(elements.details.childNodes[1]);
+    scroll.setAttribute('aria-label', 'Person Record');
     elements.details.append(scroll);
   }
 
@@ -2540,6 +2688,8 @@
       }
       row.append(tags);
     }
+    const historicalLinks = historicalResearchLinksNode(personId, 'journal', entry.id);
+    if (historicalLinks) row.append(historicalLinks);
     return row;
   }
 
@@ -2582,6 +2732,8 @@
       text.textContent = hypothesis.description;
       row.append(text);
     }
+    const historicalLinks = historicalResearchLinksNode(personId, 'hypothesis', hypothesis.id);
+    if (historicalLinks) row.append(historicalLinks);
     return row;
   }
 
@@ -3980,6 +4132,7 @@
     if (state.reportsMode) renderReports();
     const person = state.people.get(state.selectedId);
     if (!person) {
+      if (state.timelineMode) { renderTimelineView(); return; }
       logoPersonId = null;
       if (state.people.size && !state.mapMode) renderTreeWelcome();
       return;
@@ -3993,7 +4146,8 @@
     if (death) summary.push(`Died ${[death.date, death.place].filter(Boolean).join(' · ') || 'date/place not recorded'}`);
     elements.subtitle.textContent = summary.join('   /   ') || 'Birth and death details not recorded';
     renderRoster();
-    if (state.mapMode) updateMapLabels(); else renderGraph();
+    if (state.timelineMode) renderTimelineView();
+    else if (state.mapMode) updateMapLabels(); else renderGraph();
     renderDetails();
   }
 
@@ -4085,6 +4239,7 @@
 
   // Inline SVG icons use currentColor, so they render the same in every browser (no emoji or icon fonts).
   const buttonIcons = {
+    backCircle: '<circle cx="12" cy="12" r="10" fill="currentColor" stroke="none"/><path d="m14.5 7.5-6 4.5 6 4.5z" fill="var(--paper)" stroke="none"/>',
     map: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.6 2.4 4 5.6 4 9s-1.4 6.6-4 9c-2.6-2.4-4-5.6-4-9s1.4-6.6 4-9z"/>',
     tree: '<rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/>',
     parentLeft: '<circle cx="6" cy="5" r="3"/><circle cx="12" cy="19" r="3"/><path d="M6 8v4h6v4M12 12h6V8"/><path d="M16 5h4"/>',
@@ -4136,6 +4291,9 @@
     emigration: '<path d="M2 22h20"/><path d="M6.36 17.4 4 17l-2-4 1.1-.55a2 2 0 0 1 1.8 0l.17.1a2 2 0 0 0 1.8 0L8 12 5 6l.9-.45a2 2 0 0 1 2.09.2l4.02 3a2 2 0 0 0 2.1.2l4.19-2.06a2.41 2.41 0 0 1 1.73-.17L21 7a1.4 1.4 0 0 1 .87 1.99l-.38.76c-.23.46-.6.84-1.07 1.08L7.58 17.2a2 2 0 0 1-1.22.18Z"/>',
     burial: '<path d="M8 5h8l2 4v9l-2 1H8l-2-1V9z"/><path d="M10 5v14"/>',
     occupation: '<rect x="3" y="7" width="18" height="12" rx="2"/><path d="M9 7V5h6v2"/><path d="M3 12h18"/>',
+    membership: '<rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="7.5" cy="10" r="1.8"/><path d="M4.5 16v-.5a3 3 0 0 1 6 0v.5M14 9h5m-5 3h5m-5 3h3"/>',
+    dove: '<path d="M3 19c4 0 6-1 8-4C6 15 3 12 3 7c3 0 5 1 7 3C9 7 10 4 12 2c2 2 3 5 2 8l2-2a3 3 0 0 1 5 2l2 1-3 1c-1 5-6 8-12 8H3l2-3"/><circle cx="18" cy="9.5" r=".5" fill="currentColor" stroke="none"/><path d="m20 13 1 4m0-2 2-1m-2 3-2-1"/>',
+    nameEvent: '<rect x="2" y="7" width="20" height="12" rx="2.5"/><circle cx="6.5" cy="13" r="2"/><path d="M8.5 11v4m3-6v6"/><circle cx="13.5" cy="13" r="2"/><path d="M16.5 2.5c1 0 1.5 .7 1.5 1.5 0-.8 .5-1.5 1.5-1.5M18 4v16m-1.5 1.5c1 0 1.5-.7 1.5-1.5 0 .8 .5 1.5 1.5 1.5"/>',
     military: '<path d="M5 3h14v5H5zM8 3v5m4-5v5m4-5v5M9 8l3 3 3-3"/><path d="m12 11 1.5 3 3.3.5-2.4 2.3.6 3.2-3-1.5L9 20l.6-3.2-2.4-2.3 3.3-.5Z"/>',
     award: '<path d="M7 3h10v5a5 5 0 0 1-10 0ZM7 5H3v2a4 4 0 0 0 4 4m10-6h4v2a4 4 0 0 1-4 4M12 13v5M8 21h8M9 18h6v3H9Z"/>',
     travel: '<path d="M3 14h18l-3 5H7ZM6 14V8h11v6M9 8V5h5v3M10 5V3M9 11h1m3 0h1M2 21c2 1.5 3 1.5 5 0 2 1.5 3 1.5 5 0 2 1.5 3 1.5 5 0 2 1.5 3 1.5 5 0"/>',
@@ -4186,6 +4344,7 @@
   }
 
   function setMapMode(on) {
+    if (on && state.timelineMode) setTimelineMode(false);
     const map = on ? getMapInstance() : mapInstance;
     if (on && !map) { showToast('The map component could not be loaded.'); return; }
     if (on) {
@@ -4219,6 +4378,7 @@
   }
 
   function setReportsMode(on) {
+    if (on && state.timelineMode) setTimelineMode(false);
     if (on && !state.people.size) return;
     if (on) setTreeWelcomeMode(false);
     if (on) setTreeMaintenanceMode(false);
@@ -4243,6 +4403,7 @@
   }
 
   function setMediaLibraryMode(on) {
+    if (on && state.timelineMode) setTimelineMode(false);
     if (on && !state.people.size && !(state.folderMediaFiles && state.folderMediaFiles.size)) return;
     if (on) setTreeWelcomeMode(false);
     if (on) setTreeMaintenanceMode(false);
@@ -4282,6 +4443,7 @@
   // views are closed first, which restores the shell, and the shell is also
   // forced visible here so a stale hidden flag can never blank the page again.
   function setTreeMaintenanceMode(on) {
+    if (on && state.timelineMode) setTimelineMode(false);
     if (on && !state.people.size) {
       showToast('Open a GEDCOM first: tree maintenance works on the tree that is open.');
       return;
@@ -4563,6 +4725,7 @@
   }
 
   function setPedigreeMode(on) {
+    if (on && state.timelineMode) setTimelineMode(false);
     if (on && !state.people.size) return;
     if (on) setTreeWelcomeMode(false);
     state.pedigreeMode = on;
@@ -4618,7 +4781,7 @@
     if (!select) return;
     if (favouritesModeIsOn()) { select.value = 'favourites'; return; }
     if (researchCentreModeIsOn()) { select.value = 'research'; return; }
-    select.value = state.mediaLibraryMode ? 'media' : state.reportsMode ? 'reports' : state.pedigreeMode ? 'pedigree' : state.mapMode ? 'map' : 'tree';
+    select.value = state.timelineMode ? 'timeline' : state.mediaLibraryMode ? 'media' : state.reportsMode ? 'reports' : state.pedigreeMode ? 'pedigree' : state.mapMode ? 'map' : 'tree';
   }
 
   const reportMonthNames = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
@@ -5103,7 +5266,55 @@
       occupationPanel.append(reportElement('p', 'report-empty', 'No occupations are recorded in this tree.'));
     }
 
-    charts.append(sexPanel, mediaPanel, birthCountryPanel, deathCountryPanel, earliestPanel, birthsPanel, countryPanel, surnamePanel, occupationPanel);
+    const historicalPanel = reportPanel('Historical context (approved links)');
+    try {
+      const trees = historicalLinksRead().trees;
+      const tree = researchJournalTreeKey();
+      const links = Object.prototype.hasOwnProperty.call(trees, tree) ? trees[tree] : {};
+      const events = historicalEventsList();
+      const analysis = historicalEventAnalysis(events, links, state.people);
+      historicalPanel.append(reportElement('p', 'report-note', `${analysis.approvedPeople.toLocaleString()} ${analysis.approvedPeople === 1 ? 'person has' : 'people have'} approved context. Shared links do not establish shared experience or personal impact.`));
+      const citationText = (event) => event.citations.map((citation) => `${citation.sourceId} [checked: ${citation.fields.join(', ') || 'not specified'}]${
+        citation.notes ? `: ${citation.notes}` : ''}${citation.conflicts.length ? `; conflicting evidence: ${citation.conflicts.map((item) =>
+          `${item.field}: ${item.value}${item.notes ? ` (${item.notes})` : ''}`).join(', ')}` : ''}`).join('; ') || 'No citations recorded';
+      const list = reportElement('ul', 'report-runners');
+      for (const { event, count } of analysis.approvedEvents.slice(0, 10)) {
+        list.append(reportElement('li', '', `${event.title}: ${count.toLocaleString()} linked ${count === 1 ? 'person' : 'people'}. Sources: ${citationText(event)}.`));
+      }
+      if (list.children.length) historicalPanel.append(list);
+      else historicalPanel.append(reportElement('p', 'report-empty', 'No approved historical context is linked.'));
+      const familyButton = makeButton('Show shared family context', 'button button-secondary');
+      const familyResults = reportElement('div', 'report-note');
+      familyButton.addEventListener('click', () => {
+        try {
+          const shared = historicalSharedFamilyContext(state.families, links, state.people, events);
+          familyResults.replaceChildren();
+          for (const item of shared.results) {
+            familyResults.append(reportElement('p', '', `Family record ${item.familyId}: ${item.count} people have approved links to ${item.event.title}. Sources: ${citationText(item.event)}.${item.commentary.length ? ` Research commentary: ${item.commentary.join(' ')}` : ''}`));
+          }
+          if (!shared.results.length) familyResults.append(reportElement('p', '', 'No family records have two people with approved links to the same event.'));
+          if (shared.truncated) familyResults.append(reportElement('p', '', 'Showing the first 50 shared family links.'));
+          familyButton.disabled = true;
+        } catch (error) {
+          console.error('Shared family context could not be read.', error);
+          familyResults.replaceChildren(reportElement('p', 'form-error', 'Shared family context could not be read.'));
+        }
+      });
+      historicalPanel.append(familyButton, familyResults);
+    } catch (error) {
+      console.error('Historical report could not be read.', error);
+      historicalPanel.append(reportElement('p', 'form-error', 'Historical context could not be read.'));
+    }
+
+    charts.append(sexPanel, mediaPanel, birthCountryPanel, deathCountryPanel, earliestPanel, birthsPanel, countryPanel, surnamePanel, occupationPanel, historicalPanel);
+    if (typeof familyEventsPanel === 'function') {
+      try {
+        const shared = reportPanel('Family Events');
+        shared.append(familyEventsPanel(true));
+        shared.append(familyEventButton('Open focused Family / Timeline / Research / Ancestor report', () => openFamilyEventReport(state.selectedId)));
+        charts.append(shared);
+      } catch (error) { console.error('Family Event report failed.', error); charts.append(reportElement('p', 'form-error', error.message)); }
+    }
     elements.reportsContent.replaceChildren(cards, charts);
   }
 

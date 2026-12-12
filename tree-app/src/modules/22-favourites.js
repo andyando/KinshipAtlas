@@ -25,6 +25,65 @@ let favouriteEntries = new Map();
 let favouritesSort = favouritesDefaultSort;
 let favouritesMode = false;
 let favouritesLoaded = false;
+let favouritesTab = 'people';
+
+const eventFavouritesStorageKey = 'kinship-atlas:event-favourites:v1';
+
+function eventFavouritesRead() {
+  const saved = readSelection(eventFavouritesStorageKey);
+  if (saved == null) return { version: 1, updatedAt: 0, trees: {} };
+  if (saved.version !== 1 || (saved.updatedAt !== undefined && !Number.isFinite(saved.updatedAt))
+      || !saved.trees || typeof saved.trees !== 'object' || Array.isArray(saved.trees)) {
+    throw new Error('Saved event favourites are invalid; nothing was overwritten.');
+  }
+  for (const tree of Object.values(saved.trees)) {
+    if (!tree || typeof tree !== 'object' || Array.isArray(tree)
+        || !['historical', 'family'].every((type) => Array.isArray(tree[type]) && tree[type].every((id) => typeof id === 'string' && id))) {
+      throw new Error('Saved event favourites are invalid; nothing was overwritten.');
+    }
+  }
+  return saved;
+}
+
+function eventFavouritesForTree(saved = eventFavouritesRead()) {
+  return Object.hasOwn(saved.trees, state.fileName) ? saved.trees[state.fileName] : { historical: [], family: [] };
+}
+
+function isEventFavourite(type, id) {
+  return eventFavouritesForTree()[type].includes(id);
+}
+
+function toggleEventFavourite(type, id) {
+  if (!state.fileName || !['historical', 'family'].includes(type) || typeof id !== 'string' || !id) {
+    throw new Error('An open tree and valid event are required to save a favourite.');
+  }
+  const saved = eventFavouritesRead();
+  const tree = eventFavouritesForTree(saved);
+  const removing = tree[type].includes(id);
+  const updated = { ...tree, [type]: removing ? tree[type].filter((value) => value !== id) : [...tree[type], id] };
+  const next = { ...saved, updatedAt: Math.max(Date.now(), (saved.updatedAt || 0) + 1), trees: { ...saved.trees, [state.fileName]: updated } };
+  if (!storeSelection(eventFavouritesStorageKey, next)) throw new Error('Event favourite could not be saved.');
+  if (favouritesMode) renderFavourites();
+  showToast(removing ? 'Event removed from favourites.' : 'Event added to favourites.');
+  return !removing;
+}
+
+function eventFavouriteButton(type, id) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'dialog-button event-favourite-button';
+  const sync = () => {
+    const selected = isEventFavourite(type, id);
+    button.textContent = selected ? 'Remove Favourite' : 'Add to Favourites';
+    button.setAttribute('aria-pressed', String(selected));
+  };
+  sync();
+  button.addEventListener('click', () => {
+    try { toggleEventFavourite(type, id); sync(); }
+    catch (error) { console.error('Event favourite could not be changed.', error); showToast(error.message); }
+  });
+  return button;
+}
 
 // Accepts every shape a favourites record has ever had and returns
 // [{ personId, addedDate }]. Unknown or malformed entries are skipped, never
@@ -137,9 +196,13 @@ function syncFavouritesControls() {
     if (label) label.textContent = on ? 'Remove Favourite' : 'Add to Favourites';
   }
   const count = document.querySelector('#favouritesCount');
-  if (count) count.textContent = favouritesCountText(favouritePeople().length);
+  if (count && favouritesTab === 'people') count.textContent = favouritesCountText(favouritePeople().length);
   const viewOption = document.querySelector('#viewSwitch option[value="favourites"]');
-  if (viewOption) viewOption.textContent = favouriteCount() ? `Favourites (${favouriteCount().toLocaleString()})` : 'Favourites';
+  if (viewOption) {
+    viewOption.textContent = favouriteCount() ? `Favourites (${favouriteCount().toLocaleString()})` : 'Favourites';
+    const label = document.querySelector('#viewPanel [data-view="favourites"] span');
+    if (label) label.textContent = viewOption.textContent;
+  }
   if (selected && !document.querySelector('[data-favourite-toggle]')) renderDetails();
 }
 
@@ -212,11 +275,30 @@ function favouritesElements() {
 function renderFavourites() {
   const ui = favouritesElements();
   if (!ui.view || !ui.content) return;
+  for (const tab of ui.view.querySelectorAll('[data-favourites-tab]')) {
+    const active = tab.dataset.favouritesTab === favouritesTab;
+    tab.setAttribute('aria-pressed', String(active));
+    tab.classList.toggle('is-current', active);
+  }
+  const searchLabel = ui.search?.closest('label');
+  const sortLabel = ui.sort?.closest('label');
+  if (searchLabel) searchLabel.hidden = favouritesTab !== 'people';
+  if (sortLabel) sortLabel.hidden = favouritesTab !== 'people';
   if (ui.sort && ui.sort.value !== favouritesSort) ui.sort.value = favouritesSort;
   if (ui.fileName) ui.fileName.textContent = state.fileName || '';
   if (!state.people.size) {
     if (ui.count) ui.count.textContent = favouritesCountText(0);
     ui.content.replaceChildren(favouritesEmptyState('Open a GEDCOM first: favourites are saved per tree.'));
+    return;
+  }
+  if (favouritesTab !== 'people') {
+    try { renderFavouriteEvents(ui); }
+    catch (error) {
+      console.error('Favourite events could not be loaded.', error);
+      ui.content.replaceChildren(favouritesEmptyState(error.message));
+      if (ui.count) ui.count.textContent = 'Unable to load events';
+      showToast(error.message);
+    }
     return;
   }
   const all = favouritePeople()
@@ -244,6 +326,63 @@ function renderFavourites() {
   grid.className = 'favourites-grid';
   for (const entry of shown) grid.append(favouritesCard(entry));
   ui.content.append(grid);
+}
+
+function renderFavouriteEvents(ui) {
+  let rows;
+  if (favouritesTab === 'notable') {
+    rows = notableEventsAll().map((row) => ({
+      title: row.typeLabel, detail: [row.person.name, row.date, row.description].filter(Boolean).join(' · '),
+      open: () => { setFavouritesMode(false); researchOpenEvent(row.person.id, row.event.type, { ordinal: row.event.ordinal }); }
+    }));
+  } else {
+    const type = favouritesTab;
+    const ids = eventFavouritesForTree()[type];
+    const events = type === 'historical' ? historicalEventsList() : familyEventsTree().events;
+    const byId = new Map(events.map((event) => [event.id, event]));
+    rows = ids.map((id) => {
+      const event = byId.get(id);
+      return {
+        title: event?.title || 'Unavailable event',
+        detail: event ? [event.startDate, event.location || event.country].filter(Boolean).join(' · ') : `Event ${id} is no longer available.`,
+        open: event ? () => type === 'historical' ? openHistoricalEventDetails(id) : familyEventRun(() => openFamilyEventDetails(id)) : null,
+        remove: () => { try { toggleEventFavourite(type, id); } catch (error) { console.error('Event favourite could not be removed.', error); showToast(error.message); } }
+      };
+    });
+  }
+  if (ui.count) ui.count.textContent = `${rows.length.toLocaleString()} ${rows.length === 1 ? 'event' : 'events'}`;
+  ui.content.replaceChildren();
+  if (!rows.length) {
+    const note = favouritesTab === 'notable' ? 'Mark a life event as notable in its editor to see it here.'
+      : 'Use Add to Favourites in an event’s details to save it here.';
+    ui.content.append(favouritesEmptyState(note));
+    return;
+  }
+  const list = document.createElement('div');
+  list.className = 'favourites-event-list';
+  for (const row of rows) {
+    const card = document.createElement('article');
+    card.className = 'favourites-event-card';
+    const text = document.createElement('div');
+    const title = document.createElement('h2');
+    title.textContent = row.title;
+    const detail = document.createElement('p');
+    detail.textContent = row.detail;
+    text.append(title, detail);
+    card.append(text);
+    if (row.open) {
+      const open = document.createElement('button');
+      open.type = 'button'; open.className = 'button button-secondary'; open.textContent = 'Open Event';
+      open.addEventListener('click', row.open); card.append(open);
+    }
+    if (row.remove) {
+      const remove = document.createElement('button');
+      remove.type = 'button'; remove.className = 'button button-secondary'; remove.textContent = 'Remove Favourite';
+      remove.addEventListener('click', row.remove); card.append(remove);
+    }
+    list.append(card);
+  }
+  ui.content.append(list);
 }
 
 function favouritesEmptyState(noteText = 'Add people using the Add to Favourites button on any person record.') {
@@ -370,6 +509,7 @@ function openFavouritePerson(personId) {
 // ---------- Page mode ----------
 
 function setFavouritesMode(on) {
+  if (on && state.timelineMode) setTimelineMode(false);
   const ui = favouritesElements();
   if (!ui.view) return;
   if (on && !state.people.size) {
@@ -415,6 +555,13 @@ window.KinshipFavourites = {
 
 const favouritesViewElement = document.querySelector('#favouritesView');
 if (favouritesViewElement) {
+  favouritesViewElement.querySelectorAll('[data-favourites-tab]').forEach((tab) => {
+    setButtonContent(tab, tab.dataset.favouritesIcon, tab.textContent.trim());
+    tab.addEventListener('click', () => {
+      favouritesTab = tab.dataset.favouritesTab;
+      renderFavourites();
+    });
+  });
   favouritesViewElement.querySelector('#favouritesBackButton')?.addEventListener('click', () => setFavouritesMode(false));
   favouritesViewElement.querySelector('#favouritesSearch')?.addEventListener('input', renderFavourites);
   favouritesViewElement.querySelector('#favouritesSort')?.addEventListener('change', (event) => {

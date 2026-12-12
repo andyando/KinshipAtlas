@@ -91,7 +91,7 @@ function harness() {
   load('  const relationGroupTypes =', '\n  function relationshipGroups(');
   load('  function siblingFamiliesOf(', '\n  function generationLevels(');
   load('  function relationshipGroups(', '\n  function ');
-  load('  function openRelativeEditor(', '\n  function linkExistingRelative(');
+  load('  function syncRelativeSpouseChoices(', '\n  function linkExistingRelative(');
   load('  function linkExistingRelative(', '\n  const relationshipSentences =');
   elements.addRelativeForm.reset();
   return { context, state, field, node, opened: () => opened, refreshedId: () => refreshedId };

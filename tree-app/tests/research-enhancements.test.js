@@ -355,7 +355,8 @@ test('the Historic City Names List and the media folder moved into Administratio
   const admin = slice('const administrationSections = [', 'function renderAdministration()');
   assert.match(admin, /Historic City Names List/, 'the gazetteer is an Administration section');
   assert.match(admin, /Change Media Folder/, 'the media folder is an Administration section');
-  assert.match(source, /administrationOpenGazetteer/, 'it opens the gazetteer');
+  assert.match(source, /return createHistoricalGazetteerPanel\(\)/, 'the gazetteer is embedded in the Administration page');
+  assert.doesNotMatch(source, /administrationOpenGazetteer/, 'there is no separate open-list action');
   assert.match(source, /administrationChooseMediaFolder/, 'it reaches the media picker');
   assert.ok(!source.includes("querySelector('#gazetteerTopMenuButton').addEventListener"), 'no listener is left on the removed entry');
 });

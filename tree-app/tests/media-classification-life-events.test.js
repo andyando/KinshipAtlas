@@ -19,22 +19,275 @@ function evaluateSource(startMarker, endMarker, exportExpression) {
 }
 
 function lifeEventHarness() {
-  const root = path.join(__dirname, '..', 'src', 'modules');
-  const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
-  const constants = read('01-state.js');
-  const editor = read('11-editors.js');
-  const context = vm.createContext({});
-  vm.runInContext(constants.slice(0, constants.indexOf('  const countryFlagAliases'))
-    + read('03-gedcom-primitives.js') + read('05-gedcom-parse.js')
-    + editor.slice(editor.indexOf('  const lifeEventTypes = ['), editor.indexOf('  const lifeEventFields'))
-    + editor.slice(editor.indexOf('  function eventMediaLines('), editor.indexOf('  // Each "2 SOUR" citation'))
-    + editor.slice(editor.indexOf('  async function saveMarriage('), editor.indexOf('  function lifeEventBlockEnd('))
-    + editor.slice(editor.indexOf('  function lifeEventBlockEnd('), editor.indexOf('  async function saveLifeEvent('))
-    + editor.slice(editor.indexOf('  async function saveLifeEvent('), editor.indexOf('  // ---------- Research journal editors'))
-    + editor.slice(editor.indexOf('  function convertLifeEventBlock('), editor.indexOf('  function applyLifeEventConfig('))
-    + editor.slice(editor.indexOf('  function lifeEventInputError('), editor.indexOf('  async function uploadLifeEventMedia(')), context);
-  return context;
+  return require('../tools/reports/other-events-report.cjs').loadLifeEventTools();
 }
+
+test('marriage partner changes move only the event and preserve its evidence and original family', async () => {
+  const api = lifeEventHarness();
+  const tree = api.parseGedcom([
+    '0 HEAD', '0 @P@ INDI', '1 NAME Alex /Example/', '1 FAMS @F1@',
+    '0 @A@ INDI', '1 NAME Sam /Example/', '1 FAMS @F1@',
+    '0 @B@ INDI', '1 NAME Robin /Example/', '1 FAMS @F2@',
+    '0 @C@ INDI', '1 NAME Child /Example/', '1 FAMC @F1@',
+    '0 @F1@ FAM', '1 HUSB @P@', '1 WIFE @A@', '1 CHIL @C@',
+    '1 MARR', '2 DATE 1900', '2 NOTE Evidence', '3 CONT Continued', '2 SOUR @S1@', '3 PAGE 3', '2 OBJE @O1@',
+    '1 DIV', '2 DATE 1910', '0 @F2@ FAM', '1 HUSB @P@', '1 WIFE @B@',
+    '0 @S1@ SOUR', '1 TITL Example source', '0 @O1@ OBJE', '1 FILE example.jpg', '0 TRLR'
+  ].join('\n'));
+  api.state = { ...tree, pendingLifeEvent: { personId: 'P', familyId: 'F1', ordinal: 0,
+    originalSpouseId: 'A', original: { date: '1900', place: '', marriageType: '' } } };
+  const fields = { spouse: { value: 'B' }, date: { value: '1901' }, place: { value: '' },
+    marriageType: { value: '' }, error: {}, dialog: { close() {} } };
+  Object.assign(api, {
+    lifeEventFields: () => fields, commitNewSources() {}, refreshAfterGedcomMutation() {}, showToast() {},
+    mediaLinkedText: () => '', sourcesChangedText: () => ''
+  });
+  const result = await api.saveMarriage(false, { tag: 'MARR', label: 'Marriage' });
+  assert.equal(result, true);
+  const original = tree.gedcomRecords.find((record) => record.xref === 'F1').lines.join('\n');
+  const destination = tree.gedcomRecords.find((record) => record.xref === 'F2').lines.join('\n');
+  assert.match(original, /1 WIFE @A@\n1 CHIL @C@\n1 DIV\n2 DATE 1910/);
+  assert.doesNotMatch(original, /1 MARR/);
+  assert.match(destination, /1 MARR\n2 DATE 1901\n2 NOTE Evidence\n3 CONT Continued\n2 SOUR @S1@\n3 PAGE 3\n2 OBJE @O1@/);
+  assert.ok(tree.gedcomRecords.find((record) => record.xref === 'P').lines.includes('1 FAMS @F2@'));
+});
+
+test('marriages may be recorded without a partner', async () => {
+  const api = lifeEventHarness();
+  const tree = api.parseGedcom('0 HEAD\n0 @P@ INDI\n1 NAME Alex /Example/\n0 TRLR');
+  api.state = { ...tree, pendingLifeEvent: { personId: 'P', familyId: null, ordinal: null } };
+  const fields = { spouse: { value: '' }, date: { value: '1900' }, place: { value: '' },
+    marriageType: { value: '' }, newGiven: { value: '' }, newSurname: { value: '' },
+    error: {}, dialog: { close() {} } };
+  Object.assign(api, {
+    lifeEventFields: () => fields, commitNewSources() {}, refreshAfterGedcomMutation() {}, showToast() {},
+    mediaLinkedText: () => '', sourcesChangedText: () => '', nextGedcomXref: () => 'F1',
+    addRecordBeforeTrailer: (record) => tree.gedcomRecords.splice(tree.gedcomRecords.length - 1, 0, record)
+  });
+  assert.equal(await api.saveMarriage(false, { tag: 'MARR', label: 'Marriage' }), true);
+  const family = tree.gedcomRecords.find((record) => record.tag === 'FAM');
+  assert.ok(family.lines.includes('1 HUSB @P@'));
+  assert.ok(family.lines.includes('1 MARR'));
+  assert.equal(family.lines.some((line) => line.startsWith('1 WIFE')), false);
+  assert.equal(tree.gedcomRecords.filter((record) => record.tag === 'INDI').length, 1);
+});
+
+test('selecting a partner for an individual marriage moves its complete block', async () => {
+  const api = lifeEventHarness();
+  const tree = api.parseGedcom([
+    '0 HEAD', '0 @P@ INDI', '1 NAME Alex /Example/',
+    '1 MARR', '2 DATE 1900', '2 NOTE Original note', '2 SOUR @S1@', '3 PAGE 3',
+    '0 @B@ INDI', '1 NAME Robin /Example/', '0 @S1@ SOUR', '1 TITL Example source', '0 TRLR'
+  ].join('\n'));
+  api.state = { ...tree, pendingLifeEvent: { personId: 'P', familyId: null, ordinal: 0,
+    individualMarriage: true, originalSpouseId: '',
+    original: { date: '1900', place: '', marriageType: '', desc: 'Original note', notable: false } } };
+  const fields = { spouse: { value: 'B' }, date: { value: '1900' }, place: { value: '' },
+    marriageType: { value: '' }, desc: { value: 'Original note' }, error: {}, dialog: { close() {} } };
+  Object.assign(api, {
+    lifeEventFields: () => fields, lifeEventNotableOn: () => false, commitNewSources() {},
+    refreshAfterGedcomMutation() {}, showToast() {}, mediaLinkedText: () => '', sourcesChangedText: () => '',
+    nextGedcomXref: () => 'F1',
+    addRecordBeforeTrailer: (record) => tree.gedcomRecords.splice(tree.gedcomRecords.length - 1, 0, record)
+  });
+  assert.equal(await api.saveMarriage(false, { tag: 'MARR', label: 'Marriage' }), true);
+  const selected = tree.gedcomRecords.find((record) => record.xref === 'P').lines;
+  assert.ok(selected.includes('1 FAMS @F1@'));
+  assert.ok(!selected.includes('1 MARR'));
+  assert.match(tree.gedcomRecords.find((record) => record.xref === 'F1').lines.join('\n'),
+    /1 MARR\n2 DATE 1900\n2 NOTE Original note\n2 SOUR @S1@\n3 PAGE 3/);
+});
+
+test('Other event migration matches available types and preserves full event subtrees', () => {
+  const api = lifeEventHarness();
+  const extra = [
+    '2 DATE BET 1900 AND 1902', '2 PLAC Example town', '3 MAP', '4 _EXAMPLE Nested place data',
+    '2 NOTE Original note', '3 CONT Another line', '3 CONC continued',
+    '2 NOTE @N1@', '2 SOUR @S1@', '3 PAGE Example page', '3 DATA', '4 DATE 1950',
+    '2 OBJE @O1@', '2 OBJE', '3 FILE example.pdf', '3 TITL Example attachment',
+    '2 _NOTABLE Y', '2 TITL Original title', '2 RANK Captain', '2 _CUSTOM Keep me', '3 DATA Nested extra'
+  ];
+  const military = ['1 EVEN Infantry', '2 TYPE  mILiTaRy  ', ...extra];
+  const residence = ['1 EVEN Example address', '2 TYPE Residence', ...extra];
+  const occupation = ['1 EVEN Teacher', '2 TYPE occupation', ...extra];
+  const biography = ['1 EVEN Original life story', '2 TYPE BIO', ...extra];
+  const travel = ['1 EVEN Voyage', '2 TYPE TRAVEL', '2 _DEPARTURE Example port', ...extra];
+  const tree = api.parseGedcom([
+    '0 HEAD', '0 @I1@ INDI', '1 NAME Alex /Example/',
+    ...military, ...residence, ...occupation, ...biography, ...travel,
+    '1 FAMS @F1@', '0 @F1@ FAM', '1 HUSB @I1@', '1 EVEN Family event', '2 TYPE Military',
+    '0 @N1@ NOTE Linked note', '0 @S1@ SOUR', '1 TITL Example register',
+    '0 @O1@ OBJE', '1 FILE example.jpg', '0 TRLR'
+  ].join('\n'));
+  const before = tree.gedcomRecords.map((record) => [...record.lines]);
+  const plan = api.planOtherLifeEventMigrations(tree.gedcomRecords);
+  assert.equal(plan.matched, 4);
+  assert.equal(plan.changes.length, 1);
+  assert.deepEqual(tree.gedcomRecords.map((record) => [...record.lines]), before, 'scanning is read-only');
+  assert.equal(api.applyOtherLifeEventMigrations(plan, tree.gedcomRecords), 4);
+  const converted = tree.gedcomRecords.find((record) => record.tag === 'INDI').lines;
+  assert.deepEqual(Array.from(converted), [
+    '0 @I1@ INDI', '1 NAME Alex /Example/',
+    '1 EVEN Infantry', '2 TYPE Military Service', ...extra,
+    '1 RESI', ...extra, '2 NOTE Example address',
+    '1 OCCU Teacher', ...extra,
+    '1 EVEN', '2 TYPE Biography', ...extra, '2 NOTE Original life story',
+    '1 EVEN Voyage', '2 TYPE TRAVEL', '2 _DEPARTURE Example port', ...extra,
+    '1 FAMS @F1@'
+  ]);
+  for (let index = 0; index < before.length; index += 1) {
+    if (tree.gedcomRecords[index].tag !== 'INDI') assert.deepEqual(Array.from(tree.gedcomRecords[index].lines), Array.from(before[index]));
+  }
+  assert.equal(api.planOtherLifeEventMigrations(tree.gedcomRecords).matched, 0, 'migration is idempotent');
+  const parsed = api.parseGedcom(api.serializeGedcomRecords(tree.gedcomRecords));
+  assert.ok(parsed.people.get('I1').events.some((event) => event.type === 'RESI' && event.notes.includes('Example address')));
+  assert.ok(parsed.people.get('I1').events.some((event) => event.type === 'EVEN' && event.detail === 'Military Service'));
+});
+
+test('Employment is recognised in place and Name Change migrates losslessly without editing person names', () => {
+  const api = lifeEventHarness();
+  const extra = ['2 DATE 1900', '2 PLAC Example town', '2 NOTE Original note', '3 CONT Another line',
+    '2 SOUR @S1@', '3 PAGE Example page', '2 OBJE @O1@', '2 _NOTABLE Y', '2 _CUSTOM Keep me'];
+  const employment = ['1 EVEN Example employer', '2 TYPE Employment', ...extra];
+  const before = ['0 @I1@ INDI', '1 NAME Alex /Example/', ...employment,
+    '1 EVEN Previous and new names', '2 TYPE Name Change', ...extra,
+    '1 EVEN Unrelated description', '2 TYPE Unlisted name', ...extra,
+    '1 EVEN Unrequested conversion', '2 TYPE Military', ...extra];
+  const records = [{ tag: 'INDI', xref: 'I1', lines: before }];
+  const requested = vm.runInContext('lifeEventTypes.filter((entry) => ["EMPLOYMENT", "NAME"].includes(entry.key))', api);
+  const plan = api.planOtherLifeEventMigrations(records, requested);
+  assert.equal(plan.matched, 1, 'already canonical Employment data needs no rewrite');
+  api.applyOtherLifeEventMigrations(plan, records);
+  assert.deepEqual(Array.from(records[0].lines), before.map((line) => line === '2 TYPE Name Change' ? '2 TYPE Name' : line));
+  const tree = api.parseGedcom(['0 HEAD', ...records[0].lines,
+    '0 @S1@ SOUR', '1 TITL Example register', '0 @O1@ OBJE', '1 FILE example.jpg', '0 TRLR'].join('\n'));
+  assert.equal(tree.people.get('I1').name, 'Alex Example');
+  const events = tree.people.get('I1').events;
+  assert.equal(api.lifeEventConfigFor(events[0]).key, 'EMPLOYMENT');
+  assert.equal(api.lifeEventConfigFor(events[1]).key, 'NAME');
+  assert.equal(api.lifeEventConfigFor(events[2]).key, 'OTHER');
+  assert.equal(api.planOtherLifeEventMigrations(records, requested).matched, 0);
+});
+
+test('Other event migration leaves unknown, already classified, family and ambiguous events unchanged', () => {
+  const api = lifeEventHarness();
+  const lines = [
+    '0 @I1@ INDI', '1 NAME Alex /Example/',
+    '1 EVEN Regiment', '2 TYPE Military Service',
+    '1 EVEN Address', '2 TYPE Residence record',
+    '1 EVEN Ceremony', '2 TYPE Marriage',
+    '1 EVEN Separation', '2 TYPE Divorce',
+    '1 EVEN Description only',
+    '1 EVEN Mixed', '2 TYPE Military', '2 TYPE Residence',
+    '1 EVEN Split name', '2 TYPE Military', '3 CONC Service',
+    '1 EVEN Continued description', '2 TYPE Residence', '2 CONT More text',
+    '1 RESI Native event', '2 TYPE Military'
+  ];
+  const records = [{ tag: 'INDI', xref: 'I1', lines }];
+  const plan = api.planOtherLifeEventMigrations(records);
+  assert.equal(plan.matched, 0);
+  assert.equal(plan.unmatched, 2);
+  assert.equal(plan.familyReview, 2);
+  assert.equal(plan.ambiguous, 3);
+  api.applyOtherLifeEventMigrations(plan, records);
+  assert.deepEqual(records[0].lines, lines);
+});
+
+test('approved reclassification mappings preserve evidence, descriptions, titles and person identities', () => {
+  const api = lifeEventHarness();
+  const mappings = [
+    ['Arrival', 'IMMI'], ['Departure', 'EMIG'], ['Address', 'RESI'],
+    ['Destination', 'TRAVEL'], ['Origin', 'TRAVEL'],
+    ['NaturalizationCertificate', 'NATU'], ['NaturalizationDeclaration', 'NATU'], ['NaturalizationPetition', 'NATU'],
+    ['MilitaryId', 'MILT'], ['Enlistment', 'MILT'], ['Internment', 'MILT'],
+    ['Medal', 'AWARD'], ['Honour', 'AWARD'], ['CauseOfDeath', 'DEAT'],
+    ['Obituary \u2013 The Chemist and Druggist', 'OBIT'], ['Newspaper Report of death - The Advocate', 'OBIT'],
+    ['Marrage', 'MARR'], ['WebAddress', 'OTHER']
+  ];
+  const extra = ['2 DATE 1900', '2 PLAC Example town', '3 MAP', '4 LATI N1', '2 NOTE Original note',
+    '3 CONT Another line', '2 SOUR @S1@', '3 PAGE Example page', '2 OBJE @O1@', '2 _EXAMPLE Keep me'];
+  const text = ['0 HEAD', ...mappings.flatMap(([name], index) => [
+    `0 @I${index}@ INDI`, `1 NAME Person${index} /Example/`, '1 EVEN Original description', `2 TYPE ${name}`, ...extra
+  ]), '0 @I100@ INDI', '1 NAME Robin /Example/', '1 EVEN Original title', '2 TYPE Obituary',
+    '1 EVEN Keep one-off', '2 TYPE Hotel Name', '0 TRLR'].join('\n');
+  const tree = api.parseGedcom(text);
+  const plan = api.planLifeEventReclassification(tree.gedcomRecords);
+  assert.equal(plan.matched, mappings.length);
+  assert.equal(api.analyzeLifeEventTypes(tree.gedcomRecords).otherEvents, 17, 'Arrival, Departure and canonical Obituary are already recognised');
+  api.applyOtherLifeEventMigrations(plan, tree.gedcomRecords);
+  const updated = api.parseGedcom(api.serializeGedcomRecords(tree.gedcomRecords));
+  for (const [[name, key], index] of mappings.map((entry, index) => [entry, index])) {
+    const person = updated.people.get(`I${index}`);
+    const event = person.events[0];
+    assert.equal(api.lifeEventConfigFor(event).key, key, name);
+    assert.equal(person.name, `Person${index} Example`);
+    const lines = tree.gedcomRecords.find((record) => record.xref === `I${index}`).lines;
+    for (const line of extra.filter((line) => name !== 'Origin' || line !== '2 PLAC Example town')) assert.ok(lines.includes(line), `${name}: preserves evidence`);
+    assert.ok(event.value === 'Original description' || event.notes.includes('Original description'), `${name}: preserves description / cause of death`);
+    if (key === 'OBIT') assert.equal(event.title, name);
+    if (name === 'Origin') assert.equal(event.departure, 'Example town');
+    if (name === 'WebAddress') assert.equal(event.detail, 'Web Address');
+  }
+  assert.equal(api.analyzeLifeEventTypes(tree.gedcomRecords).otherEvents, 2, 'only Web Address and the one-off remain Other');
+  assert.equal(api.planLifeEventReclassification(tree.gedcomRecords).matched, 0);
+});
+
+test('property and police aliases migrate without losing evidence and canonical types remain editable', () => {
+  const api = lifeEventHarness();
+  const extra = ['2 DATE 1900', '2 PLAC Example town', '2 NOTE Original note', '3 CONT Continued note',
+    '2 SOUR @S1@', '3 PAGE Example page', '2 OBJE @O1@', '2 _EXTRA Preserved'];
+  const tree = api.parseGedcom(['0 HEAD', '0 @I1@ INDI', '1 NAME Alex /Example/',
+    '1 EVEN Example property', '2 TYPE Property Audit', ...extra,
+    '1 EVEN Example court file', '2 TYPE Police Record', ...extra,
+    '0 @S1@ SOUR', '1 TITL Example source', '0 @O1@ OBJE', '1 FILE example.pdf', '0 TRLR'].join('\n'));
+  const plan = api.planLifeEventReclassification(tree.gedcomRecords);
+  assert.equal(plan.matched, 2);
+  api.applyOtherLifeEventMigrations(plan, tree.gedcomRecords);
+  const updated = api.parseGedcom(api.serializeGedcomRecords(tree.gedcomRecords));
+  const events = updated.people.get('I1').events;
+  assert.deepEqual(Array.from(events, (event) => api.lifeEventConfigFor(event).key), ['PROPERTY', 'POLICE']);
+  assert.deepEqual(Array.from(events, (event) => event.detail), ['Property', 'Police Record/Court Papers']);
+  assert.ok(events[0].notes.includes('Original event name: Property Audit'));
+  assert.ok(events[1].notes.includes('Original event name: Police Record'));
+  for (const line of extra) assert.equal(tree.gedcomRecords[1].lines.filter((value) => value === line).length, 2);
+  assert.equal(api.planLifeEventReclassification(tree.gedcomRecords).matched, 0);
+});
+
+test('type analysis counts shared events once and normalisation never invents or merges families', () => {
+  const api = lifeEventHarness();
+  const tree = api.parseGedcom(['0 HEAD', '0 @I1@ INDI', '1 NAME Alex /Example/',
+    '1 EVEN Residence', '2 TYPE Address', '1 EVEN Second residence', '2 TYPE Address',
+    '1 EVEN Continued type', '2 TYPE Address', '3 CONT Uncertain',
+    '0 @I2@ INDI', '1 NAME Robin /Example/',
+    '0 @F1@ FAM', '1 HUSB @I1@', '1 WIFE @I2@', '1 EVEN Ceremony', '2 TYPE Marrage',
+    '0 @F2@ FAM', '1 HUSB @I1@', '1 MARR', '2 DATE 1890', '1 EVEN Other ceremony', '2 TYPE Marrage',
+    '0 TRLR'].join('\n'));
+  const analysis = api.analyzeLifeEventTypes(tree.gedcomRecords);
+  assert.equal(analysis.totalEvents, 6);
+  assert.equal(analysis.familyEvents, 3);
+  assert.equal(analysis.unknown[0].name, 'Address');
+  assert.equal(analysis.unknown[0].people, 1, 'counts distinct people, not events');
+  assert.equal(analysis.unknown.find((row) => row.name === 'Marrage').people, 2);
+  const plan = api.planLifeEventReclassification(tree.gedcomRecords);
+  assert.equal(plan.matched, 3);
+  assert.equal(plan.ambiguous, 1);
+  assert.equal(plan.familyReview, 1, 'never introduces a second MARR into a family');
+  api.applyOtherLifeEventMigrations(plan, tree.gedcomRecords);
+  assert.equal(tree.gedcomRecords.filter((record) => record.tag === 'FAM').length, 2);
+});
+
+test('Other event migration refuses a stale plan before changing any record', () => {
+  const api = lifeEventHarness();
+  const records = ['I1', 'I2'].map((xref) => ({
+    tag: 'INDI', xref, lines: [`0 @${xref}@ INDI`, '1 EVEN Teacher', '2 TYPE Occupation']
+  }));
+  const plan = api.planOtherLifeEventMigrations(records);
+  const firstBefore = [...records[0].lines];
+  records[1].lines.push('1 NOTE Added after scanning');
+  assert.throws(() => api.applyOtherLifeEventMigrations(plan, records), /changed after the scan/);
+  assert.deepEqual(records[0].lines, firstBefore);
+  assert.throws(() => api.applyOtherLifeEventMigrations(plan, []), /changed after the scan/);
+});
 
 for (const [type, deleting] of [['MARR', false], ['MARR', true], ['DIV', false], ['DIV', true]]) {
   test(`individual ${type} ${deleting ? 'deletion' : 'editing'} preserves shared family events, sources and media`, async () => {
